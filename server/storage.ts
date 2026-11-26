@@ -5042,7 +5042,9 @@ export class DatabaseStorage implements IStorage {
         ));
       // Optional CAB assignments can still be pending when a non-CAB change
       // starts. Record their late decision, but never let it undo implementation.
-      if (change.status !== "in_progress") {
+      // Completed and cancelled are workflow-owned terminal states: a late vote
+      // may be recorded, but must not recalculate status or lifecycle timestamps.
+      if (!["in_progress", "completed", "cancelled"].includes(change.status)) {
         if (active.some(a => a.decision === "rejected")) {
           await tx.update(changes).set({ status: "rejected", approvedAt: null, updatedAt: new Date() })
             .where(eq(changes.id, changeId));

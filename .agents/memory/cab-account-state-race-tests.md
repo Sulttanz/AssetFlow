@@ -7,4 +7,4 @@ Concurrency tests for a vote racing an account-state update should hold the actu
 
 **Why:** The vote checks account activity under `FOR UPDATE`; a meaningful regression test must exercise that conflict rather than only delay one request in application code.
 
-**How to apply:** For future CAB account-state race cases, use the isolated PostgreSQL test schema and coordinate at the row lock, then assert both the vote record and parent change status.
+**How to apply:** For future CAB account-state race cases, use the isolated PostgreSQL test schema and coordinate at the row lock, then assert both the vote record and parent change status. When multiple operations queue behind one held row, later waiters may list the first waiter—not the root lock holder—in `pg_blocking_pids`; count relevant lock-waiting queries rather than matching only the original blocker PID.

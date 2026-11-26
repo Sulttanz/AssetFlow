@@ -3864,6 +3864,111 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     15_000,
   );
 
+  it.each([
+    { status: "completed", decision: "approved", first: "vote" },
+    { status: "completed", decision: "approved", first: "terminal update" },
+    { status: "completed", decision: "rejected", first: "vote" },
+    { status: "completed", decision: "rejected", first: "terminal update" },
+    { status: "cancelled", decision: "approved", first: "vote" },
+    { status: "cancelled", decision: "approved", first: "terminal update" },
+    { status: "cancelled", decision: "rejected", first: "vote" },
+    { status: "cancelled", decision: "rejected", first: "terminal update" },
+  ] as const)(
+    "preserves $status status and lifecycle timestamps when a CAB $decision vote races and the $first commits first",
+    async ({ status, decision, first }) => {
+      const approverId = randomUUID();
+      const changeId = randomUUID();
+      const approvalId = randomUUID();
+      const submittedAt = new Date("2026-10-01T10:00:00.000Z");
+      const actualStart = new Date("2026-10-02T10:00:00.000Z");
+      await db.insert(users).values({
+        id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Approver",
+      });
+      await db.insert(changes).values({
+        id: changeId, changeNumber: `TEST-${changeId}`, title: "Terminal change versus CAB vote",
+        status: "submitted", cabRequired: true, submittedAt, actualStart,
+      });
+      await db.insert(changeApprovals).values({
+        id: approvalId, changeId, approverId, originalApproverId: approverId,
+        approverLabel: "CAB Approver", decision: "pending",
+      });
+
+      const blocker = await appPool.connect();
+      let transactionOpen = false;
+      let votePromise: ReturnType<typeof storage.updateChangeApproval> | undefined;
+      let terminalPromise: ReturnType<typeof storage.updateChangeWithCabStatusGuard> | undefined;
+      const waitForLockWaiters = async (expected: number) => {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const result = await appPool.query<{ waiting: number }>(`
+            SELECT COUNT(*)::int AS waiting
+            FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+              AND state = 'active'
+              AND query ILIKE '%FOR UPDATE%'
+              AND query ILIKE '%"changes"%'
+          `);
+          if ((result.rows[0]?.waiting ?? 0) >= expected) return;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        throw new Error(`Expected ${expected} operation(s) waiting on the change row lock`);
+      };
+
+      try {
+        await blocker.query("BEGIN");
+        transactionOpen = true;
+        const lockedRow = await blocker.query(
+          'SELECT id FROM "changes" WHERE id = $1 FOR UPDATE',
+          [changeId],
+        );
+        expect(lockedRow.rowCount).toBe(1);
+        // Hold the actual row lock so the two storage transactions queue in a
+        // known order and PostgreSQL, rather than an application pause, decides
+        // which state each transaction observes.
+        const startVote = () => storage.updateChangeApproval(changeId, approvalId, decision, `${decision} in race`);
+        const startTerminalUpdate = () => storage.updateChangeWithCabStatusGuard(changeId, { status });
+        if (first === "vote") {
+          votePromise = startVote();
+          await waitForLockWaiters(1);
+          terminalPromise = startTerminalUpdate();
+        } else {
+          terminalPromise = startTerminalUpdate();
+          await waitForLockWaiters(1);
+          votePromise = startVote();
+        }
+        await waitForLockWaiters(2);
+        await blocker.query("COMMIT");
+        transactionOpen = false;
+
+        const [vote, terminalUpdate] = await Promise.all([votePromise, terminalPromise]);
+        expect(vote?.decision).toBe(decision);
+        expect(terminalUpdate.change?.status).toBe(status);
+
+        const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+        expect(savedChange.status).toBe(status);
+        expect(savedChange.submittedAt).toEqual(submittedAt);
+        expect(savedChange.actualStart).toEqual(actualStart);
+        expect(savedChange.actualEnd instanceof Date).toBe(status === "completed");
+        expect(savedChange.approvedAt instanceof Date).toBe(first === "vote" && decision === "approved");
+
+        const [savedApproval] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
+        expect(savedApproval).toMatchObject({ decision, approverId });
+        expect(savedApproval.decidedAt).toBeInstanceOf(Date);
+      } finally {
+        if (transactionOpen) await blocker.query("ROLLBACK");
+        blocker.release();
+        await Promise.allSettled([
+          ...(votePromise ? [votePromise] : []),
+          ...(terminalPromise ? [terminalPromise] : []),
+        ]);
+        await db.delete(changes).where(eq(changes.id, changeId));
+        await db.delete(users).where(eq(users.id, approverId));
+      }
+    },
+    15_000,
+  );
+
   it.each(["removal", "assignment"] as const)(
     "does not reopen a removed CAB assignment when %s reaches the database first",
     async first => {
