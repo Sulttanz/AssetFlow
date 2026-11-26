@@ -1,4 +1,5 @@
 import { formatDateDisplay as appFormatDate } from "@/lib/date-utils";
+import { normalizeLookupKey } from "@shared/dropdown-utils";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -450,9 +451,12 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
   const rawCategoryValue = form.watch("category") || "";
   const selectedTypeValue = form.watch("type") || "";
   const selectedTypeOption = assetTypes.find(type => type.value === selectedTypeValue);
-  const selectedCategoryValue = rawCategoryValue || selectedTypeOption?.parentValue || "";
+  const requestedCategoryValue = rawCategoryValue || selectedTypeOption?.parentValue || "";
+  const categoryValue = (value: string) => assetCategories.find(category =>
+    normalizeLookupKey(category.value) === normalizeLookupKey(value))?.value ?? value;
+  const selectedCategoryValue = categoryValue(requestedCategoryValue);
   const managedTypeOptions = assetTypes.filter(type =>
-    !type.parentValue || !selectedCategoryValue || type.parentValue === selectedCategoryValue
+    !type.parentValue || !selectedCategoryValue || normalizeLookupKey(type.parentValue) === normalizeLookupKey(selectedCategoryValue)
   );
   const legacyCategory = selectedCategoryValue && !assetCategories.some(category => category.value === selectedCategoryValue)
     ? selectedCategoryValue : "";
@@ -741,7 +745,7 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
                           onValueChange={(value) => {
                             field.onChange(value);
                             const currentType = assetTypes.find(type => type.value === form.getValues("type"));
-                            if (currentType?.parentValue && currentType.parentValue !== value) form.setValue("type", "");
+                            if (currentType?.parentValue && normalizeLookupKey(currentType.parentValue) !== normalizeLookupKey(value)) form.setValue("type", "");
                           }}
                         >
                           <FormControl>
@@ -765,7 +769,7 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
                         <Select onValueChange={(value) => {
                           field.onChange(value);
                           const option = assetTypes.find(type => type.value === value);
-                          if (option?.parentValue) form.setValue("category", option.parentValue);
+                          if (option?.parentValue) form.setValue("category", categoryValue(option.parentValue));
                         }} value={field.value || ""}>
                           <FormControl>
                             <SelectTrigger data-testid="select-type">

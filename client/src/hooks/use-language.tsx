@@ -5,6 +5,14 @@ export type Language = "en" | "ar";
 const LANGUAGE_KEY = "assetflow-language";
 
 const arabic: Record<string, string> = {
+  "Search locations": "البحث في المواقع",
+  "Search departments": "البحث في الأقسام",
+  "Search name, code, address, city, or manager...": "ابحث بالاسم أو الرمز أو العنوان أو المدينة أو المدير...",
+  "Search name, code, location, or manager...": "ابحث بالاسم أو الرمز أو الموقع أو المدير...",
+  "Clear search": "مسح البحث",
+  "No locations match your search.": "لا توجد مواقع تطابق بحثك.",
+  "No departments match your search.": "لا توجد أقسام تطابق بحثك.",
+  "Try another search or clear the search field.": "جرّب بحثًا آخر أو امسح حقل البحث.",
   "Overview": "نظرة عامة",
   "Employee Support": "دعم الموظفين",
   "My Assets": "أصولي",

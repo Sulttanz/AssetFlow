@@ -14,6 +14,9 @@ import { useToast } from "@/hooks/use-toast";
 import { insertLocationSchema, type LocationWithDetails, type Employee } from "@shared/schema";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { z } from "zod";
+import { useLanguage } from "@/hooks/use-language";
+import { DirectorySearch } from "@/components/directory/directory-search";
+import { matchesDirectorySearch } from "@/lib/directory-search";
 import {
   Pagination,
   PaginationContent,
@@ -33,6 +36,8 @@ type LocationFormData = z.infer<typeof locationFormSchema>;
 
 export default function Locations() {
   const { toast } = useToast();
+  const { t } = useLanguage();
+  const [search, setSearch] = useState("");
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [editingLocation, setEditingLocation] = useState<LocationWithDetails | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -42,16 +47,35 @@ export default function Locations() {
     queryKey: ["/api/locations"],
   });
 
-  // Pagination calculations
+  // Existing employee data also resolves manager labels on unexpanded responses.
+  const { data: employees = [] } = useQuery<Employee[]>({
+    queryKey: ["/api/employees"],
+  });
+  const employeesById = useMemo(() => new Map(employees.map(employee => [employee.id, employee])), [employees]);
+  const filteredLocations = useMemo(() => locations.filter(location => {
+    const manager = location.manager ?? employeesById.get(location.managerId ?? "");
+    return matchesDirectorySearch(search, [
+      location.name, location.code, location.address, location.city, location.state,
+      location.zipCode, location.country, location.description, location.notes,
+      manager?.firstName, manager?.lastName, manager?.employeeId, manager?.email, manager?.position,
+    ]);
+  }), [locations, search, employeesById]);
+  const changeSearch = (value: string) => { setSearch(value); setCurrentPage(1); };
+  const managerName = (location: LocationWithDetails) => {
+    const manager = location.manager ?? employeesById.get(location.managerId ?? "");
+    return manager ? [manager.firstName, manager.lastName].filter(Boolean).join(" ") : "";
+  };
+
+  // Filter the complete dataset before paginating it.
   const totalPages = useMemo(() => {
-    return Math.ceil((locations?.length || 0) / ITEMS_PER_PAGE);
-  }, [locations]);
+    return Math.ceil(filteredLocations.length / ITEMS_PER_PAGE);
+  }, [filteredLocations]);
 
   const paginatedLocations = useMemo(() => {
     const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
     const endIndex = startIndex + ITEMS_PER_PAGE;
-    return locations?.slice(startIndex, endIndex) || [];
-  }, [locations, currentPage]);
+    return filteredLocations.slice(startIndex, endIndex);
+  }, [filteredLocations, currentPage]);
 
   // Clamp currentPage to valid range when total pages changes
   useEffect(() => {
@@ -59,11 +83,6 @@ export default function Locations() {
       setCurrentPage(totalPages);
     }
   }, [currentPage, totalPages]);
-
-  // Fetch employees for manager selection
-  const { data: employees = [] } = useQuery<Employee[]>({
-    queryKey: ["/api/employees"],
-  });
 
   // Create mutation
   const createMutation = useMutation({
@@ -352,6 +371,12 @@ export default function Locations() {
           </Dialog>
         </div>
 
+        <DirectorySearch value={search} onChange={changeSearch} label={t("Search locations")}
+          placeholder={t("Search name, code, address, city, or manager...")} count={filteredLocations.length} total={locations.length} />
+        {locations.length > 0 && filteredLocations.length === 0 && <div className="mb-4 rounded-lg border border-border bg-muted/30 p-4 text-start">
+          <p>{t("No locations match your search.")}</p>
+          <p className="mt-1 text-sm text-muted-foreground">{t("Try another search or clear the search field.")}</p>
+        </div>}
         <Table aria-label="Locations" data-mobile-layout="scroll" data-mobile-cards="false" className="min-w-[760px]">
           <TableHeader className="bg-muted/40">
             <TableRow>
@@ -385,9 +410,7 @@ export default function Locations() {
                   </div>
                 </TableCell>
                 <TableCell className="min-w-40 text-start">
-                  {location.manager
-                    ? `${location.manager.firstName} ${location.manager.lastName}`
-                    : <span className="text-muted-foreground">No Manager</span>}
+                  {managerName(location) || <span className="text-muted-foreground">No Manager</span>}
                 </TableCell>
                 <TableCell className="min-w-44 text-start">
                   <div className="space-y-1 text-sm">

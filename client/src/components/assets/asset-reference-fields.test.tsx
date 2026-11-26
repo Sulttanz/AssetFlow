@@ -14,7 +14,7 @@ vi.mock("@tanstack/react-query", async original => ({
     data: ({
       "/api/settings/asset_id_generation_mode": { value: "manual" },
       "/api/dropdowns/options/assetCategory": [
-        { id: "eu", value: "End-User Computing", label: "End-User Computing" },
+        { id: "eu", value: " end-user computing ", label: "End-User Computing" },
         { id: "dc", value: "Data Center & Compute", label: "Data Center & Compute" },
       ],
       "/api/dropdowns/options/assetType": [
@@ -42,6 +42,21 @@ const open = async (testId: string) => {
 };
 
 describe("managed asset reference fields", () => {
+  it("resolves differently cased/spaced parent identities to the preserved category value", async () => {
+    const user = userEvent.setup();
+    render(<AssetForm onCancel={vi.fn()} onSuccess={vi.fn()} />);
+    fireEvent.change(screen.getByTestId("input-name"), { target: { value: "Portable asset" } });
+    fireEvent.change(screen.getByTestId("input-asset-id"), { target: { value: "PORTABLE-001" } });
+    await user.click(within(await open("select-category")).getByRole("option", { name: "End-User Computing" }));
+    const types = await open("select-type");
+    expect(within(types).queryByRole("option", { name: "Server" })).toBeNull();
+    await user.click(within(types).getByRole("option", { name: "Laptop" }));
+    expect(screen.getByTestId("select-category").textContent).toContain("End-User Computing");
+    await user.click(screen.getByTestId("button-submit"));
+    await waitFor(() => expect(mocks.mutate).toHaveBeenCalledWith(expect.objectContaining({
+      type: "laptop", category: " end-user computing ",
+    })));
+  });
   it.each(["ltr", "rtl"])("filters linked types without excluding legacy types and submits selected references in %s", async direction => {
     document.documentElement.dir = direction;
     const user = userEvent.setup();

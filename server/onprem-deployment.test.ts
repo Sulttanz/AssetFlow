@@ -161,12 +161,17 @@ const integrationEnabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "1";
 describe.runIf(integrationEnabled)("fresh PostgreSQL deployment and upgrade integration", () => {
   let admin: Pool | undefined;
   let database: Pool | undefined;
+  const connectionsClosed: Promise<void>[] = [];
   const databaseName = `test_onprem_${randomUUID().replaceAll("-", "")}`;
   afterAll(async () => {
-    await database?.end();
-    if (admin) {
-      await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
-      await admin.end();
+    try {
+      await database?.end();
+      // Pool.end() can resolve once clients leave the pool, before their
+      // graceful TCP shutdown finishes. Never kill those closing connections.
+      await Promise.all(connectionsClosed);
+      if (admin) await admin.query(`DROP DATABASE IF EXISTS "${databaseName}"`);
+    } finally {
+      await admin?.end();
     }
   });
 
@@ -182,6 +187,9 @@ describe.runIf(integrationEnabled)("fresh PostgreSQL deployment and upgrade inte
     await admin.query(`CREATE DATABASE "${databaseName}"`);
     url.pathname = `/${databaseName}`;
     database = new Pool({ connectionString: url.toString(), connectionTimeoutMillis: 10_000 });
+    database.on("connect", client => {
+      connectionsClosed.push(new Promise<void>(resolve => client.once("end", () => resolve())));
+    });
     const baseline = (await generateMigration(generateDrizzleJson({}), generateDrizzleJson(schema))).join("\n");
     const client = await database.connect();
     try {

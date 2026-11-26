@@ -20,3 +20,9 @@ Configure the private reset-test namespace before importing any module that init
 **Why:** An early import can bind a shared database pool to the wrong namespace and invalidate destructive-test isolation.
 
 **How to apply:** Import database-dependent helpers lazily after selecting the private namespace, and keep the explicit current-schema assertion before destructive fixture operations.
+
+Disposable-database teardown must wait for PostgreSQL client connections to finish closing, not only for the pool to report that it has drained.
+
+**Why:** The installed pool can resolve shutdown before client sockets finish their graceful close. Forcing a database drop in that interval can produce an unhandled connection-termination error even when every assertion passes.
+
+**How to apply:** Observe client-end events before opening test connections, await both pool shutdown and those events, then use a normal database drop. Do not hide unexpected database errors with blanket error listeners.

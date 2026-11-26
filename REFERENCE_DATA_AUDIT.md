@@ -8,8 +8,8 @@ Reviewed the asset schema, dropdown API/storage and integrity cleanup, applicati
 | --- | --- | --- |
 | Reference storage | `dropdown_options` had category/value/label but no built-in marker, description, or asset type parent. Assets reference text values, not dropdown IDs. | Additive metadata migration adds `is_system`, `description`, and `parent_value`. Existing asset values are not rewritten. |
 | Startup | Startup deduplicated options; the broad legacy defaults were available only through an administrator-triggered seed endpoint. Module-specific migrations seeded subsets. | Startup also synchronizes one shared default definition. The administrator seed endpoint uses the same definition. |
-| Repeated seeding | Different seed paths could drift; old imports slugified existing asset values when exposing them as options. | Case/space-normalized identities prevent duplicates. Existing labels, descriptions, active status, and order are preserved; only missing protection/parent/description metadata is filled. Migrating asset values retains their exact spelling rather than inventing new slugs. |
-| Deletion/update | Delete did not check built-ins or text references. Moving, renaming, reparenting, or deactivating an option could also make referenced data unavailable. | Transactional guards reject built-in identity changes/deactivation/deletion and reject destructive changes to referenced custom options. Label, description, and order remain editable. |
+| Repeated seeding | Different seed paths could drift; old imports slugified existing asset values when exposing them as options. | Case/space-normalized identities prevent duplicates. Existing labels, descriptions, active status, and order are preserved. Missing metadata is filled; equivalent parent links resolve to the actual saved category spelling, including for newly inserted types. Different customer-selected parents remain intact. Migrating asset values retains their spelling rather than inventing new slugs. |
+| Deletion/update | Delete did not check built-ins or all reference contracts. Moving, renaming, reparenting, or deactivating an option could also make referenced data unavailable. | Transactional guards reject built-in identity changes/deactivation/deletion and destructive changes to referenced custom options. Checks cover both text-valued references and access-system dropdown IDs held by employee entitlements. Label, description, and order remain editable. |
 | Parent links | Asset types had no managed parent; Asset Category and Condition were absent from the main asset editor. | Managed categories, parent-linked types, category filtering, automatic parent selection, and condition selection are available. Existing unknown values remain usable when editing legacy assets. |
 | Duplicate cleanup | Cleanup chose active/oldest rows without understanding built-ins. | Built-ins are preferred. A protected duplicate is never deleted; ambiguous duplicate built-ins stop cleanup for review. Removed redundant custom copies are archived; their category/value identity remains available. |
 | Reset | The explicit reset policy already protected the entire dropdown table. | All built-in **and custom** dropdown rows and metadata remain untouched. No reference-data purge or reseed was added to the reset. Warning/audit metadata explicitly includes this protection. |
@@ -56,7 +56,7 @@ The same startup sync protects existing module defaults and supplies the previou
 - Ticket, service, application, vendor, contract, document, operating-system, and Knowledge Base categories.
 - Standard access privilege levels.
 
-Application/network/cloud/server access-system lists remain customer-defined: startup does not invent systems, accounts, or entitlements. Existing role/permission provisioning, default catalogs, SLA policies, directories, and configuration continue through their existing governed paths. Standard roles already have their own system-role protection.
+Application/network/cloud/server access-system lists remain customer-defined: startup does not invent systems, accounts, or entitlements. Unlike asset type/category text references, these four groups are referenced by dropdown ID through employee entitlements with `catalog_source = 'dropdown'`. Destructive changes are blocked while any such entitlement exists, including historical/revoked records, to avoid dangling audit history. Existing role/permission provisioning, default catalogs, SLA policies, directories, and configuration continue through their existing governed paths. Standard roles already have their own system-role protection.
 
 Previously inactive defaults (including legacy null availability) remain unavailable to respect operator configuration. They are marked built-in and can be explicitly re-enabled; startup does not silently reactivate them. New API writes accept only boolean availability, never null; omitted availability on PATCH-style edits stays omitted. Storage guards also treat a runtime null transition from active as deactivation, preventing an untyped caller from hiding built-in or in-use custom values.
 
@@ -95,15 +95,28 @@ Regression coverage includes additive migration/reapplication to a legacy table,
 ### Completed verification
 
 - `npm run check`: exit 0.
-- `npm test -- --maxWorkers=2`: exit 0. Main suite: 140 files passed, 1,056 tests passed, two explicitly expected skips. Three isolated suites also passed (six tests), for 1,062 passing tests across all stages. Comprehensive sample-data seeding is opt-in, and the CAB schema lock probe is configured as a separate check.
+- `npm test -- --maxWorkers=2`: exit 0 after the directory update and final reference fixes. Main suite: 140 files passed, 1,078 tests passed, two explicitly expected skips. Three isolated suites also passed (six tests), for 1,084 passing tests across all stages. Comprehensive sample-data seeding is opt-in, and the CAB schema lock probe is configured as a separate check.
 - `npm run build`: exit 0, including the existing production dependency security gate and fresh-install PostgreSQL schema generation.
 - Signed-in browser: desktop 1440px/light and mobile 390px/Arabic RTL. Verified group search, built-in badges/disabled delete, custom category/type creation, searchable parent selection, asset type/category synchronization, and cancel/confirm deletion. No page-level overflow. Temporary test records were removed; no asset or business reset was submitted.
 - Restarted application: `/api/health` returned `{"status":"ok"}`. The second startup applied no migrations and created/changed no built-in options, confirming repeat startup did not rewrite the reference data.
 
 The initial unconstrained full-suite attempt overlapped with build/browser work and failed on CAB/report timeouts. No timeouts or assertions were relaxed; the complete suite passed with two workers after competing work ended.
 
-Final protection checks additionally reject null availability through both create and update APIs, prevent direct runtime null transitions from hiding active built-in or in-use custom rows, and verify that untouched legacy null states are not silently reactivated. A bounded shell attempt completed the main suite but reached its five-minute limit during benchmarks; the final complete command ran without that shell limit and exited 0.
+Final protection checks additionally reject null availability through both create and update APIs, prevent direct runtime null transitions from hiding active built-in or in-use custom rows, and verify that untouched legacy null states are not silently reactivated. Additional database regressions cover all four ID-based access-system groups and active/revoked entitlements, plus case/space-varied existing parent categories, new type insertion, and repeated synchronization. The asset form regression verifies filtering and submission against the preserved category key. All three reported reference-integrity gaps have been addressed.
 
-### Separate work
+A bounded shell attempt completed the main suite but reached its five-minute limit during benchmarks; subsequent complete commands ran without that shell limit and exited 0.
 
-The Locations/Departments table-search improvements remain the separately proposed directory task, not part of this reference-data implementation. Authentication, session timing, existing route URLs, deployment scripts, environment secrets, and existing business records were left intact.
+Completion validation also exposed a teardown race in the existing on-prem deployment fixture: pool shutdown could finish before the underlying connections closed, and a forced database drop then emitted an unhandled termination error despite passing assertions. The fixture now waits for observed client-end events and uses a normal database drop. Its nine focused tests pass; production database/startup behavior is unchanged.
+
+## Directory live search
+
+The subsequent directory update adds shared, accessible live-search controls above the existing Locations and Departments tables. Filtering runs across the complete loaded dataset before pagination and returns to the first page on search or clear.
+
+- Locations: actual name, code, address, city/state/postal/country, description, notes, and manager identity fields.
+- Departments: actual name, code, description, cost center, budget, linked location labels/fields, and manager identity fields. No unsupported department notes column was invented.
+- Existing nested related records are used when present; otherwise the already-fetched employee/location lists resolve names.
+- Search is case-insensitive, normalizes Unicode forms, and supports multiple words and Arabic text. Labels, clear-search, no-match guidance, and result counts support English/Arabic.
+- Existing row layouts, horizontal scrolling, edit/delete actions, dialogs, and route/API authorization are retained. No-match guidance stays outside the horizontally scrolling table so it remains visible on narrow screens.
+- Directory component regressions cover matched/unmatched searches, related labels, pagination reset, clearing, preserved actions, Arabic translations/RTL markup, and shared-theme classes. These DOM checks do not claim to measure browser dimensions.
+
+The directory task also closes the two remaining reference-data edge cases: ID-based entitlement protection and preserved-category parent canonicalization. Authentication, session timing, existing route URLs, deployment scripts, environment secrets, and existing business records were left intact.

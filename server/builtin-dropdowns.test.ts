@@ -8,6 +8,7 @@ import { PgTable } from "drizzle-orm/pg-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as schema from "@shared/schema";
 import { BUILTIN_ASSET_TYPES, BUILTIN_DROPDOWNS } from "@shared/builtin-dropdowns";
+import { ACCESS_DROPDOWN_CATEGORIES } from "@shared/access-governance";
 import { dropdownIdentity } from "@shared/dropdown-utils";
 import { ensureBuiltinDropdowns } from "./builtin-dropdowns";
 import { createGovernedDropdown, mutateGovernedDropdown, DROPDOWN_REFERENCES } from "./dropdown-governance";
@@ -88,6 +89,12 @@ describe.runIf(integrationEnabled)("built-in defaults and guards in isolated Pos
   });
 
   it("backfills default protection and parents without overwriting customer labels, settings, or custom rows", async () => {
+    await database.insert(schema.dropdownOptions).values({
+      category: " ASSETCATEGORY ", value: " end-user computing ", label: "Customer computing",
+    });
+    await database.insert(schema.dropdownOptions).values({
+      category: "assetType", value: "tablet", label: "Customer tablets", parentValue: "End-User Computing",
+    });
     const [laptop] = await database.insert(schema.dropdownOptions).values({
       category: " ASSETTYPE ", value: " laptop ", label: "Customer laptop", isActive: false, displayOrder: 999,
       description: "Customer scope",
@@ -106,8 +113,12 @@ describe.runIf(integrationEnabled)("built-in defaults and guards in isolated Pos
     const [retained] = await database.select().from(schema.dropdownOptions).where(eq(schema.dropdownOptions.id, laptopId));
     expect(retained).toMatchObject({
       label: "Customer laptop", value: " laptop ", category: " ASSETTYPE ", isActive: false, displayOrder: 999,
-      description: "Customer scope", isSystem: true, parentValue: "End-User Computing",
+      description: "Customer scope", isSystem: true, parentValue: " end-user computing ",
     });
+    for (const value of ["desktop", "tablet"]) {
+      expect((await database.select().from(schema.dropdownOptions).where(eq(schema.dropdownOptions.value, value)))[0].parentValue)
+        .toBe(" end-user computing ");
+    }
     expect((await database.select().from(schema.dropdownOptions).where(eq(schema.dropdownOptions.id, customId)))[0].isSystem).toBe(false);
     expect((await database.select().from(schema.dropdownOptions).where(eq(schema.dropdownOptions.id, legacyNull.id)))[0])
       .toMatchObject({ isSystem: true, isActive: null, label: "Legacy unavailable reservation" });
@@ -159,7 +170,28 @@ describe.runIf(integrationEnabled)("built-in defaults and guards in isolated Pos
     await expect(mutateGovernedDropdown(database, category.id)).rejects.toThrow(/Asset Types beneath/);
     await expect(mutateGovernedDropdown(database, category.id, { isActive: false })).rejects.toThrow(/Asset Types beneath/);
     expect(await mutateGovernedDropdown(database, type.id, { parentValue: " end-user computing " }))
-      .toMatchObject({ parentValue: "End-User Computing" });
+      .toMatchObject({ parentValue: " end-user computing " });
     expect(await mutateGovernedDropdown(database, category.id)).toBeDefined();
+  });
+  it("protects all access-system groups referenced by dropdown ID, including historical entitlements", async () => {
+    const [employee] = await database.insert(schema.employees).values({
+      firstName: "Access", lastName: "Fixture", position: "Test",
+    }).returning();
+    for (const [category, accessType] of Object.entries(ACCESS_DROPDOWN_CATEGORIES)) {
+      const option = await createGovernedDropdown(database, { category, value: `fixture-${accessType}`, label: "Access fixture" });
+      const [right] = await database.insert(schema.employeeAccessRights).values({
+        employeeId: employee.id, applicationName: option.label, accessType, catalogSource: "dropdown",
+        catalogItemId: option.id, privilegeLevel: "viewer", businessJustification: "Test reference",
+      }).returning();
+      for (const status of ["active", "revoked"]) {
+        await database.update(schema.employeeAccessRights).set({ status }).where(eq(schema.employeeAccessRights.id, right.id));
+        await expect(mutateGovernedDropdown(database, option.id)).rejects.toThrow(/in use by employee access rights/);
+        await expect(mutateGovernedDropdown(database, option.id, { isActive: false })).rejects.toThrow(/in use/);
+        await expect(mutateGovernedDropdown(database, option.id, { value: "renamed" })).rejects.toThrow(/in use/);
+      }
+      await database.delete(schema.employeeAccessRights).where(eq(schema.employeeAccessRights.id, right.id));
+      expect(await mutateGovernedDropdown(database, option.id)).toBeDefined();
+    }
+    await database.delete(schema.employees).where(eq(schema.employees.id, employee.id));
   });
 });

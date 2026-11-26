@@ -14,6 +14,9 @@ import { useToast } from "@/hooks/use-toast";
 import { insertDepartmentSchema, type DepartmentWithDetails, type Employee, type Location } from "@shared/schema";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { z } from "zod";
+import { useLanguage } from "@/hooks/use-language";
+import { DirectorySearch } from "@/components/directory/directory-search";
+import { matchesDirectorySearch } from "@/lib/directory-search";
 import {
   Pagination,
   PaginationContent,
@@ -34,6 +37,8 @@ type DepartmentFormData = z.infer<typeof departmentFormSchema>;
 
 export default function Departments() {
   const { toast } = useToast();
+  const { t } = useLanguage();
+  const [search, setSearch] = useState("");
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [editingDepartment, setEditingDepartment] = useState<DepartmentWithDetails | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -43,16 +48,35 @@ export default function Departments() {
     queryKey: ["/api/departments"],
   });
 
-  // Pagination calculations
+  const { data: employees = [] } = useQuery<Employee[]>({ queryKey: ["/api/employees"] });
+  const { data: locations = [] } = useQuery<Location[]>({ queryKey: ["/api/locations"] });
+  const employeesById = useMemo(() => new Map(employees.map(employee => [employee.id, employee])), [employees]);
+  const locationsById = useMemo(() => new Map(locations.map(location => [location.id, location])), [locations]);
+  const filteredDepartments = useMemo(() => departments.filter(department => {
+    const location = department.location ?? locationsById.get(department.locationId ?? "");
+    const manager = department.manager ?? employeesById.get(department.managerId ?? "");
+    return matchesDirectorySearch(search, [
+      department.name, department.code, department.description, department.costCenter, department.budget,
+      location?.name, location?.code, location?.city, location?.address, location?.notes,
+      manager?.firstName, manager?.lastName, manager?.employeeId, manager?.email, manager?.position,
+    ]);
+  }), [departments, search, locationsById, employeesById]);
+  const changeSearch = (value: string) => { setSearch(value); setCurrentPage(1); };
+  const managerName = (department: DepartmentWithDetails) => {
+    const manager = department.manager ?? employeesById.get(department.managerId ?? "");
+    return manager ? [manager.firstName, manager.lastName].filter(Boolean).join(" ") : "";
+  };
+
+  // Filter the complete dataset before paginating it.
   const totalPages = useMemo(() => {
-    return Math.ceil((departments?.length || 0) / ITEMS_PER_PAGE);
-  }, [departments]);
+    return Math.ceil(filteredDepartments.length / ITEMS_PER_PAGE);
+  }, [filteredDepartments]);
 
   const paginatedDepartments = useMemo(() => {
     const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
     const endIndex = startIndex + ITEMS_PER_PAGE;
-    return departments?.slice(startIndex, endIndex) || [];
-  }, [departments, currentPage]);
+    return filteredDepartments.slice(startIndex, endIndex);
+  }, [filteredDepartments, currentPage]);
 
   // Clamp currentPage to valid range when total pages changes
   useEffect(() => {
@@ -60,16 +84,6 @@ export default function Departments() {
       setCurrentPage(totalPages);
     }
   }, [currentPage, totalPages]);
-
-  // Fetch employees for manager selection
-  const { data: employees = [] } = useQuery<Employee[]>({
-    queryKey: ["/api/employees"],
-  });
-
-  // Fetch locations for location selection
-  const { data: locations = [] } = useQuery<Location[]>({
-    queryKey: ["/api/locations"],
-  });
 
   // Create mutation
   const createMutation = useMutation({
@@ -324,6 +338,12 @@ export default function Departments() {
           </Dialog>
         </div>
 
+        <DirectorySearch value={search} onChange={changeSearch} label={t("Search departments")}
+          placeholder={t("Search name, code, location, or manager...")} count={filteredDepartments.length} total={departments.length} />
+        {departments.length > 0 && filteredDepartments.length === 0 && <div className="mb-4 rounded-lg border border-border bg-muted/30 p-4 text-start">
+          <p>{t("No departments match your search.")}</p>
+          <p className="mt-1 text-sm text-muted-foreground">{t("Try another search or clear the search field.")}</p>
+        </div>}
         <Table aria-label="Departments" data-mobile-layout="scroll" data-mobile-cards="false" className="min-w-[760px]">
           <TableHeader className="bg-muted/40">
             <TableRow>
@@ -351,11 +371,9 @@ export default function Departments() {
                 </TableCell>
                 <TableCell className="min-w-48 text-start">
                   <div className="space-y-1">
-                    <div>{department.location?.name || locations.find(location => location.id === department.locationId)?.name || <span className="text-muted-foreground">No Location</span>}</div>
+                    <div>{department.location?.name || locationsById.get(department.locationId ?? "")?.name || <span className="text-muted-foreground">No Location</span>}</div>
                     <div className="text-xs text-muted-foreground">
-                      {department.manager
-                        ? `${department.manager.firstName} ${department.manager.lastName}`
-                        : "No Manager"}
+                       {managerName(department) || "No Manager"}
                     </div>
                   </div>
                 </TableCell>

@@ -1,6 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { dropdownOptions, type DropdownOption, type InsertDropdownOption } from "@shared/schema";
 import { normalizeLookupKey } from "@shared/dropdown-utils";
+import { ACCESS_DROPDOWN_CATEGORIES } from "@shared/access-governance";
 import type { db } from "./db";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -85,10 +86,20 @@ export async function guardDropdownMutation(tx: Transaction, current: DropdownOp
     if (child) throw new DropdownProtectionError(`"${current.label}" has Asset Types beneath it. Move those types to another category first.`);
   }
   const references = DROPDOWN_REFERENCES[key] ?? [];
+  const hasEntitlementReferences = Object.prototype.hasOwnProperty.call(ACCESS_DROPDOWN_CATEGORIES, key);
   // Prevent writes between reference checks and mutation. Identifiers originate
   // only from the fixed server allowlist above, never request input.
-  for (const table of Array.from(new Set(references.map(([table]) => table))).sort()) {
+  for (const table of Array.from(new Set([
+    ...references.map(([table]) => table),
+    ...(hasEntitlementReferences ? ["employee_access_rights"] : []),
+  ])).sort()) {
     await tx.execute(sql`LOCK TABLE ${sql.identifier(table)} IN SHARE ROW EXCLUSIVE MODE`);
+  }
+  if (hasEntitlementReferences) {
+    const result = await tx.execute(sql`SELECT 1 FROM employee_access_rights
+      WHERE catalog_source = 'dropdown' AND catalog_item_id = ${current.id} LIMIT 1`);
+    if (result.rows.length) throw new DropdownProtectionError(
+      `"${current.label}" is in use by employee access rights. Revoke and resolve those entitlement references before deleting, deactivating, or changing this option.`);
   }
   for (const [table, column] of references) {
     const result = await tx.execute(sql`SELECT 1 FROM ${sql.identifier(table)}
