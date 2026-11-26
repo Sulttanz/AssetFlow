@@ -86,6 +86,9 @@ describe.each(cases)("$name insert/schema parity", ({ table, input, create, name
   it("preserves explicit nulls in nullable insert columns, including defaulted columns", async () => {
     const nulls = Object.fromEntries(Object.entries(columns)
       .filter(([key, column]) => !column.notNull && !derived.has(key))
+      // The SQL column stays nullable for legacy rows; the write API now
+      // deliberately narrows availability to booleans to protect active values.
+      .filter(([key]) => name !== "dropdown options" || key !== "isActive")
       .map(([key]) => [key, null]));
     // Parsers omit server-managed columns (timestamps, ticket lifecycle fields).
     const record = await create(storage, { ...input, ...nulls });
@@ -105,6 +108,14 @@ describe.each(cases)("$name insert/schema parity", ({ table, input, create, name
 });
 
 describe("explicit insert values and normalization", () => {
+  it("keeps legacy dropdown availability nullable in storage but rejects null API writes", () => {
+    const option = { category: "status", value: "custom", label: "Custom" };
+    expect(getTableColumns(dropdownOptions).isActive.notNull).toBe(false);
+    expect(insertDropdownOptionSchema.safeParse({ ...option, isActive: null }).success).toBe(false);
+    expect(insertDropdownOptionSchema.partial().safeParse({ isActive: null }).success).toBe(false);
+    expect(insertDropdownOptionSchema.parse({ ...option, isActive: false }).isActive).toBe(false);
+    expect(insertDropdownOptionSchema.partial().parse({ label: "Unrelated edit" })).not.toHaveProperty("isActive");
+  });
   it("retains asset zeroes and custom defaults while normalizing empty optional fields", async () => {
     const asset = await new MemStorage().createAsset({
       name: "License", type: "software", status: "retired", condition: "fair",

@@ -1,6 +1,8 @@
 import type { Express, RequestHandler } from "express";
 import { randomUUID } from "node:crypto";
 import { ensureDropdownIntegrity } from "./dropdown-integrity";
+import { DropdownProtectionError } from "./dropdown-governance";
+import { ensureBuiltinDropdowns } from "./builtin-dropdowns";
 import { dropdownIdentity, normalizeLookupKey } from "@shared/dropdown-utils";
 import { getRoleDisplayName, getStandardRoleKey, STANDARD_ROLE_DEFINITIONS } from "@shared/role-catalog";
 import { formatExportValue, toDateInputValue, toSpreadsheetDateInput } from "@shared/date-format";
@@ -10528,9 +10530,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (duplicate) {
         return res.status(409).json({ message: `A "${duplicate.label}" option with value "${duplicate.value}" already exists in this category.` });
       }
+      if (normalizeLookupKey(validatedData.category) === "assettype" && !validatedData.parentValue) {
+        return res.status(400).json({ message: "Select a parent Asset Category for the new Asset Type." });
+      }
       const option = await storage.createDropdownOption(validatedData);
       res.status(201).json(option);
     } catch (error: any) {
+      if (error instanceof DropdownProtectionError) return res.status(error.status).json({ message: error.message });
       if (error instanceof z.ZodError) {
         return res.status(400).json({ message: "Invalid dropdown option data", errors: error.issues });
       }
@@ -10558,6 +10564,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.json(option);
     } catch (error: any) {
+      if (error instanceof DropdownProtectionError) return res.status(error.status).json({ message: error.message });
       if (error instanceof z.ZodError) {
         return res.status(400).json({ message: "Invalid dropdown option data", errors: error.issues });
       }
@@ -10574,6 +10581,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.json({ success: true });
     } catch (error) {
+      if (error instanceof DropdownProtectionError) return res.status(error.status).json({ message: error.message });
       respondWithApiError(res, error, "Failed to delete dropdown option");
     }
   });
@@ -10600,6 +10608,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const allPurchaseOrders = await storage.getPurchaseOrders();
       
       const migratedData: { [key: string]: Set<string> } = {
+        assetCategory: new Set(),
         assetType: new Set(),
         status: new Set(),
         assetCondition: new Set(),
@@ -10620,9 +10629,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Extract unique values from assets
       for (const asset of allAssets) {
+        if (asset.category) migratedData.assetCategory.add(asset.category);
         if ((asset as any).type) migratedData.assetType.add((asset as any).type);
         if ((asset as any).status) migratedData.status.add((asset as any).status);
         if ((asset as any).condition) migratedData.assetCondition.add((asset as any).condition);
+        if (asset.assetCondition) migratedData.assetCondition.add(asset.assetCondition);
         if ((asset as any).informationClassification) migratedData.informationClassification.add((asset as any).informationClassification);
         if ((asset as any).dataSensitivityLevel) migratedData.dataSensitivityLevel.add((asset as any).dataSensitivityLevel);
         if ((asset as any).securityLevel) migratedData.securityLevel.add((asset as any).securityLevel);
@@ -10662,7 +10673,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         let order = 0;
         for (const value of Array.from(values)) {
           if (value && value.trim()) {
-            const normalizedValue = normalizeLookupKey(value).replace(/\s+/g, '-');
+            // Domain records persist these exact strings; slugifying would
+            // create an unrelated option instead of exposing the legacy value.
+            const normalizedValue = value.trim();
             const key = dropdownIdentity(category, normalizedValue);
             if (!existingKeys.has(key)) {
               try {
@@ -10697,141 +10710,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Seed default dropdown options
   app.post("/api/dropdowns/seed", requireAuth, requirePermission('system_admin'), async (req, res) => {
     try {
-      const defaultOptions = [
-        // Consumable inventory categories
-        { category: "consumable_category", value: "Toner", label: "Toner", displayOrder: 0 },
-        { category: "consumable_category", value: "Peripherals", label: "Peripherals", displayOrder: 1 },
-        { category: "consumable_category", value: "Cables", label: "Cables", displayOrder: 2 },
-        { category: "consumable_category", value: "Adapters", label: "Adapters", displayOrder: 3 },
-        { category: "consumable_category", value: "Batteries", label: "Batteries", displayOrder: 4 },
-        { category: "consumable_category", value: "Paper", label: "Paper", displayOrder: 5 },
-        { category: "consumable_category", value: "Other", label: "Other", displayOrder: 6 },
-        // Asset Types
-        { category: "assetType", value: "laptop", label: "Laptop", displayOrder: 0 },
-        { category: "assetType", value: "desktop", label: "Desktop", displayOrder: 1 },
-        { category: "assetType", value: "monitor", label: "Monitor", displayOrder: 2 },
-        { category: "assetType", value: "phone", label: "Phone", displayOrder: 3 },
-        { category: "assetType", value: "software", label: "Software", displayOrder: 4 },
-        { category: "assetType", value: "server", label: "Server", displayOrder: 5 },
-        { category: "assetType", value: "network-device", label: "Network Device", displayOrder: 6 },
-        { category: "assetType", value: "storage", label: "Storage Device", displayOrder: 7 },
-        // Status
-        { category: "status", value: "available", label: "Available", displayOrder: 0 },
-        { category: "status", value: "assigned", label: "Assigned", displayOrder: 1 },
-        { category: "status", value: "maintenance", label: "Maintenance", displayOrder: 2 },
-        { category: "status", value: "retired", label: "Retired", displayOrder: 3 },
-        // Criticality
-        { category: "criticality", value: "low", label: "Low", displayOrder: 0 },
-        { category: "criticality", value: "medium", label: "Medium", displayOrder: 1 },
-        { category: "criticality", value: "high", label: "High", displayOrder: 2 },
-        { category: "criticality", value: "critical", label: "Critical", displayOrder: 3 },
-        // Compliance Status
-        { category: "complianceStatus", value: "compliant", label: "Compliant", displayOrder: 0 },
-        { category: "complianceStatus", value: "non-compliant", label: "Non-Compliant", displayOrder: 1 },
-        { category: "complianceStatus", value: "under-review", label: "Under Review", displayOrder: 2 },
-        { category: "complianceStatus", value: "not-assessed", label: "Not Assessed", displayOrder: 3 },
-        // Lifecycle Status
-        { category: "lifecycleStatus", value: "planning", label: "Planning", displayOrder: 0 },
-        { category: "lifecycleStatus", value: "procurement", label: "Procurement", displayOrder: 1 },
-        { category: "lifecycleStatus", value: "deployment", label: "Deployment", displayOrder: 2 },
-        { category: "lifecycleStatus", value: "production", label: "Production", displayOrder: 3 },
-        { category: "lifecycleStatus", value: "maintenance", label: "Maintenance", displayOrder: 4 },
-        { category: "lifecycleStatus", value: "retirement", label: "Retirement", displayOrder: 5 },
-        // Information Classification
-        { category: "informationClassification", value: "public", label: "Public", displayOrder: 0 },
-        { category: "informationClassification", value: "internal", label: "Internal", displayOrder: 1 },
-        { category: "informationClassification", value: "confidential", label: "Confidential", displayOrder: 2 },
-        { category: "informationClassification", value: "restricted", label: "Restricted", displayOrder: 3 },
-        // Data Sensitivity Level
-        { category: "dataSensitivityLevel", value: "low", label: "Low", displayOrder: 0 },
-        { category: "dataSensitivityLevel", value: "medium", label: "Medium", displayOrder: 1 },
-        { category: "dataSensitivityLevel", value: "high", label: "High", displayOrder: 2 },
-        { category: "dataSensitivityLevel", value: "critical", label: "Critical", displayOrder: 3 },
-        // Security Level
-        { category: "securityLevel", value: "basic", label: "Basic", displayOrder: 0 },
-        { category: "securityLevel", value: "standard", label: "Standard", displayOrder: 1 },
-        { category: "securityLevel", value: "enhanced", label: "Enhanced", displayOrder: 2 },
-        { category: "securityLevel", value: "maximum", label: "Maximum", displayOrder: 3 },
-        // Risk Assessment Score
-        { category: "riskAssessmentScore", value: "low", label: "Low", displayOrder: 0 },
-        { category: "riskAssessmentScore", value: "medium", label: "Medium", displayOrder: 1 },
-        { category: "riskAssessmentScore", value: "high", label: "High", displayOrder: 2 },
-        { category: "riskAssessmentScore", value: "critical", label: "Critical", displayOrder: 3 },
-        // Access Control Method
-        { category: "accessControlMethod", value: "password", label: "Password", displayOrder: 0 },
-        { category: "accessControlMethod", value: "mfa", label: "Multi-Factor Authentication", displayOrder: 1 },
-        { category: "accessControlMethod", value: "biometric", label: "Biometric", displayOrder: 2 },
-        { category: "accessControlMethod", value: "smartcard", label: "Smart Card", displayOrder: 3 },
-        { category: "accessControlMethod", value: "none", label: "None", displayOrder: 4 },
-        // Physical Security Level
-        { category: "physicalSecurityLevel", value: "basic", label: "Basic", displayOrder: 0 },
-        { category: "physicalSecurityLevel", value: "standard", label: "Standard", displayOrder: 1 },
-        { category: "physicalSecurityLevel", value: "enhanced", label: "Enhanced", displayOrder: 2 },
-        { category: "physicalSecurityLevel", value: "maximum", label: "Maximum", displayOrder: 3 },
-        // Asset Condition
-        { category: "assetCondition", value: "excellent", label: "Excellent", displayOrder: 0 },
-        { category: "assetCondition", value: "good", label: "Good", displayOrder: 1 },
-        { category: "assetCondition", value: "fair", label: "Fair", displayOrder: 2 },
-        { category: "assetCondition", value: "poor", label: "Poor", displayOrder: 3 },
-        // Maintenance Type
-        { category: "maintenanceType", value: "preventive", label: "Preventive", displayOrder: 0 },
-        { category: "maintenanceType", value: "repair", label: "Repair", displayOrder: 1 },
-        { category: "maintenanceType", value: "upgrade", label: "Upgrade", displayOrder: 2 },
-        { category: "maintenanceType", value: "inspection", label: "Inspection", displayOrder: 3 },
-        // Maintenance Frequency
-        { category: "maintenanceFrequency", value: "monthly", label: "Monthly", displayOrder: 0 },
-        { category: "maintenanceFrequency", value: "quarterly", label: "Quarterly", displayOrder: 1 },
-        { category: "maintenanceFrequency", value: "semi-annual", label: "Semi-Annual", displayOrder: 2 },
-        { category: "maintenanceFrequency", value: "annually", label: "Annually", displayOrder: 3 },
-        { category: "maintenanceFrequency", value: "one-time", label: "One-Time", displayOrder: 4 },
-        // Maintenance Priority
-        { category: "maintenancePriority", value: "low", label: "Low", displayOrder: 0 },
-        { category: "maintenancePriority", value: "medium", label: "Medium", displayOrder: 1 },
-        { category: "maintenancePriority", value: "high", label: "High", displayOrder: 2 },
-        // Budget Category
-        { category: "budgetCategory", value: "hardware", label: "Hardware", displayOrder: 0 },
-        { category: "budgetCategory", value: "software", label: "Software", displayOrder: 1 },
-        { category: "budgetCategory", value: "maintenance", label: "Maintenance", displayOrder: 2 },
-        { category: "budgetCategory", value: "other", label: "Other", displayOrder: 3 },
-        // Purchase Order Status
-        { category: "purchaseOrderStatus", value: "pending", label: "Pending", displayOrder: 0 },
-        { category: "purchaseOrderStatus", value: "approved", label: "Approved", displayOrder: 1 },
-        { category: "purchaseOrderStatus", value: "ordered", label: "Ordered", displayOrder: 2 },
-        { category: "purchaseOrderStatus", value: "received", label: "Received", displayOrder: 3 },
-        { category: "purchaseOrderStatus", value: "cancelled", label: "Cancelled", displayOrder: 4 },
-        // Payment Terms
-        { category: "paymentTerms", value: "net-30", label: "Net 30", displayOrder: 0 },
-        { category: "paymentTerms", value: "net-60", label: "Net 60", displayOrder: 1 },
-        { category: "paymentTerms", value: "net-90", label: "Net 90", displayOrder: 2 },
-        { category: "paymentTerms", value: "cod", label: "COD", displayOrder: 3 },
-        { category: "paymentTerms", value: "prepaid", label: "Prepaid", displayOrder: 4 },
-        // Ticket Category
-        { category: "ticketCategory", value: "hardware", label: "Hardware", displayOrder: 0 },
-        { category: "ticketCategory", value: "software", label: "Software", displayOrder: 1 },
-        { category: "ticketCategory", value: "network", label: "Network", displayOrder: 2 },
-        { category: "ticketCategory", value: "access", label: "Access / Account", displayOrder: 3 },
-        { category: "ticketCategory", value: "email", label: "Email", displayOrder: 4 },
-        { category: "ticketCategory", value: "printer", label: "Printer", displayOrder: 5 },
-        { category: "ticketCategory", value: "security", label: "Security", displayOrder: 6 },
-        { category: "ticketCategory", value: "other", label: "Other", displayOrder: 7 },
-        // Employee application access privileges
-        { category: "access_privilege_level", value: "administrator", label: "Administrator", displayOrder: 0 },
-        { category: "access_privilege_level", value: "power_user", label: "Power User", displayOrder: 1 },
-        { category: "access_privilege_level", value: "data_entry", label: "Data Entry", displayOrder: 2 },
-        { category: "access_privilege_level", value: "viewer", label: "Viewer", displayOrder: 3 },
-      ];
-
-      let created = 0;
-      for (const option of defaultOptions) {
-        try {
-          await storage.createDropdownOption(option);
-          created++;
-        } catch (e: any) {
-          if ((e?.code ?? e?.cause?.code) !== "23505") throw e;
-        }
-      }
-
-      res.json({ success: true, created });
+      const result = await ensureBuiltinDropdowns();
+      await logAudit(req.user?.id, "CREATE", "dropdown_options", "builtins", "Synchronized missing built-in reference data", null, result, req);
+      res.json({ success: true, ...result });
     } catch (error) {
       respondWithApiError(res, error, "Failed to seed dropdown options");
     }

@@ -112,3 +112,17 @@ mtime_ms = 1794675727635
 storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:0ed3db1e-2376-40f3-a959-6bba59864d52/783789b3-d4ba-48d6-b6e2-18d114a8f55d/0a7b6eab-cb8b-4ef4-865a-5f7b25330fd6"
 storage_version_token = "1794675742262802"
 content_type = "application/octet-stream"
+
+[[outputs]]
+id = "nDSujAM-pjVAo4Xnf95gq"
+uri = "file://REFERENCE_DATA_AUDIT.md"
+type = "text"
+title = "Completed reference-data audit and verification"
+description = "Final audit with protected defaults, reset rules, asset mappings, null-state safeguards, and passing verification results."
+logical_id = "6b9b8fd0-eccc-4539-a55c-1275f74a6ac8"
+content_hash = "sha256:644ff851cc89d07b0f30387178c5e88c428c4d76e4e66ea696824ac8b78c30d8"
+size = 11292
+mtime_ms = 1795699121327
+storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:0ed3db1e-2376-40f3-a959-6bba59864d52/6b9b8fd0-eccc-4539-a55c-1275f74a6ac8/f3013b73-305d-4282-b088-f4d2ccfdcef9"
+storage_version_token = "1795699144386666"
+content_type = "text/markdown"

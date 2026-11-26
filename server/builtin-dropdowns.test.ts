@@ -1,0 +1,165 @@
+// @vitest-environment node
+import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { eq, getTableColumns, getTableName, is } from "drizzle-orm";
+import { PgTable } from "drizzle-orm/pg-core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as schema from "@shared/schema";
+import { BUILTIN_ASSET_TYPES, BUILTIN_DROPDOWNS } from "@shared/builtin-dropdowns";
+import { dropdownIdentity } from "@shared/dropdown-utils";
+import { ensureBuiltinDropdowns } from "./builtin-dropdowns";
+import { createGovernedDropdown, mutateGovernedDropdown, DROPDOWN_REFERENCES } from "./dropdown-governance";
+import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
+import { assertAdditiveMigration } from "./startup-migrations";
+
+describe("built-in reference-data definitions", () => {
+  it("has unique stable identities and covers every required type with a parent category", () => {
+    expect(new Set(BUILTIN_DROPDOWNS.map(row => dropdownIdentity(row.category, row.value))).size).toBe(BUILTIN_DROPDOWNS.length);
+    expect(BUILTIN_ASSET_TYPES).toHaveLength(16);
+    const categories = new Set(BUILTIN_DROPDOWNS.filter(row => row.category === "assetCategory").map(row => row.value));
+    for (const type of BUILTIN_DROPDOWNS.filter(row => row.category === "assetType")) {
+      expect(categories.has(type.parentValue!)).toBe(true);
+      expect(type.description).toBeTruthy();
+    }
+    expect(BUILTIN_DROPDOWNS.filter(row => row.category === "status").map(row => row.value))
+      .toEqual(["available", "assigned", "maintenance", "reserved", "retired", "disposed", "lost"]);
+  });
+
+  it("checks only real schema tables and columns for in-use protection", () => {
+    const tables = new Map(Object.values(schema).filter(value => is(value, PgTable)).map(table => [
+      getTableName(table), new Set(Object.values(getTableColumns(table)).map(column => column.name)),
+    ]));
+    for (const references of Object.values(DROPDOWN_REFERENCES)) {
+      for (const [table, column] of references) expect(tables.get(table)?.has(column), `${table}.${column}`).toBe(true);
+    }
+  });
+
+  it("ships an additive idempotent metadata migration", async () => {
+    const text = await readFile("migrations/onprem/20261219_protected_dropdowns.sql", "utf8");
+    expect(() => assertAdditiveMigration(text, "20261219_protected_dropdowns.sql")).not.toThrow();
+    expect(text.match(/ADD COLUMN IF NOT EXISTS/g)).toHaveLength(3);
+  });
+});
+
+const integrationEnabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" && process.env.VITEST_NATIVE_PG === "1";
+describe.runIf(integrationEnabled)("built-in defaults and guards in isolated PostgreSQL", () => {
+  const namespace = `test_reference_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  let setupPool: Pool;
+  let appPool: Pool;
+  let database: ReturnType<typeof drizzle<typeof schema>>;
+  let laptopId: string;
+  let customId: string;
+
+  beforeAll(async () => {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) throw new Error("Disposable test database required");
+    const url = new URL(connectionString);
+    if (!["localhost", "127.0.0.1"].includes(url.hostname) || !url.searchParams.get("options")?.includes("test_full_")) {
+      throw new Error("Refusing reference-data tests outside disposable database");
+    }
+    setupPool = new Pool({ connectionString });
+    const client = await setupPool.connect();
+    try { await initializeTestSchema(client, namespace); } finally { client.release(); }
+    appPool = new Pool({ connectionString: testDatabaseUrlForSchema(connectionString, namespace) });
+    database = drizzle(appPool, { schema });
+  }, 120_000);
+
+  afterAll(async () => {
+    await appPool?.end();
+    try { await setupPool?.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`); } finally { await setupPool?.end(); }
+  });
+
+  it("applies the new migration twice to a legacy table without changing existing data", async () => {
+    const client = await appPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("CREATE TEMP TABLE dropdown_options (id text, label text) ON COMMIT DROP");
+      await client.query("INSERT INTO dropdown_options (id,label) VALUES ('legacy','Customer label')");
+      const migration = await readFile("migrations/onprem/20261219_protected_dropdowns.sql", "utf8");
+      await client.query(migration);
+      await client.query(migration);
+      expect((await client.query("SELECT * FROM dropdown_options")).rows).toEqual([
+        { id: "legacy", label: "Customer label", description: null, parent_value: null, is_system: false },
+      ]);
+      await client.query("ROLLBACK");
+    } finally { client.release(); }
+  });
+
+  it("backfills default protection and parents without overwriting customer labels, settings, or custom rows", async () => {
+    const [laptop] = await database.insert(schema.dropdownOptions).values({
+      category: " ASSETTYPE ", value: " laptop ", label: "Customer laptop", isActive: false, displayOrder: 999,
+      description: "Customer scope",
+    }).returning();
+    laptopId = laptop.id;
+    const [custom] = await database.insert(schema.dropdownOptions).values({
+      category: "assetType", value: "custom-kiosk", label: "Custom kiosk",
+    }).returning();
+    const [legacyNull] = await database.insert(schema.dropdownOptions).values({
+      category: "status", value: "reserved", label: "Legacy unavailable reservation", isActive: null,
+    }).returning();
+    customId = custom.id;
+    const result = await ensureBuiltinDropdowns(database);
+    expect(result.created).toBeGreaterThan(0);
+    expect(await ensureBuiltinDropdowns(database)).toEqual({ created: 0, protectedCount: 0 });
+    const [retained] = await database.select().from(schema.dropdownOptions).where(eq(schema.dropdownOptions.id, laptopId));
+    expect(retained).toMatchObject({
+      label: "Customer laptop", value: " laptop ", category: " ASSETTYPE ", isActive: false, displayOrder: 999,
+      description: "Customer scope", isSystem: true, parentValue: "End-User Computing",
+    });
+    expect((await database.select().from(schema.dropdownOptions).where(eq(schema.dropdownOptions.id, customId)))[0].isSystem).toBe(false);
+    expect((await database.select().from(schema.dropdownOptions).where(eq(schema.dropdownOptions.id, legacyNull.id)))[0])
+      .toMatchObject({ isSystem: true, isActive: null, label: "Legacy unavailable reservation" });
+    expect(await mutateGovernedDropdown(database, legacyNull.id, { label: "Presentation only" }))
+      .toMatchObject({ isSystem: true, isActive: null });
+  });
+
+  it("blocks built-in deletion, renaming, reparenting, and deactivation but permits presentation edits", async () => {
+    await expect(mutateGovernedDropdown(database, laptopId)).rejects.toThrow(/built-in.*cannot be deleted/);
+    await expect(mutateGovernedDropdown(database, laptopId, { value: "renamed" })).rejects.toThrow(/protected/);
+    await expect(mutateGovernedDropdown(database, laptopId, { category: "custom" })).rejects.toThrow(/protected/);
+    await expect(mutateGovernedDropdown(database, laptopId, { parentValue: null })).rejects.toThrow(/protected/);
+    const [status] = await database.select().from(schema.dropdownOptions).where(eq(schema.dropdownOptions.value, "available"));
+    await expect(mutateGovernedDropdown(database, status.id, { isActive: false })).rejects.toThrow(/protected/);
+    await expect(mutateGovernedDropdown(database, status.id, { isActive: null } as unknown as Partial<schema.InsertDropdownOption>))
+      .rejects.toThrow(/protected/);
+    expect((await database.select().from(schema.dropdownOptions).where(eq(schema.dropdownOptions.id, status.id)))[0].isActive).toBe(true);
+    expect(await mutateGovernedDropdown(database, laptopId, { label: "Readable customer label", description: "Updated scope", displayOrder: 3 }))
+      .toMatchObject({ isSystem: true, label: "Readable customer label", description: "Updated scope", displayOrder: 3 });
+    expect(await mutateGovernedDropdown(database, laptopId, { category: "ASSETTYPE", value: "laptop", label: "Full form edit" }))
+      .toMatchObject({ category: " ASSETTYPE ", value: " laptop ", label: "Full form edit" });
+  });
+
+  it("protects value-based asset references, including legacy condition, against deletion/rename/deactivation", async () => {
+    const condition = await createGovernedDropdown(database, { category: "assetCondition", value: "custom-state", label: "Custom state" });
+    const [asset] = await database.insert(schema.assets).values({ name: "Reference fixture", type: " CUSTOM-KIOSK ", condition: "custom-state" }).returning();
+    for (const id of [customId, condition.id]) {
+      await expect(mutateGovernedDropdown(database, id)).rejects.toThrow(/in use/);
+      await expect(mutateGovernedDropdown(database, id, { isActive: false })).rejects.toThrow(/in use/);
+      await expect(mutateGovernedDropdown(database, id, { isActive: null } as unknown as Partial<schema.InsertDropdownOption>))
+        .rejects.toThrow(/in use/);
+      expect((await database.select().from(schema.dropdownOptions).where(eq(schema.dropdownOptions.id, id)))[0].isActive).toBe(true);
+      await expect(mutateGovernedDropdown(database, id, { value: "changed" })).rejects.toThrow(/in use/);
+      expect(await mutateGovernedDropdown(database, id, { label: "Customer presentation" })).toMatchObject({ label: "Customer presentation" });
+    }
+    await database.delete(schema.assets).where(eq(schema.assets.id, asset.id));
+    expect(await mutateGovernedDropdown(database, customId)).toBeDefined();
+    expect(await mutateGovernedDropdown(database, condition.id)).toBeDefined();
+  });
+
+  it("validates parent links, canonicalizes their values, and protects categories with child types", async () => {
+    await expect(createGovernedDropdown(database, { category: "status", value: "x", label: "X", parentValue: "End-User Computing" }))
+      .rejects.toThrow(/Only Asset Types/);
+    await expect(createGovernedDropdown(database, { category: "assetType", value: "x", label: "X", parentValue: "Missing" }))
+      .rejects.toThrow(/active parent/);
+    const category = await createGovernedDropdown(database, { category: "assetCategory", value: "Custom category", label: "Custom category" });
+    const type = await createGovernedDropdown(database, { category: "assetType", value: "custom-type", label: "Custom type", parentValue: " custom CATEGORY " });
+    expect(type.parentValue).toBe(category.value);
+    await expect(mutateGovernedDropdown(database, category.id)).rejects.toThrow(/Asset Types beneath/);
+    await expect(mutateGovernedDropdown(database, category.id, { isActive: false })).rejects.toThrow(/Asset Types beneath/);
+    expect(await mutateGovernedDropdown(database, type.id, { parentValue: " end-user computing " }))
+      .toMatchObject({ parentValue: "End-User Computing" });
+    expect(await mutateGovernedDropdown(database, category.id)).toBeDefined();
+  });
+});

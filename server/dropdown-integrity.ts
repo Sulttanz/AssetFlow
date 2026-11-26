@@ -20,6 +20,9 @@ export async function ensureDropdownIntegrity(category?: string, database = db) 
     const rows = await tx.select().from(dropdownOptions);
     const scoped = category ? rows.filter(row => normalizeLookupKey(row.category) === normalizeLookupKey(category)) : rows;
     const duplicates = findDuplicateDropdowns(scoped);
+    if (duplicates.some(({ duplicate }) => duplicate.isSystem)) {
+      throw new Error("Duplicate protected system options require review; no built-in options were deleted.");
+    }
     for (const { duplicate, keptId } of duplicates) {
       await tx.execute(sql`INSERT INTO onprem_deploy.dropdown_duplicate_archive
         (option_id, kept_option_id, original_row)

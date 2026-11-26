@@ -14,3 +14,9 @@ Seed missing built-in service request and incident catalogs on startup, but neve
 **Why:** The user's finalized reset rule preserves all built-in and custom catalog records and their configurations; earlier permission to re-seed during reset was superseded.
 
 **How to apply:** Startup may insert missing defaults without overwriting customer customization. Reset only detaches references to deleted operational records and recreates default assignment groups; it must not call the catalog seeder.
+
+Configure the private reset-test namespace before importing any module that initializes the application database pool, including indirect imports through startup seed helpers.
+
+**Why:** An early import can bind a shared database pool to the wrong namespace and invalidate destructive-test isolation.
+
+**How to apply:** Import database-dependent helpers lazily after selecting the private namespace, and keep the explicit current-schema assertion before destructive fixture operations.

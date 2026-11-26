@@ -3,7 +3,7 @@ export const dropdownIdentity = (category: string, value: string) =>
   JSON.stringify([normalizeLookupKey(category), normalizeLookupKey(value)]);
 
 export function findDuplicateDropdowns<T extends {
-  id: string; category: string; value: string; isActive: boolean | null; createdAt: Date | string | null;
+  id: string; category: string; value: string; isActive: boolean | null; createdAt: Date | string | null; isSystem?: boolean;
 }>(options: T[]) {
   const groups = new Map<string, T[]>();
   for (const option of options) {
@@ -12,6 +12,7 @@ export function findDuplicateDropdowns<T extends {
   }
   return Array.from(groups.values()).flatMap(group => {
     group.sort((a, b) =>
+      Number(Boolean(b.isSystem)) - Number(Boolean(a.isSystem)) ||
       Number(Boolean(b.isActive)) - Number(Boolean(a.isActive)) ||
       new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime() ||
       a.id.localeCompare(b.id));

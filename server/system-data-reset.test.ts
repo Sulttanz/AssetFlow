@@ -14,6 +14,7 @@ import { RESET_BUSINESS_TABLES, RESET_PROTECTED_TABLES } from "@shared/system-da
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 import { registerSystemClearDataRoute } from "./system-clear-data-route";
 import { seedDefaultAssignmentGroupsInTransaction, seedDefaultCatalogsInTransaction } from "./default-catalogs";
+import { BUILTIN_DROPDOWNS } from "@shared/builtin-dropdowns";
 
 describe("System data reset policy", () => {
   it("explicitly classifies every schema table and never wipes a protected table", () => {
@@ -108,6 +109,9 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
     db = database.db;
     appPool = database.pool;
     expect((await appPool.query("SELECT current_schema() AS name")).rows[0].name).toBe(schema);
+    const { ensureBuiltinDropdowns } = await import("./builtin-dropdowns");
+    await ensureBuiltinDropdowns(db);
+    expect((await db.select().from(s.dropdownOptions).where(eq(s.dropdownOptions.isSystem, true))).length).toBe(BUILTIN_DROPDOWNS.length);
     expect(await db.select().from(s.dropdownOptions).where(and(
       eq(s.dropdownOptions.category, "kb_category"),
       eq(s.dropdownOptions.value, "Getting Started & Platform Overview"),

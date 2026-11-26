@@ -1,493 +1,351 @@
-import { useState, useMemo } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { Switch } from "@/components/ui/switch";
-import { Badge } from "@/components/ui/badge";
-import { useToast } from "@/hooks/use-toast";
-import { apiRequest } from "@/lib/queryClient";
-import { queryClient } from "@/lib/queryClient";
-import { useForm } from "react-hook-form";
+import { useMemo, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { insertDropdownOptionSchema, type DropdownOption } from "@shared/schema";
-import { Trash2, Plus, Edit2, AlertTriangle, Search } from "lucide-react";
+import { useForm } from "react-hook-form";
 import { z } from "zod";
+import { AlertTriangle, Edit2, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
+import type { DropdownOption } from "@shared/schema";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { Input } from "@/components/ui/input";
+import { SearchableCombobox } from "@/components/ui/searchable-combobox";
+import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
+import { useToast } from "@/hooks/use-toast";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 
 const categories = [
-  // Asset Management
-  { value: "assetType", label: "Asset Type" },
-  { value: "status", label: "Asset Status" },
-  { value: "assetCondition", label: "Asset Condition" },
-  { value: "handover_type", label: "Asset Handover Type" },
-  { value: "asset_condition", label: "Custody Receipt Condition" },
-  { value: "consumable_category", label: "Consumable Category" },
-  { value: "access_privilege_level", label: "Access Privilege Level" },
-  { value: "access_application", label: "Access Systems — Applications" },
-  { value: "access_network_vpn", label: "Access Systems — Network / VPN" },
-  { value: "access_server_remote_access", label: "Access Systems — Servers / Remote Access" },
-  { value: "access_cloud_tenant", label: "Access Systems — Cloud Tenants" },
-  { value: "application_category", label: "Application Category" },
-  { value: "kb_category", label: "Knowledge Base Category" },
-  { value: "service_category", label: "Service Catalog Category" },
-  { value: "os_platform", label: "Operating System Platform" },
-  { value: "configuration_document_type", label: "Configuration Document Type" },
-  { value: "criticality", label: "Criticality" },
-  { value: "complianceStatus", label: "Compliance Status" },
-  { value: "lifecycleStatus", label: "Lifecycle Status" },
-  
-  // Security & Classification
-  { value: "informationClassification", label: "Information Classification" },
-  { value: "dataSensitivityLevel", label: "Data Sensitivity Level" },
-  { value: "securityLevel", label: "Security Level" },
-  { value: "riskAssessmentScore", label: "Risk Assessment Score" },
-  { value: "accessControlMethod", label: "Access Control Method" },
-  { value: "physicalSecurityLevel", label: "Physical Security Level" },
-  
-  // Maintenance
-  { value: "maintenanceType", label: "Maintenance Type" },
-  { value: "maintenanceFrequency", label: "Maintenance Frequency" },
-  { value: "maintenancePriority", label: "Maintenance Priority" },
-  
-  // Financial & Procurement
-  { value: "budgetCategory", label: "Budget Category" },
-  { value: "purchaseOrderStatus", label: "Purchase Order Status" },
-  { value: "paymentTerms", label: "Payment Terms" },
-  { value: "vendor_category", label: "Vendor Category" },
-  { value: "contract_type", label: "Contract Type" },
-
-  // IT Service Management
-  { value: "ticketCategory", label: "Ticket Category" },
+  { value: "assetCategory", label: "Asset Categories", group: "Asset governance" },
+  { value: "assetType", label: "Asset Types", group: "Asset governance" },
+  { value: "status", label: "Asset Status", group: "Asset governance" },
+  { value: "assetCondition", label: "Asset Condition", group: "Asset governance" },
+  { value: "handover_type", label: "Asset Handover Type", group: "Asset governance" },
+  { value: "asset_condition", label: "Custody Receipt Condition", group: "Asset governance" },
+  { value: "consumable_category", label: "Consumable Category", group: "Asset governance" },
+  { value: "access_privilege_level", label: "Access Privilege Level", group: "Access" },
+  { value: "access_application", label: "Applications", group: "Access" },
+  { value: "access_network_vpn", label: "Network / VPN", group: "Access" },
+  { value: "access_server_remote_access", label: "Servers / Remote Access", group: "Access" },
+  { value: "access_cloud_tenant", label: "Cloud Tenants", group: "Access" },
+  { value: "application_category", label: "Application Category", group: "Service & configuration" },
+  { value: "kb_category", label: "Knowledge Base Category", group: "Service & configuration" },
+  { value: "service_category", label: "Service Catalog Category", group: "Service & configuration" },
+  { value: "os_platform", label: "Operating System Platform", group: "Service & configuration" },
+  { value: "configuration_document_type", label: "Configuration Document Type", group: "Service & configuration" },
+  { value: "ticketCategory", label: "Ticket Category", group: "Service & configuration" },
+  { value: "criticality", label: "Criticality", group: "Risk & compliance" },
+  { value: "complianceStatus", label: "Compliance Status", group: "Risk & compliance" },
+  { value: "lifecycleStatus", label: "Lifecycle Status", group: "Risk & compliance" },
+  { value: "informationClassification", label: "Information Classification", group: "Risk & compliance" },
+  { value: "dataSensitivityLevel", label: "Data Sensitivity Level", group: "Risk & compliance" },
+  { value: "securityLevel", label: "Security Level", group: "Risk & compliance" },
+  { value: "riskAssessmentScore", label: "Risk Assessment Score", group: "Risk & compliance" },
+  { value: "accessControlMethod", label: "Access Control Method", group: "Risk & compliance" },
+  { value: "physicalSecurityLevel", label: "Physical Security Level", group: "Risk & compliance" },
+  { value: "maintenanceType", label: "Maintenance Type", group: "Maintenance" },
+  { value: "maintenanceFrequency", label: "Maintenance Frequency", group: "Maintenance" },
+  { value: "maintenancePriority", label: "Maintenance Priority", group: "Maintenance" },
+  { value: "budgetCategory", label: "Budget Category", group: "Finance & procurement" },
+  { value: "purchaseOrderStatus", label: "Purchase Order Status", group: "Finance & procurement" },
+  { value: "paymentTerms", label: "Payment Terms", group: "Finance & procurement" },
+  { value: "vendor_category", label: "Vendor Category", group: "Finance & procurement" },
+  { value: "contract_type", label: "Contract Type", group: "Finance & procurement" },
 ];
 
-const formSchema = insertDropdownOptionSchema.extend({
-  id: z.string().optional(),
+const formSchema = z.object({
+  category: z.string().min(1),
+  value: z.string().min(1, "A stable value is required."),
+  label: z.string().min(1, "A display label is required."),
+  description: z.string().nullable().optional(),
+  parentValue: z.string().nullable().optional(),
+  displayOrder: z.number().int().min(0),
+  isActive: z.boolean(),
 });
-
 type FormData = z.infer<typeof formSchema>;
+type ManagedDropdownOption = DropdownOption & { isSystem?: boolean; description?: string | null; parentValue?: string | null };
 
 export default function DropdownManagement() {
   const { toast } = useToast();
-  const [selectedCategory, setSelectedCategory] = useState(categories[0].value);
-  const [isDialogOpen, setIsDialogOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [isMigrating, setIsMigrating] = useState(false);
+  const [selectedCategory, setSelectedCategory] = useState("assetCategory");
+  const [groupSearch, setGroupSearch] = useState("");
   const [search, setSearch] = useState("");
-  const [displayOrderDraft, setDisplayOrderDraft] = useState("0");
-
-  // Fetch ALL options (including inactive) for admin view
-  const { data: options = [] } = useQuery<DropdownOption[]>({
-    queryKey: ["/api/dropdowns/options", selectedCategory, "all"],
-    queryFn: () =>
-      fetch(`/api/dropdowns/options/${selectedCategory}?all=true`, { credentials: "include" })
-        .then(r => r.json()),
-  });
-
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState<ManagedDropdownOption | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ManagedDropdownOption | null>(null);
+  const [migrating, setMigrating] = useState(false);
   const form = useForm<FormData>({
     resolver: zodResolver(formSchema),
-    defaultValues: {
-      category: selectedCategory,
-      value: "",
-      label: "",
-      displayOrder: 0,
-      isActive: true,
+    defaultValues: { category: selectedCategory, value: "", label: "", description: "", parentValue: "", displayOrder: 0, isActive: true },
+  });
+
+  const { data: options = [], isLoading, isError, refetch } = useQuery<ManagedDropdownOption[]>({
+    queryKey: ["/api/dropdowns/options", selectedCategory, "all"],
+    queryFn: async () => {
+      const response = await apiRequest("GET", `/api/dropdowns/options/${selectedCategory}?all=true`);
+      return response.json();
+    },
+  });
+  const { data: assetCategories = [] } = useQuery<ManagedDropdownOption[]>({
+    queryKey: ["/api/dropdowns/options/assetCategory"],
+    queryFn: async () => {
+      const response = await apiRequest("GET", "/api/dropdowns/options/assetCategory");
+      return response.json();
     },
   });
 
-  // Detect duplicates: same value (case-insensitive) within same category
+  const filteredGroups = useMemo(() => {
+    const term = groupSearch.trim().toLocaleLowerCase();
+    return categories.filter(category => `${category.label} ${category.group}`.toLocaleLowerCase().includes(term));
+  }, [groupSearch]);
+  const filteredOptions = useMemo(() => {
+    const term = search.trim().toLocaleLowerCase();
+    return options.filter(option => !term || [option.value, option.label, option.description ?? "", option.parentValue ?? ""].some(value => value.toLocaleLowerCase().includes(term)));
+  }, [options, search]);
   const duplicateValues = useMemo(() => {
-    const seen = new Map<string, number>();
-    options.forEach(o => {
-      const key = o.value.toLowerCase();
-      seen.set(key, (seen.get(key) ?? 0) + 1);
-    });
-    const dupes = new Set<string>();
-    seen.forEach((count, key) => { if (count > 1) dupes.add(key); });
-    return dupes;
+    const counts = new Map<string, number>();
+    options.forEach(option => counts.set(option.value.toLocaleLowerCase(), (counts.get(option.value.toLocaleLowerCase()) ?? 0) + 1));
+    const duplicates = new Set<string>();
+    counts.forEach((count, value) => { if (count > 1) duplicates.add(value); });
+    return duplicates;
   }, [options]);
-
-  const filteredOptions = useMemo(() =>
-    options.filter(o =>
-      !search ||
-      o.value.toLowerCase().includes(search.toLowerCase()) ||
-      o.label.toLowerCase().includes(search.toLowerCase())
-    ),
-    [options, search]
-  );
+  const currentGroup = categories.find(category => category.value === selectedCategory);
+  const categoryLabels = new Map(assetCategories.map(category => [category.value, category.label]));
 
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/dropdowns/options"] });
-    categories.forEach(cat => {
-      queryClient.invalidateQueries({ queryKey: [`/api/dropdowns/options/${cat.value}`] });
-    });
+    categories.forEach(category => queryClient.invalidateQueries({ queryKey: [`/api/dropdowns/options/${category.value}`] }));
   };
-
   const createMutation = useMutation({
     mutationFn: async (data: FormData) => {
-      const response = await apiRequest("POST", "/api/dropdowns/options", data);
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.message || "Failed to create dropdown option");
-      }
+      const response = await apiRequest("POST", "/api/dropdowns/options", {
+        ...data, description: data.description || null, parentValue: selectedCategory === "assetType" ? data.parentValue || null : null,
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || "Could not create option.");
       return response.json();
     },
-    onSuccess: () => {
-      invalidateAll();
-      toast({ title: "Success", description: "Dropdown option created" });
-      setIsDialogOpen(false);
-      form.reset();
-    },
-    onError: (error: Error) => {
-      toast({ title: "Cannot create option", description: error.message, variant: "destructive" });
-    },
+    onSuccess: () => { invalidateAll(); toast({ title: "Option created", description: "The governed list is up to date." }); setDialogOpen(false); },
+    onError: (error: Error) => toast({ title: "Could not create option", description: error.message, variant: "destructive" }),
   });
-
   const updateMutation = useMutation({
     mutationFn: async (data: FormData) => {
-      const response = await apiRequest("PUT", `/api/dropdowns/options/${editingId}`, data);
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.message || "Failed to update dropdown option");
-      }
+      if (!editing) throw new Error("Choose an option to edit.");
+      const response = await apiRequest("PUT", `/api/dropdowns/options/${editing.id}`, {
+        ...data, description: data.description || null, parentValue: selectedCategory === "assetType" ? data.parentValue || null : null,
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || "Could not update option.");
       return response.json();
     },
-    onSuccess: () => {
-      invalidateAll();
-      toast({ title: "Success", description: "Dropdown option updated" });
-      setIsDialogOpen(false);
-      setEditingId(null);
-      form.reset();
-    },
-    onError: (error: Error) => {
-      toast({ title: "Cannot update option", description: error.message, variant: "destructive" });
-    },
+    onSuccess: () => { invalidateAll(); toast({ title: "Option updated" }); setDialogOpen(false); setEditing(null); },
+    onError: (error: Error) => toast({ title: "Could not update option", description: error.message, variant: "destructive" }),
   });
-
   const deleteMutation = useMutation({
-    mutationFn: async (id: string) => {
-      const response = await apiRequest("DELETE", `/api/dropdowns/options/${id}`);
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.message || "Failed to delete dropdown option");
-      }
+    mutationFn: async (option: DropdownOption) => {
+      const response = await apiRequest("DELETE", `/api/dropdowns/options/${option.id}`);
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || "This option cannot be deleted.");
     },
-    onSuccess: () => {
-      invalidateAll();
-      toast({ title: "Success", description: "Dropdown option deleted" });
-    },
-    onError: (error: Error) => {
-      toast({ title: "Cannot delete option", description: error.message, variant: "destructive" });
-    },
+    onSuccess: () => { invalidateAll(); toast({ title: "Option deleted" }); setDeleteTarget(null); },
+    onError: (error: Error) => { setDeleteTarget(null); toast({ title: "Could not delete option", description: error.message, variant: "destructive" }); },
   });
-
   const cleanupMutation = useMutation({
     mutationFn: async () => {
-      const response = await apiRequest("POST", "/api/dropdowns/cleanup-duplicates", {
-        category: selectedCategory,
-      });
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.message || "Failed to clean up duplicates");
-      }
+      const response = await apiRequest("POST", "/api/dropdowns/cleanup-duplicates", { category: selectedCategory });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || "Cleanup failed.");
       return response.json() as Promise<{ deleted: number }>;
     },
-    onSuccess: (data) => {
-      invalidateAll();
-      toast({
-        title: "Duplicates removed",
-        description: `${data.deleted} duplicate ${data.deleted === 1 ? "entry" : "entries"} deleted. Oldest record kept for each value.`,
-      });
-    },
-    onError: (error: Error) => {
-      toast({ title: "Cleanup failed", description: error.message, variant: "destructive" });
-    },
+    onSuccess: data => { invalidateAll(); toast({ title: "Duplicate cleanup complete", description: `${data.deleted} duplicate ${data.deleted === 1 ? "entry was" : "entries were"} removed. Built-in and in-use values remain protected.` }); },
+    onError: (error: Error) => toast({ title: "Cleanup could not complete", description: error.message, variant: "destructive" }),
   });
 
-  const handleMigrateFromAssets = async () => {
-    setIsMigrating(true);
+  const migrate = async () => {
+    setMigrating(true);
     try {
       const response = await apiRequest("POST", "/api/dropdowns/migrate-from-assets");
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || "Migration failed.");
       const result = await response.json();
       invalidateAll();
-      toast({
-        title: "Migration Complete",
-        description: `Migrated ${result.migrated} values from existing assets (${result.skipped} skipped)`,
-      });
-    } catch {
-      toast({ title: "Migration Failed", description: "Failed to migrate data from assets", variant: "destructive" });
-    } finally {
-      setIsMigrating(false);
-    }
+      toast({ title: "Migration complete", description: `${result.migrated} values migrated; ${result.skipped} skipped. Existing governed entries are retained.` });
+    } catch (error) {
+      toast({ title: "Migration failed", description: error instanceof Error ? error.message : "Could not migrate asset values.", variant: "destructive" });
+    } finally { setMigrating(false); }
   };
-
-  const onSubmit = (data: FormData) => {
-    if (!/^\d+$/.test(displayOrderDraft)) {
-      form.setError("displayOrder", { message: "Enter a non-negative whole number." });
+  const openNew = () => {
+    setEditing(null);
+    form.reset({ category: selectedCategory, value: "", label: "", description: "", parentValue: "", displayOrder: options.length, isActive: true });
+    setDialogOpen(true);
+  };
+  const openEdit = (option: ManagedDropdownOption) => {
+    setEditing(option);
+    form.reset({
+      category: option.category, value: option.value, label: option.label, description: option.description ?? "",
+      parentValue: option.parentValue ?? "", displayOrder: option.displayOrder ?? 0, isActive: !!option.isActive,
+    });
+    setDialogOpen(true);
+  };
+  const submit = (data: FormData) => {
+    if (!editing && selectedCategory === "assetType" && !data.parentValue) {
+      form.setError("parentValue", { message: "Select a parent asset category for the new type." });
       return;
     }
-    const payload = { ...data, displayOrder: Number(displayOrderDraft) };
-    if (editingId) updateMutation.mutate(payload);
-    else createMutation.mutate(payload);
+    if (editing) updateMutation.mutate(data);
+    else createMutation.mutate(data);
   };
-
-  const handleEdit = (option: DropdownOption) => {
-    setEditingId(option.id);
-    form.reset({
-      category: option.category,
-      value: option.value,
-      label: option.label,
-      displayOrder: option.displayOrder ?? 0,
-      isActive: option.isActive,
-    });
-    setDisplayOrderDraft(String(option.displayOrder ?? 0));
-    setIsDialogOpen(true);
-  };
-
-  const handleNewOption = () => {
-    setEditingId(null);
-    form.reset({ category: selectedCategory, value: "", label: "", displayOrder: 0, isActive: true });
-    setDisplayOrderDraft("0");
-    setIsDialogOpen(true);
-  };
-
-  const dupeCount = options.filter(o => duplicateValues.has(o.value.toLowerCase())).length;
+  const busy = createMutation.isPending || updateMutation.isPending;
 
   return (
-    <div className="flex-1 overflow-auto">
-      <div className="p-4 sm:p-8">
-        <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+    <main className="flex-1 overflow-auto">
+      <div className="mx-auto max-w-7xl space-y-6 p-4 sm:p-8">
+        <header className="flex flex-col gap-4 border-b pb-6 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <h1 className="text-3xl font-bold text-foreground" data-testid="page-title">Dropdown Management</h1>
-            <p className="text-muted-foreground mt-2">Manage all system dropdown values and options</p>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Governed reference data</p>
+            <h1 className="text-3xl font-semibold tracking-tight text-foreground" data-testid="page-title">Dropdown Management</h1>
+            <p className="mt-2 max-w-2xl text-sm text-muted-foreground">Maintain the controlled values used across asset, service, and compliance workflows.</p>
           </div>
-          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-            <Button onClick={handleMigrateFromAssets} disabled={isMigrating} variant="outline" data-testid="button-migrate">
-              {isMigrating ? "Migrating…" : "Migrate from Assets"}
-            </Button>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button variant="outline" onClick={migrate} disabled={migrating} data-testid="button-migrate">{migrating ? "Migrating…" : "Migrate from Assets"}</Button>
           </div>
-        </div>
+        </header>
 
-        {dupeCount > 0 && (
-          <div className="mb-4 flex items-center justify-between gap-4 rounded-lg border border-yellow-300 bg-yellow-50 px-4 py-3 text-yellow-800 text-sm">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>
-                <strong>{dupeCount} duplicate {dupeCount === 1 ? "entry" : "entries"}</strong> detected in this category. The oldest record for each value will be kept.
-              </span>
-            </div>
-            <Button
-              size="sm"
-              variant="destructive"
-              onClick={() => cleanupMutation.mutate()}
-              disabled={cleanupMutation.isPending}
-              className="shrink-0"
-            >
-              <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-              {cleanupMutation.isPending ? "Removing…" : "Delete Duplicates"}
-            </Button>
-          </div>
-        )}
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Dropdown Options by Category</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Tabs value={selectedCategory} onValueChange={(v) => { setSelectedCategory(v); setSearch(""); }}>
-              <div className="mb-6 pb-4 border-b border-border">
-                <TabsList className="flex h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
-                  {categories.map((cat) => (
-                    <TabsTrigger
-                      key={cat.value}
-                      value={cat.value}
-                      data-testid={`tab-${cat.value}`}
-                      className="min-w-0 px-3 py-2 text-sm font-medium"
-                    >
-                      {cat.label}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
+        <section className="grid gap-5 lg:grid-cols-[minmax(16rem,0.8fr)_minmax(0,2.2fr)]">
+          <Card className="h-fit">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">Reference groups</CardTitle>
+              <p className="text-sm text-muted-foreground">Search and select one list to manage.</p>
+              <div className="relative pt-2">
+                <Search className="absolute start-3 top-[1.35rem] h-4 w-4 text-muted-foreground" />
+                <Input value={groupSearch} onChange={event => setGroupSearch(event.target.value)} placeholder="Find a group…" className="ps-9" aria-label="Search reference groups" />
               </div>
-
-              {categories.map((cat) => (
-                <TabsContent key={cat.value} value={cat.value} className="mt-0">
-                  <div className="mb-4 flex flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-center">
-                    <div className="flex min-w-0 flex-col gap-3 sm:flex-1 md:flex-row md:items-center">
-                      <div className="min-w-0">
-                        <h3 className="text-lg font-semibold">{cat.label}</h3>
-                        <p className="text-sm text-muted-foreground">{options.length} option{options.length !== 1 ? "s" : ""} total</p>
-                      </div>
-                      <div className="relative w-full max-w-xs">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                        <Input
-                          placeholder="Search options…"
-                          value={search}
-                          onChange={e => setSearch(e.target.value)}
-                          className="h-11 w-full pl-9"
-                        />
-                      </div>
-                    </div>
-                    <Button className="w-full sm:w-auto" onClick={handleNewOption} data-testid="button-add-option">
-                      <Plus className="mr-2 h-4 w-4" />
-                      Add Option
-                    </Button>
-                  </div>
-
-                  <div className="border rounded-lg overflow-hidden">
-                    <Table>
-                      <TableHeader className="bg-muted/50">
-                        <TableRow>
-                          <TableHead className="w-32">Value</TableHead>
-                          <TableHead>Label</TableHead>
-                          <TableHead className="w-20 text-center">Order</TableHead>
-                          <TableHead className="w-24 text-center">Status</TableHead>
-                          <TableHead className="w-24 text-right">Actions</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {filteredOptions.length === 0 ? (
-                          <TableRow>
-                            <TableCell colSpan={5} className="text-center py-12">
-                              <div className="text-muted-foreground">
-                                {search
-                                  ? <p className="font-medium">No options match "{search}"</p>
-                                  : <><p className="font-medium">No options configured yet</p><p className="text-sm mt-1">Click "Add Option" to create the first dropdown value</p></>
-                                }
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        ) : (
-                          filteredOptions.map((option) => {
-                            const isDupe = duplicateValues.has(option.value.toLowerCase());
-                            return (
-                              <TableRow
-                                key={option.id}
-                                data-testid={`row-option-${option.value}`}
-                                className={isDupe ? "bg-yellow-50 hover:bg-yellow-100" : "hover:bg-muted/50"}
-                              >
-                                <TableCell className="font-mono text-sm">
-                                  <div className="flex items-center gap-1.5">
-                                    {isDupe && <AlertTriangle className="h-3.5 w-3.5 text-yellow-600 shrink-0" />}
-                                    {option.value}
-                                  </div>
-                                </TableCell>
-                                <TableCell>{option.label}</TableCell>
-                                <TableCell className="text-center text-sm">{option.displayOrder}</TableCell>
-                                <TableCell className="text-center">
-                                  <span className={`text-xs font-medium px-2 py-1 rounded-full ${option.isActive ? "bg-green-100 text-green-800" : "bg-gray-100 text-gray-600"}`}>
-                                    {option.isActive ? "Active" : "Inactive"}
-                                  </span>
-                                </TableCell>
-                                <TableCell className="text-right">
-                                  <div className="flex gap-2 justify-end">
-                                    <Button variant="outline" size="sm" onClick={() => handleEdit(option)} data-testid={`button-edit-${option.value}`} title="Edit option">
-                                      <Edit2 className="h-4 w-4" />
-                                    </Button>
-                                    <Button
-                                      variant="ghost" size="sm"
-                                      onClick={() => deleteMutation.mutate(option.id)}
-                                      data-testid={`button-delete-${option.value}`}
-                                      className="hover:bg-red-50 hover:text-red-600"
-                                      title="Delete option"
-                                    >
-                                      <Trash2 className="h-4 w-4" />
-                                    </Button>
-                                  </div>
-                                </TableCell>
-                              </TableRow>
-                            );
-                          })
-                        )}
-                      </TableBody>
-                    </Table>
-                  </div>
-                </TabsContent>
+            </CardHeader>
+            <CardContent className="max-h-[28rem] space-y-1 overflow-y-auto pt-0">
+              {filteredGroups.map((category, index) => (
+                <div key={category.value}>
+                  {(index === 0 || filteredGroups[index - 1].group !== category.group) && <p className="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{category.group}</p>}
+                  <button
+                    type="button"
+                    onClick={() => { setSelectedCategory(category.value); setSearch(""); }}
+                    aria-current={selectedCategory === category.value ? "page" : undefined}
+                    data-testid={`group-${category.value}`}
+                    className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-start text-sm transition-colors ${selectedCategory === category.value ? "bg-primary/10 font-medium text-primary" : "text-foreground hover:bg-muted"}`}
+                  >
+                    <span>{category.label}</span>
+                    {selectedCategory === category.value && <span className="h-1.5 w-1.5 rounded-full bg-primary" />}
+                  </button>
+                </div>
               ))}
-            </Tabs>
-          </CardContent>
-        </Card>
+              {filteredGroups.length === 0 && <p className="px-3 py-8 text-center text-sm text-muted-foreground">No groups match that search.</p>}
+            </CardContent>
+          </Card>
+
+          <Card className="min-w-0">
+            <CardHeader className="gap-4 border-b sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle className="text-lg">{currentGroup?.label}</CardTitle>
+                  <Badge variant="outline" className="font-mono text-[11px]">{selectedCategory}</Badge>
+                </div>
+                <p className="mt-1 text-sm text-muted-foreground">{options.length} configured {options.length === 1 ? "value" : "values"} · includes inactive entries</p>
+                {selectedCategory === "assetType" && <p className="mt-2 text-xs text-muted-foreground">Types can be assigned to a parent asset category. Unlinked legacy values remain available.</p>}
+              </div>
+              <Button onClick={openNew} className="shrink-0" data-testid="button-add-option"><Plus className="me-2 h-4 w-4" />Add to {currentGroup?.label}</Button>
+            </CardHeader>
+            <CardContent className="space-y-4 pt-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="relative w-full sm:max-w-sm">
+                  <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search value, label, description…" className="ps-9" aria-label="Search dropdown options" />
+                </div>
+                {duplicateValues.size > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>{duplicateValues.size} repeated value{duplicateValues.size === 1 ? "" : "s"}. Cleanup keeps built-ins first, then active/oldest records, and archives redundant copies without changing their referenced values.</span>
+                    <Button variant="outline" size="sm" className="h-7" onClick={() => cleanupMutation.mutate()} disabled={cleanupMutation.isPending}>{cleanupMutation.isPending ? "Cleaning…" : "Clean duplicates"}</Button>
+                  </div>
+                )}
+              </div>
+              <div className="overflow-hidden rounded-lg border">
+                <Table>
+                  <TableHeader className="bg-muted/50">
+                    <TableRow><TableHead>Reference value</TableHead><TableHead>Label &amp; scope</TableHead>{selectedCategory === "assetType" && <TableHead>Parent category</TableHead>}<TableHead className="w-20 text-center">Order</TableHead><TableHead className="w-24">State</TableHead><TableHead className="w-24 text-end">Actions</TableHead></TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {isLoading ? Array.from({ length: 4 }, (_, index) => <TableRow key={index}><TableCell colSpan={selectedCategory === "assetType" ? 6 : 5}><div className="h-5 animate-pulse rounded bg-muted" /></TableCell></TableRow>) : isError ? (
+                      <TableRow><TableCell colSpan={selectedCategory === "assetType" ? 6 : 5} className="py-12 text-center"><p className="mb-3 text-sm text-muted-foreground">This reference list could not be loaded.</p><Button variant="outline" size="sm" onClick={() => refetch()}>Try again</Button></TableCell></TableRow>
+                    ) : filteredOptions.length === 0 ? (
+                      <TableRow><TableCell colSpan={selectedCategory === "assetType" ? 6 : 5} className="py-12 text-center">
+                        <p className="font-medium">{search ? "No matching reference values" : "No values in this group yet"}</p>
+                        <p className="mt-1 text-sm text-muted-foreground">{search ? "Try another value, label, or scope note." : "Add the first value to this governed list."}</p>
+                      </TableCell></TableRow>
+                    ) : filteredOptions.map(option => {
+                      const duplicate = duplicateValues.has(option.value.toLocaleLowerCase());
+                      return <TableRow key={option.id} data-testid={`row-option-${option.value}`} className={duplicate ? "bg-amber-50/70 dark:bg-amber-950/20" : ""}>
+                        <TableCell className="font-mono text-xs">{option.value}{duplicate && <AlertTriangle className="ms-2 inline h-3.5 w-3.5 text-amber-700" />}</TableCell>
+                        <TableCell className="min-w-48">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium">{option.label}</span>
+                            {option.isSystem && <Badge variant="secondary" className="gap-1 text-[10px]"><ShieldCheck className="h-3 w-3" />Built-in</Badge>}
+                          </div>
+                          {option.description && <p className="mt-1 max-w-lg text-xs leading-relaxed text-muted-foreground">{option.description}</p>}
+                        </TableCell>
+                        {selectedCategory === "assetType" && <TableCell className="text-sm text-muted-foreground">{option.parentValue ? categoryLabels.get(option.parentValue) ?? option.parentValue : <span className="italic">Unlinked legacy</span>}</TableCell>}
+                        <TableCell className="text-center text-sm tabular-nums">{option.displayOrder ?? 0}</TableCell>
+                        <TableCell><Badge variant={option.isActive ? "outline" : "secondary"} className={option.isActive ? "border-emerald-300 text-emerald-800 dark:text-emerald-300" : ""}>{option.isActive ? "Active" : "Inactive"}</Badge></TableCell>
+                        <TableCell>
+                          <div className="flex justify-end gap-1">
+                            <Button variant="ghost" size="icon" onClick={() => openEdit(option)} aria-label={`Edit ${option.label}`} title="Edit option"><Edit2 className="h-4 w-4" /></Button>
+                            <Button variant="ghost" size="icon" onClick={() => setDeleteTarget(option)} aria-label={`Delete ${option.label}`} title="Delete option" disabled={option.isSystem}><Trash2 className="h-4 w-4" /></Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>;
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">Built-in and in-use values are protected from deletion and deactivation. Their label, description, and display order can still be maintained.</p>
+            </CardContent>
+          </Card>
+        </section>
       </div>
 
-      <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent aria-describedby={undefined} data-testid="dialog-add-option">
+      <Dialog open={dialogOpen} onOpenChange={open => { setDialogOpen(open); if (!open) setEditing(null); }}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg" aria-describedby="option-dialog-description" data-testid="dialog-add-option">
           <DialogHeader>
-            <DialogTitle>{editingId ? "Edit Option" : "Add New Option"}</DialogTitle>
+            <DialogTitle>{editing ? "Edit reference value" : `Add to ${currentGroup?.label}`}</DialogTitle>
+            <DialogDescription id="option-dialog-description">Maintain the stable value and the label administrators see in this workspace.</DialogDescription>
           </DialogHeader>
-
+          {editing?.isSystem && <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Built-in protection is managed by the system. This entry cannot be deactivated, deleted, or moved to another value or parent.</div>}
           <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-              <FormField
-                control={form.control}
-                name="value"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Value <span className="text-muted-foreground text-xs">(used in code)</span></FormLabel>
-                    <FormControl>
-                      <Input placeholder="e.g., laptop" {...field} data-testid="input-value" />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name="label"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Label <span className="text-muted-foreground text-xs">(shown to users)</span></FormLabel>
-                    <FormControl>
-                      <Input placeholder="e.g., Laptop Computer" {...field} data-testid="input-label" />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name="displayOrder"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Display Order</FormLabel>
-                    <FormControl>
-                      <Input type="text" inputMode="numeric" {...field} value={displayOrderDraft} onChange={(e) => setDisplayOrderDraft(e.target.value)} data-testid="input-order" />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name="isActive"
-                render={({ field }) => (
-                  <FormItem className="flex items-center justify-between rounded-lg border p-4">
-                    <div className="space-y-0.5">
-                      <FormLabel className="text-base">Active</FormLabel>
-                      <p className="text-sm text-muted-foreground">Enable this option to make it available in dropdowns</p>
-                    </div>
-                    <FormControl>
-                      <Switch checked={field.value ?? false} onCheckedChange={field.onChange} data-testid="toggle-active" />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-
-              <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)} data-testid="button-cancel">Cancel</Button>
-                <Button type="submit" disabled={createMutation.isPending || updateMutation.isPending} data-testid="button-save">
-                  {editingId ? "Update" : "Create"}
-                </Button>
+            <form onSubmit={form.handleSubmit(submit)} className="space-y-4">
+              <FormField control={form.control} name="value" render={({ field }) => <FormItem><FormLabel>Value</FormLabel><FormControl><Input {...field} disabled={!!editing?.isSystem} placeholder="Stable code, e.g. laptop" data-testid="input-value" /></FormControl><FormMessage /></FormItem>} />
+              <FormField control={form.control} name="label" render={({ field }) => <FormItem><FormLabel>Display label</FormLabel><FormControl><Input {...field} placeholder="Name shown in forms" data-testid="input-label" /></FormControl><FormMessage /></FormItem>} />
+              {selectedCategory === "assetType" && <FormField control={form.control} name="parentValue" render={({ field }) => <FormItem><FormLabel>Parent asset category</FormLabel><FormControl><SearchableCombobox
+                options={assetCategories.map(category => ({ value: category.value, label: category.label, description: category.description ?? undefined }))}
+                value={field.value ?? ""} onChange={field.onChange} placeholder="Unlinked legacy type" searchPlaceholder="Search asset categories…" ariaLabel="Parent asset category"
+                disabled={!!editing?.isSystem}
+              /></FormControl><p className="text-xs text-muted-foreground">New types require a parent category. Existing unlinked legacy types remain supported.</p><FormMessage /></FormItem>} />}
+              <FormField control={form.control} name="description" render={({ field }) => <FormItem><FormLabel>Description / scope note <span className="font-normal text-muted-foreground">(optional)</span></FormLabel><FormControl><Textarea {...field} value={field.value ?? ""} rows={3} placeholder="Clarify when this value should be used." /></FormControl><FormMessage /></FormItem>} />
+              <div className="grid grid-cols-[1fr_auto] items-center gap-4">
+                <FormField control={form.control} name="displayOrder" render={({ field }) => <FormItem><FormLabel>Display order</FormLabel><FormControl><Input type="number" min="0" step="1" value={field.value} onChange={event => field.onChange(Number(event.target.value))} /></FormControl><FormMessage /></FormItem>} />
+                <FormField control={form.control} name="isActive" render={({ field }) => <FormItem className="flex items-center gap-3 pt-7"><FormControl><Switch checked={field.value} onCheckedChange={field.onChange} disabled={!!editing?.isSystem && !!editing.isActive} /></FormControl><FormLabel className="!mt-0">Active</FormLabel></FormItem>} />
+              </div>
+              <DialogFooter className="pt-2">
+                <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
+                <Button type="submit" disabled={busy}>{busy ? "Saving…" : editing ? "Save changes" : "Add value"}</Button>
               </DialogFooter>
             </form>
           </Form>
         </DialogContent>
       </Dialog>
-    </div>
+
+      <Dialog open={!!deleteTarget} onOpenChange={open => { if (!open) setDeleteTarget(null); }}>
+        <DialogContent aria-describedby="delete-description" className="sm:max-w-md">
+          <DialogHeader><DialogTitle>Delete this reference value?</DialogTitle><DialogDescription id="delete-description">This removes “{deleteTarget?.label}” from the {currentGroup?.label} list. Built-in or in-use values are protected by the server and cannot be deleted.</DialogDescription></DialogHeader>
+          {deleteTarget?.isSystem && <p className="rounded-md bg-muted p-3 text-sm text-muted-foreground">This value is built-in and cannot be deleted.</p>}
+          <DialogFooter><Button variant="outline" onClick={() => setDeleteTarget(null)}>Keep value</Button><Button variant="destructive" disabled={!deleteTarget || deleteTarget.isSystem || deleteMutation.isPending} onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget)}>{deleteMutation.isPending ? "Deleting…" : "Delete value"}</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </main>
   );
 }

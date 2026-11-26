@@ -141,6 +141,9 @@ app.use((req, res, next) => {
     const { ensureDropdownIntegrity } = await import("./dropdown-integrity");
     const dropdownCleanup = await ensureDropdownIntegrity();
     console.log(`Dropdown integrity: ${dropdownCleanup.deleted} redundant options archived and removed.`);
+    const { ensureBuiltinDropdowns } = await import("./builtin-dropdowns");
+    const builtinSync = await ensureBuiltinDropdowns();
+    console.log(`Built-in reference data: ${builtinSync.created} added, ${builtinSync.protectedCount} protected.`);
     if (stopping) return;
     
     // Register routes and setup authentication

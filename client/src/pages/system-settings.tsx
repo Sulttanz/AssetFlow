@@ -587,7 +587,7 @@ export default function SystemSettings() {
                       <li>Operational records, employees, projects, assets, inventory, vendors, contracts, and tickets will be permanently deleted</li>
                       <li>All user accounts, login credentials, active status, sign-in sessions, and assigned roles will be preserved</li>
                       <li>Role and permission definitions and role-permission mappings will be preserved</li>
-                      <li>System/module settings, dropdowns, locations, departments, warehouses, and SLA policies will be preserved</li>
+                      <li>System/module settings, all built-in and custom dropdowns (including asset categories, types, statuses, and conditions), locations, departments, warehouses, and SLA policies will be preserved</li>
                       <li>All Incident Catalog, Service Catalog, and catalog item records will be preserved, including custom entries, priorities, SLAs, descriptions, and form configuration</li>
                       <li>Links from preserved catalog items to deleted projects, consumables, or custom assignment groups will be cleared to avoid broken references</li>
                       <li>All 12 repository-managed System Manual guides and their versions will be preserved</li>

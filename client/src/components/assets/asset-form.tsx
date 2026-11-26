@@ -30,6 +30,9 @@ import AssetExpiryBadges from "./asset-expiry-badges";
 import SoftwareSeatAllocations from "./software-seat-allocations";
 
 const formSchema = insertAssetSchema.extend({
+  category: z.string().optional(),
+  condition: z.string().optional(),
+  assetCondition: z.string().optional(),
   // Basic fields
   assetTag: z.string().optional(),
   purchaseDate: z.string().optional(),
@@ -100,6 +103,7 @@ const formSchema = insertAssetSchema.extend({
 
 type FormData = z.infer<typeof formSchema>;
 type AssetSubmitData = z.infer<typeof insertAssetSchema>;
+type ManagedDropdownOption = DropdownOption & { description?: string | null; parentValue?: string | null; isSystem?: boolean };
 
 function DepreciationPanel({ bookValue, price, accumulated, pctDep, yearsOwned, schedule, currentYear }: {
   bookValue: number; price: number; accumulated: number; pctDep: number; yearsOwned: number;
@@ -205,8 +209,12 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
     queryKey: ["/api/locations"],
   });
 
-  const { data: assetTypes = [] } = useQuery<DropdownOption[]>({
+  const { data: assetTypes = [] } = useQuery<ManagedDropdownOption[]>({
     queryKey: ["/api/dropdowns/options/assetType"],
+  });
+
+  const { data: assetCategories = [] } = useQuery<ManagedDropdownOption[]>({
+    queryKey: ["/api/dropdowns/options/assetCategory"],
   });
 
   const { data: assetStatuses = [] } = useQuery<DropdownOption[]>({
@@ -367,6 +375,7 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
       name: asset?.name || "",
       assetTag: (asset as any)?.assetTag ?? "",
       type: asset?.type || "",
+      category: (asset as any)?.category ?? "",
       serialNumber: asset?.serialNumber ?? "",
       status: asset?.status || "available",
       purchaseDate: asset?.purchaseDate ?? "",
@@ -379,6 +388,8 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
       ram: (asset as any)?.ram ?? "",
       storage: (asset as any)?.storage ?? "",
       specifications: asset?.specifications ?? "",
+      condition: asset?.condition ?? "good",
+      assetCondition: (asset as any)?.assetCondition ?? (asset as any)?.condition ?? "",
       
       // Security Classification
       informationClassification: (asset as any)?.informationClassification ?? "",
@@ -435,6 +446,17 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
       primaryVendorId: (asset as any)?.primaryVendorId ?? "",
     },
   });
+
+  const rawCategoryValue = form.watch("category") || "";
+  const selectedTypeValue = form.watch("type") || "";
+  const selectedTypeOption = assetTypes.find(type => type.value === selectedTypeValue);
+  const selectedCategoryValue = rawCategoryValue || selectedTypeOption?.parentValue || "";
+  const managedTypeOptions = assetTypes.filter(type =>
+    !type.parentValue || !selectedCategoryValue || type.parentValue === selectedCategoryValue
+  );
+  const legacyCategory = selectedCategoryValue && !assetCategories.some(category => category.value === selectedCategoryValue)
+    ? selectedCategoryValue : "";
+  const selectedCondition = form.watch("assetCondition") || form.watch("condition") || "";
 
   useEffect(() => {
     if (!isEdit && assetIdMode === "auto" && assets) {
@@ -555,6 +577,9 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
       name: data.name,
       assetTag: data.assetTag || undefined,
       type: data.type,
+      category: data.category || assetTypes.find(type => type.value === data.type)?.parentValue || undefined,
+      assetCondition: data.assetCondition || data.condition || undefined,
+      condition: data.condition || undefined,
       serialNumber: data.serialNumber || undefined,
       status: data.status || undefined,
       vendor: data.vendor || undefined,
@@ -707,36 +732,51 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
                 <div className="grid grid-cols-2 gap-4">
                   <FormField
                     control={form.control}
+                    name="category"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Asset Category</FormLabel>
+                        <Select
+                          value={selectedCategoryValue}
+                          onValueChange={(value) => {
+                            field.onChange(value);
+                            const currentType = assetTypes.find(type => type.value === form.getValues("type"));
+                            if (currentType?.parentValue && currentType.parentValue !== value) form.setValue("type", "");
+                          }}
+                        >
+                          <FormControl>
+                            <SelectTrigger data-testid="select-category"><SelectValue placeholder="Select category" /></SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            {assetCategories.map(category => <SelectItem key={category.id} value={category.value}>{category.label}</SelectItem>)}
+                            {legacyCategory && <SelectItem value={legacyCategory}>Legacy value — {legacyCategory}</SelectItem>}
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
                     name="type"
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel>Type *</FormLabel>
-                        <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <Select onValueChange={(value) => {
+                          field.onChange(value);
+                          const option = assetTypes.find(type => type.value === value);
+                          if (option?.parentValue) form.setValue("category", option.parentValue);
+                        }} value={field.value || ""}>
                           <FormControl>
                             <SelectTrigger data-testid="select-type">
                               <SelectValue placeholder="Select asset type" />
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
-                            {assetTypes.length > 0 ? (
-                              assetTypes.map((type: any) => (
-                                <SelectItem key={type.id} value={type.value}>
-                                  {type.label}
-                                </SelectItem>
-                              ))
-                            ) : (
-                              <>
-                                <SelectItem value="laptop">Laptop</SelectItem>
-                                <SelectItem value="desktop">Desktop</SelectItem>
-                                <SelectItem value="monitor">Monitor</SelectItem>
-                                <SelectItem value="phone">Phone</SelectItem>
-                                <SelectItem value="software">Software</SelectItem>
-                                <SelectItem value="server">Server</SelectItem>
-                                <SelectItem value="network-device">Network Device</SelectItem>
-                                <SelectItem value="storage">Storage Device</SelectItem>
-                              </>
+                            {managedTypeOptions.map(type => <SelectItem key={type.id} value={type.value}>{type.label}</SelectItem>)}
+                            {selectedTypeValue && !managedTypeOptions.some(type => type.value === selectedTypeValue) && (
+                              <SelectItem value={selectedTypeValue}>{selectedTypeOption?.label ?? `Legacy value — ${selectedTypeValue}`}</SelectItem>
                             )}
-                            {!assetTypes.some(type => type.value === "cloud_service") && <SelectItem value="cloud_service">Cloud Service / SaaS</SelectItem>}
                           </SelectContent>
                         </Select>
                         <FormMessage />
@@ -782,27 +822,35 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
                             </Button>
                           </div>
                         )}
-                        <Select onValueChange={field.onChange} defaultValue={field.value} disabled={statusLocked}>
+                        <Select onValueChange={field.onChange} value={field.value || ""} disabled={statusLocked}>
                           <FormControl>
                             <SelectTrigger data-testid="select-status" className={statusLocked ? "opacity-60 cursor-not-allowed" : ""}>
                               <SelectValue placeholder="Select status" />
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
-                            {assetStatuses.length > 0 ? (
-                              assetStatuses.map((status: any) => (
-                                <SelectItem key={status.id} value={status.value}>
-                                  {status.label}
-                                </SelectItem>
-                              ))
-                            ) : (
-                              <>
-                                <SelectItem value="available">Available</SelectItem>
-                                <SelectItem value="assigned">Assigned</SelectItem>
-                                <SelectItem value="maintenance">Maintenance</SelectItem>
-                                <SelectItem value="retired">Retired</SelectItem>
-                              </>
-                            )}
+                            {assetStatuses.map(status => <SelectItem key={status.id} value={status.value}>{status.label}</SelectItem>)}
+                            {field.value && !assetStatuses.some(status => status.value === field.value) && <SelectItem value={field.value}>Legacy value — {field.value}</SelectItem>}
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="assetCondition"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Condition</FormLabel>
+                        <Select value={selectedCondition} onValueChange={(value) => {
+                          field.onChange(value);
+                          form.setValue("condition", value);
+                        }}>
+                          <FormControl><SelectTrigger data-testid="select-condition"><SelectValue placeholder="Select condition" /></SelectTrigger></FormControl>
+                          <SelectContent>
+                            {assetConditions.map(condition => <SelectItem key={condition.id} value={condition.value}>{condition.label}</SelectItem>)}
+                            {selectedCondition && !assetConditions.some(condition => condition.value === selectedCondition) && <SelectItem value={selectedCondition}>Legacy value — {selectedCondition}</SelectItem>}
                           </SelectContent>
                         </Select>
                         <FormMessage />

@@ -41,6 +41,7 @@ import { eq, isNull, and, or, inArray, sql, desc, ilike, lt, gte } from "drizzle
 import { alias } from "drizzle-orm/pg-core";
 import { EventEmitter } from "events";
 import { clearDatabaseBusinessData } from "./system-data-reset";
+import { createGovernedDropdown, mutateGovernedDropdown, assertBuiltinMutation } from "./dropdown-governance";
 import { systemDataResetAudit, type SystemDataResetActor } from "@shared/system-data-reset";
 
 function deriveTicketPriority(impact?: string | null, urgency?: string | null, fallback?: string | null): string {
@@ -2767,6 +2768,9 @@ export class MemStorage implements IStorage {
     const now = new Date();
     const newOption: DropdownOption = {
       ...option,
+      isSystem: false,
+      description: option.description ?? null,
+      parentValue: option.parentValue ?? null,
       id: randomUUID(),
       isActive: option.isActive === undefined ? true : option.isActive,
       displayOrder: option.displayOrder === undefined ? 0 : option.displayOrder,
@@ -2780,12 +2784,15 @@ export class MemStorage implements IStorage {
   async updateDropdownOption(id: string, option: Partial<InsertDropdownOption>): Promise<DropdownOption | undefined> {
     const existing = this.dropdownOptions.get(id);
     if (!existing) return undefined;
+    assertBuiltinMutation(existing, option);
     const updated = { ...existing, ...option, updatedAt: new Date() };
     this.dropdownOptions.set(id, updated);
     return updated;
   }
 
   async deleteDropdownOption(id: string): Promise<boolean> {
+    const existing = this.dropdownOptions.get(id);
+    if (existing) assertBuiltinMutation(existing);
     return this.dropdownOptions.delete(id);
   }
 
@@ -4252,18 +4259,15 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createDropdownOption(option: InsertDropdownOption): Promise<DropdownOption> {
-    const result = await db.insert(dropdownOptions).values(option).returning();
-    return result[0];
+    return createGovernedDropdown(db, option);
   }
 
   async updateDropdownOption(id: string, option: Partial<InsertDropdownOption>): Promise<DropdownOption | undefined> {
-    const result = await db.update(dropdownOptions).set(option).where(eq(dropdownOptions.id, id)).returning();
-    return result[0];
+    return mutateGovernedDropdown(db, id, option);
   }
 
   async deleteDropdownOption(id: string): Promise<boolean> {
-    const result = await db.delete(dropdownOptions).where(eq(dropdownOptions.id, id));
-    return result.rowCount !== null && result.rowCount > 0;
+    return Boolean(await mutateGovernedDropdown(db, id));
   }
 
   // SLA Policies

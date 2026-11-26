@@ -36,6 +36,14 @@ describe("dropdown integrity", () => {
     expect(findDuplicateDropdowns([row("b"), row("a")])[0].keptId).toBe("a");
   });
 
+  it("keeps protected built-ins over active custom duplicates and never deletes a protected duplicate", async () => {
+    const builtin = { ...row("system", "assetType", "laptop", false), isSystem: true };
+    expect(findDuplicateDropdowns([row("custom", "assetType", "LAPTOP"), builtin])[0].keptId).toBe("system");
+    state.rows = [builtin, { ...builtin, id: "another-system" }];
+    await expect(ensureDropdownIntegrity()).rejects.toThrow(/no built-in options were deleted/);
+    expect(state.trace.some(item => item.sql === "DELETE")).toBe(false);
+  });
+
   it("archives original metadata before deleting, and installs the unique index under a lock", async () => {
     state.rows = [row("a"), row("b", " ASSETTYPE ", " laptop ")];
     expect(await ensureDropdownIntegrity()).toEqual({ deleted: 1, ids: ["b"] });

@@ -61,6 +61,8 @@ export function systemDataResetAudit(actor: SystemDataResetActor) {
       preservedAllUserAccounts: true,
       preservedAllUserRoleAssignments: true,
       preservedCatalogRecords: true,
+      preservedAllDropdownOptions: true,
+      preservedBuiltinReferenceData: true,
       detachedCatalogReferencesToClearedRecords: true,
       preservedSystemGuideRecords: true,
       reason: "Administrator confirmed the business-data reset using their current password.",

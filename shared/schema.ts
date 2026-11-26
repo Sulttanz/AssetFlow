@@ -1633,6 +1633,10 @@ export const dropdownOptions = pgTable("dropdown_options", {
   category: text("category").notNull(), // assetType, status, criticality, complianceStatus, etc.
   value: text("value").notNull(),
   label: text("label").notNull(),
+  description: text("description"),
+  // Parent assetCategory.value for assetType; domain assets retain value-based links.
+  parentValue: text("parent_value"),
+  isSystem: boolean("is_system").notNull().default(false),
   isActive: boolean("is_active").default(true),
   displayOrder: integer("display_order").default(0),
   createdAt: timestamp("created_at").default(sql`now()`),
@@ -2103,7 +2107,12 @@ export const insertDropdownOptionSchema = createInsertSchema(dropdownOptions, {
   category: z.string().trim().min(1).max(120),
   value: z.string().trim().min(1).max(255),
   label: z.string().trim().min(1).max(255),
-}).omit({ id: true, createdAt: true, updatedAt: true });
+  description: z.string().trim().max(2000).nullable().optional(),
+  parentValue: z.string().trim().min(1).max(255).nullable().optional(),
+  // Legacy rows may be null, but new API writes must use an explicit boolean.
+  // No default here: a partial update must not reactivate an omitted state.
+  isActive: z.boolean().optional(),
+}).omit({ id: true, createdAt: true, updatedAt: true, isSystem: true });
 
 // Insert schemas
 export const insertLocationSchema = createInsertSchema(locations).omit({ id: true });
