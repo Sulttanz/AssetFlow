@@ -262,13 +262,15 @@ describe("governed vendor and SLA API", () => {
   });
   it("returns a vendor 360 profile with supplied assets, support contracts and purchase history", async () => {
     // Keep the fixture inside the expiry window regardless of the calendar date.
-    const expiryDate = new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10);
+    const certificationExpiryDate = new Date();
+    certificationExpiryDate.setUTCHours(0, 0, 0, 0);
+    certificationExpiryDate.setUTCDate(certificationExpiryDate.getUTCDate() + 15);
     mock.state.selects.push(
       [{ ...vendor, tier: "Tier 1 - Strategic", accountManager: "Taylor", supportUrl: "https://support.example.com", slaTerms: "24/7" }],
       [{ id: assetId, name: "Workstation", type: "laptop", assetTag: "AST-1", serialNumber: "SER-1", status: "assigned", warrantyExpiry: "2027-01-01", manufacturer: "OEM", model: "X1" }],
       [{ ...oldContract, vendorName: "Supplier" }], [], [], [],
       [{ id: poId, poNumber: "PO-1", orderDate: "2026-01-01", status: "delivered", totalAmount: "500.00" }],
-      [{ id: "cert-1", vendorId, certificationName: "SOC 2 Type II", issueDate: "2025-01-01", expiryDate }],
+      [{ id: "cert-1", vendorId, certificationName: "SOC 2 Type II", issueDate: "2025-01-01", expiryDate: certificationExpiryDate.toISOString().slice(0, 10) }],
       [{ incidentCount: 3, resolvedIncidentCount: 2, averageResolutionHours: "4.5", slaBreachCount: 1 }],
     );
     const response = await request(`/api/vendor-management/vendors/${vendorId}`);

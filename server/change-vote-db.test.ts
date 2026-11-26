@@ -738,6 +738,96 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("keeps actualEnd unchanged when concurrent manual completions race", async () => {
+    const managerId = randomUUID();
+    const changeId = randomUUID();
+
+    await db.insert(users).values({
+      id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Concurrent manual completion",
+      type: "standard", status: "in_progress", risk: "low",
+    });
+
+    const originalGuard = storage.updateChangeWithCabStatusGuard.bind(storage);
+    let guardCalls = 0;
+    let reportFirstGuard!: () => void;
+    let reportBothGuards!: () => void;
+    let releaseFirstGuard!: () => void;
+    let releaseSecondGuard!: () => void;
+    const firstGuardReached = new Promise<void>(resolve => { reportFirstGuard = resolve; });
+    const bothGuardsReached = new Promise<void>(resolve => { reportBothGuards = resolve; });
+    const allowFirstGuard = new Promise<void>(resolve => { releaseFirstGuard = resolve; });
+    const allowSecondGuard = new Promise<void>(resolve => { releaseSecondGuard = resolve; });
+    let firstGuardCommitted!: () => void;
+    const firstCommit = new Promise<void>(resolve => { firstGuardCommitted = resolve; });
+    const guardSpy = vi.spyOn(storage, "updateChangeWithCabStatusGuard").mockImplementation(async (id, update, options) => {
+      if (id !== changeId) return originalGuard(id, update, options);
+
+      const callNumber = ++guardCalls;
+      if (callNumber === 1) {
+        reportFirstGuard();
+        await allowFirstGuard;
+      } else if (callNumber === 2) {
+        reportBothGuards();
+        await firstCommit;
+        await allowSecondGuard;
+      }
+
+      try {
+        return await originalGuard(id, update, options);
+      } finally {
+        if (callNumber === 1) firstGuardCommitted();
+      }
+    });
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+
+    const requests: Promise<Response>[] = [];
+    const completeManually = () => fetch(`${baseUrl}/api/changes/${changeId}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-test-user": managerId },
+      body: JSON.stringify({ status: "completed" }),
+    });
+
+    try {
+      requests.push(completeManually());
+      await firstGuardReached;
+      requests.push(completeManually());
+      await bothGuardsReached;
+
+      releaseFirstGuard();
+      const firstResponse = await requests[0];
+      expect(firstResponse.status).toBe(200);
+      const firstChange = await firstResponse.json() as { actualEnd: string };
+      const firstActualEnd = new Date(firstChange.actualEnd);
+      expect(firstActualEnd.getTime()).toBeGreaterThan(0);
+
+      const [afterFirstCompletion] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(afterFirstCompletion.actualEnd).toBeInstanceOf(Date);
+      expect(afterFirstCompletion.actualEnd!.getTime()).toBe(firstActualEnd.getTime());
+
+      releaseSecondGuard();
+      const secondResponse = await requests[1];
+      expect(secondResponse.status).toBe(200);
+      const secondChange = await secondResponse.json() as { actualEnd: string };
+      expect(new Date(secondChange.actualEnd).getTime()).toBe(firstActualEnd.getTime());
+
+      const [afterBothCompletions] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(afterBothCompletions.actualEnd).toBeInstanceOf(Date);
+      expect(afterBothCompletions.actualEnd!.getTime()).toBe(firstActualEnd.getTime());
+    } finally {
+      releaseFirstGuard();
+      releaseSecondGuard();
+      await Promise.allSettled(requests);
+      permissionSpy.mockRestore();
+      guardSpy.mockRestore();
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, managerId));
+    }
+  }, 15_000);
+
 
   it.each(["pending", null] as const)(
     "accepts exactly one of two competing votes when the original decision is %s",
