@@ -4583,6 +4583,105 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     15_000,
   );
 
+  it("starts a fresh CAB review after rejection and requires unanimous new votes", async () => {
+    const managerId = randomUUID();
+    const approverIds = [randomUUID(), randomUUID()];
+    const changeId = randomUUID();
+    const approvalIds = [randomUUID(), randomUUID()];
+    const rejectedAt = new Date("2026-10-30T12:00:00.000Z");
+    await db.insert(users).values([
+      { id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Manager" },
+      ...approverIds.map(id => ({
+        id, username: `approver-${id}`, email: `${id}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Approver",
+      })),
+    ]);
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Rejected change before escalation",
+      type: "standard", risk: "low", status: "rejected", cabRequired: true,
+      cabReviewVersion: 1, requestedById: managerId,
+    });
+    await db.insert(changeApprovals).values([
+      {
+        id: approvalIds[0], changeId, approverId: approverIds[0], originalApproverId: approverIds[0],
+        approverLabel: "CAB Approver", decision: "rejected", comments: "Review 1 rejection",
+        decidedAt: rejectedAt, reviewVersion: 1,
+      },
+      {
+        id: approvalIds[1], changeId, approverId: approverIds[1], originalApproverId: approverIds[1],
+        approverLabel: "CAB Approver", decision: "approved", comments: "Review 1 approval",
+        decidedAt: rejectedAt, reviewVersion: 1,
+      },
+    ]);
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const escalate = (body: Record<string, unknown>) => fetch(`${baseUrl}/api/changes/${changeId}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-test-user": managerId },
+      body: JSON.stringify(body),
+    });
+    try {
+      const escalation = await escalate({ risk: "high" });
+      expect(escalation.status).toBe(200);
+      expect(await escalation.json()).toMatchObject({
+        risk: "high",
+        status: "submitted",
+        cabRequired: true,
+        cabReviewVersion: 2,
+        cabReviewReset: true,
+      });
+
+      const [afterEscalation] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(afterEscalation).toMatchObject({
+        risk: "high", status: "submitted", cabReviewVersion: 2, approvedAt: null,
+      });
+      const activeApprovals = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.changeId, changeId));
+      expect(activeApprovals).toHaveLength(2);
+      for (const approval of activeApprovals) {
+        expect(approval).toMatchObject({
+          decision: "pending", comments: null, decidedAt: null, reviewVersion: 2,
+        });
+      }
+      expect(activeApprovals.find(approval => approval.id === approvalIds[0])?.decisionHistory)
+        .toEqual([expect.objectContaining({
+          decision: "rejected",
+          comments: "Review 1 rejection",
+          decidedAt: rejectedAt.toISOString(),
+          reviewVersion: 1,
+          supersededAt: expect.any(String),
+        })]);
+
+      // The old rejected vote remains auditable, but cannot count as a
+      // decision in review 2 or let the change bypass its pending votes.
+      expect(await storage.updateChangeApproval(
+        changeId, approvalIds[0], "rejected", "Stale review 1 rejection", 1,
+      )).toBeUndefined();
+      const prematureApproval = await escalate({ status: "approved" });
+      expect(prematureApproval.status).toBe(403);
+      expect(await prematureApproval.json()).toMatchObject({ code: "CAB_PENDING" });
+
+      const firstCurrentVote = await storage.updateChangeApproval(
+        changeId, approvalIds[0], "approved", "Review 2 approval 1", 2,
+      );
+      expect(firstCurrentVote).toBeDefined();
+      const [stillSubmitted] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(stillSubmitted).toMatchObject({ status: "submitted", cabReviewVersion: 2 });
+
+      const finalCurrentVote = await storage.updateChangeApproval(
+        changeId, approvalIds[1], "approved", "Review 2 approval 2", 2,
+      );
+      expect(finalCurrentVote).toBeDefined();
+      const [finallyApproved] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(finallyApproved).toMatchObject({ status: "approved", cabReviewVersion: 2 });
+    } finally {
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+  }, 15_000);
+
   it("persists every CAB review reset even when no approvers have been assigned", async () => {
     const managerId = randomUUID();
     const changeId = randomUUID();
