@@ -5121,7 +5121,7 @@ export class DatabaseStorage implements IStorage {
       // A terminal workflow transition may have committed while this removal
       // waited for the parent lock. Keep the membership cleanup, but do not
       // let its CAB-derived status replace that terminal state or timestamps.
-      if (change.status === "completed" || change.status === "cancelled") return removed;
+      if (["completed", "cancelled", "failed"].includes(change.status)) return removed;
 
       // An empty active roster is not unanimous approval. Keep the change
       // unapproved until at least one active CAB voter remains.

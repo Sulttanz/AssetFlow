@@ -3761,6 +3761,8 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     { status: "completed", first: "terminal update" },
     { status: "cancelled", first: "removal" },
     { status: "cancelled", first: "terminal update" },
+    { status: "failed", first: "removal" },
+    { status: "failed", first: "terminal update" },
   ] as const)(
     "preserves a $status change when CAB removal races and the $first commits first",
     async ({ status, first }) => {
@@ -3772,6 +3774,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       const pendingId = randomUUID();
       const submittedAt = new Date("2026-10-01T10:00:00.000Z");
       const actualStart = new Date("2026-10-02T10:00:00.000Z");
+      const actualEnd = new Date("2026-10-03T10:00:00.000Z");
 
       await db.insert(users).values([
         { id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
@@ -3812,7 +3815,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
           await waitForBothOperations();
           if (first === "removal") await firstCommitted;
           try {
-            return await originalTerminalUpdate(...args);
+            return await originalTerminalUpdate(args[0], {
+              ...args[1],
+              ...(status === "failed" ? { actualEnd } : {}),
+            }, args[2]);
           } finally {
             if (first === "terminal update") releaseFirst();
           }
@@ -3841,9 +3847,12 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         expect(savedChange.actualStart).toEqual(actualStart);
         if (status === "completed") {
           expect(savedChange.actualEnd).toBeInstanceOf(Date);
+        } else if (status === "failed") {
+          expect(savedChange.actualEnd).toEqual(actualEnd);
         } else {
           expect(savedChange.actualEnd).toBeNull();
         }
+        expect(savedChange.updatedAt).toEqual(terminalUpdate.change?.updatedAt);
         // Removal can establish approval before a later terminal transition,
         // but must not manufacture approval after the terminal status commits.
         expect(savedChange.approvedAt instanceof Date).toBe(first === "removal");
