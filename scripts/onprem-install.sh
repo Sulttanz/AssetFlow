@@ -189,6 +189,8 @@ APP_TRUST_PROXY="${APP_TRUST_PROXY:-loopback}"
 APP_COOKIE_SECURE="${COOKIE_SECURE:-$(read_env_value COOKIE_SECURE)}"
 APP_COOKIE_SECURE="${APP_COOKIE_SECURE:-auto}"
 APP_COOKIE_SECURE="${APP_COOKIE_SECURE,,}"
+APP_SESSION_IDLE_TIMEOUT_MS="${SESSION_IDLE_TIMEOUT_MS:-$(read_env_value SESSION_IDLE_TIMEOUT_MS)}"
+APP_SESSION_IDLE_TIMEOUT_MS="${APP_SESSION_IDLE_TIMEOUT_MS:-28800000}"
 if [[ "$ENABLE_HTTPS" == "true" ]]; then
   APP_HOST="${BIND_HOST:-${HOST:-127.0.0.1}}"
   if [[ "$APP_HOST" != "127.0.0.1" && "$APP_HOST" != "0.0.0.0" ]]; then
@@ -206,6 +208,10 @@ case "$APP_COOKIE_SECURE" in
   auto|true|false) ;;
   *) echo "COOKIE_SECURE must be auto, true, or false." >&2; exit 1 ;;
 esac
+if [[ ! "$APP_SESSION_IDLE_TIMEOUT_MS" =~ ^[0-9]+$ ]] ||
+  (( 10#$APP_SESSION_IDLE_TIMEOUT_MS < 60000 || 10#$APP_SESSION_IDLE_TIMEOUT_MS > 2592000000 )); then
+  echo "SESSION_IDLE_TIMEOUT_MS must be between 60000 and 2592000000 milliseconds." >&2; exit 1
+fi
 if [[ ! "$APP_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]; then
   echo "HOST must be a valid single hostname/IP binding." >&2; exit 1
 fi
@@ -294,6 +300,7 @@ PORT=${APP_PORT}
 HOST=${APP_HOST}
 TRUST_PROXY="${APP_TRUST_PROXY}"
 COOKIE_SECURE=${APP_COOKIE_SECURE}
+SESSION_IDLE_TIMEOUT_MS=${APP_SESSION_IDLE_TIMEOUT_MS}
 EOF
 chown root:root "$ENV_TEMP"
 chmod 0600 "$ENV_TEMP"

@@ -1,0 +1,3 @@
+export const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 8 * 60 * 60 * 1000;
+export const MIN_SESSION_IDLE_TIMEOUT_MS = 60 * 1000;
+export const MAX_SESSION_IDLE_TIMEOUT_MS = 30 * 24 * 60 * 60 * 1000;

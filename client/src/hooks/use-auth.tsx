@@ -14,12 +14,14 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import type { ModuleSettingView } from "@/hooks/use-modules";
 import { installIdleLogout } from "@/lib/idle-timeout";
+import { DEFAULT_SESSION_IDLE_TIMEOUT_MS } from "@shared/session-policy";
 
+type AuthenticatedUser = UserWithDetails & { sessionIdleTimeoutMs?: number };
 type AuthContextType = {
-  user: UserWithDetails | null;
+  user: AuthenticatedUser | null;
   isLoading: boolean;
   error: Error | null;
-  loginMutation: UseMutationResult<UserWithDetails, Error, LoginData>;
+  loginMutation: UseMutationResult<AuthenticatedUser, Error, LoginData>;
   logoutMutation: UseMutationResult<void, Error, void>;
   registerMutation: UseMutationResult<SelectUser, Error, InsertUser>;
 };
@@ -37,7 +39,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     data: user,
     error,
     isLoading,
-  } = useQuery<UserWithDetails | undefined, Error>({
+  } = useQuery<AuthenticatedUser | undefined, Error>({
     queryKey: ["/api/user"],
     queryFn: getQueryFn({ on401: "returnNull" }),
     staleTime: 1000 * 60 * 5, // 5 minutes
@@ -53,7 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const checkSession = () => {
       if (document.visibilityState === "hidden" || checkingSession) return;
       checkingSession = true;
-      void queryClient.fetchQuery<UserWithDetails | null>({
+      void queryClient.fetchQuery<AuthenticatedUser | null>({
         queryKey: ["/api/user"],
         queryFn: getQueryFn({ on401: "returnNull" }),
         staleTime: 0,
@@ -93,13 +95,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           queryClient.clear();
           window.location.replace("/auth?reason=idle");
         });
-    }, 10 * 60_000, () => {
+    }, user.sessionIdleTimeoutMs ?? DEFAULT_SESSION_IDLE_TIMEOUT_MS, () => {
       if (Date.now() - lastKeepAlive < 2 * 60_000) return;
       lastKeepAlive = Date.now();
       // Renew active readers' sessions even on pages with no polling or writes.
       void apiRequest("GET", "/api/user").catch(() => undefined);
     }, `assetflow_activity_${user.id}`);
-  }, [user?.id]);
+  }, [user?.id, user?.sessionIdleTimeoutMs]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -271,10 +273,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [user?.id]);
 
-  const loginMutation = useMutation({
+  const loginMutation = useMutation<AuthenticatedUser, Error, LoginData>({
     mutationFn: async (credentials: LoginData) => {
       const res = await apiRequest("POST", "/api/login", credentials);
-      return await res.json();
+      return await res.json() as AuthenticatedUser;
     },
     onSuccess: () => {
       // Don't cache the login response - let AuthProvider fetch complete user data with permissions

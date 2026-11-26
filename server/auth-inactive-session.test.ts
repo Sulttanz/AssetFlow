@@ -22,6 +22,18 @@ vi.mock("./storage", () => ({
 
 vi.mock("./db", () => ({
   pool: {
+    query: vi.fn(async (sql: string, values: unknown[] = []) => {
+      if (!sql.includes('DELETE FROM "sessions"')) throw new Error(`Unexpected pool query: ${sql}`);
+      const userId = values[0];
+      let rowCount = 0;
+      for (const [id, savedSession] of authTestState.sessions) {
+        if (savedSession.passport?.user === userId) {
+          authTestState.sessions.delete(id);
+          rowCount++;
+        }
+      }
+      return { rows: [], rowCount };
+    }),
     connect: vi.fn(async () => ({
       query: vi.fn(async () => ({ rows: [{}] })),
       release: vi.fn(),
@@ -138,18 +150,17 @@ describe("inactive accounts with an existing session", () => {
       expect(cookie).toBeTruthy();
       return cookie!;
     };
-    const protectedRouteCookie = await signIn();
-    const userEndpointCookie = await signIn();
+    const activeCookie = await signIn();
 
-    const activeRouteResponse = await fetch(`${baseUrl}/protected`, { headers: { cookie: protectedRouteCookie } });
-    const activeUserResponse = await fetch(`${baseUrl}/api/user`, { headers: { cookie: userEndpointCookie } });
+    const activeRouteResponse = await fetch(`${baseUrl}/protected`, { headers: { cookie: activeCookie } });
+    const activeUserResponse = await fetch(`${baseUrl}/api/user`, { headers: { cookie: activeCookie } });
     expect(activeRouteResponse.status).toBe(200);
     expect(activeUserResponse.status).toBe(200);
 
     authTestState.user.isActive = false;
 
-    const inactiveRouteResponse = await fetch(`${baseUrl}/protected`, { headers: { cookie: protectedRouteCookie } });
-    const inactiveUserResponse = await fetch(`${baseUrl}/api/user`, { headers: { cookie: userEndpointCookie } });
+    const inactiveRouteResponse = await fetch(`${baseUrl}/protected`, { headers: { cookie: activeCookie } });
+    const inactiveUserResponse = await fetch(`${baseUrl}/api/user`, { headers: { cookie: activeCookie } });
     expect(inactiveRouteResponse.status).toBe(401);
     expect(inactiveUserResponse.status).toBe(401);
   });

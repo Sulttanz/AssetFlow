@@ -143,7 +143,7 @@ export default function AuthPage() {
             )}
             {signedOutForInactivity && (
               <p className="auth-status-note" role="status" data-testid="idle-logout-notice">
-                {t("You were signed out due to 10 minutes of inactivity.")}
+                {t("Your session ended after a period of inactivity.")}
               </p>
             )}
 

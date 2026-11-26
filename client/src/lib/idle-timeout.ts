@@ -1,8 +1,10 @@
+import { DEFAULT_SESSION_IDLE_TIMEOUT_MS } from "@shared/session-policy";
+
 const USER_ACTIVITY_EVENTS = ["mousemove", "mousedown", "keydown", "scroll", "touchstart"] as const;
 
 export function installIdleLogout(
   onIdle: () => void,
-  timeoutMs = 10 * 60_000,
+  timeoutMs = DEFAULT_SESSION_IDLE_TIMEOUT_MS,
   onActivity?: () => void,
   activityStorageKey?: string,
 ) {

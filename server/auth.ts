@@ -12,7 +12,7 @@ import { storage } from "./storage";
 import { User as SelectUser } from "@shared/schema";
 import { createDemoViewerGuard } from "./demo-viewer";
 import { registerShutdownTask } from "./graceful-shutdown";
-import { cookieSecureMode, trustProxySetting } from "./auth-transport";
+import { cookieSecureMode, sessionIdleTimeoutMs, trustProxySetting } from "./auth-transport";
 
 // Extend Express User type to match our User interface
 declare global {
@@ -47,6 +47,7 @@ const loginLimiter = rateLimit({
 
 export function setupAuth(app: Express) {
   const secure = cookieSecureMode();
+  const idleTimeoutMs = sessionIdleTimeoutMs();
   // Do not set session.proxy=true: that would bypass Express's configured
   // trusted-proxy boundary when interpreting X-Forwarded-Proto.
   app.set("trust proxy", trustProxySetting());
@@ -70,7 +71,7 @@ export function setupAuth(app: Express) {
     cookie: {
       secure,
       httpOnly: true,
-      maxAge: 10 * 60 * 1000, // 10-minute inactivity timeout, renewed on activity
+      maxAge: idleTimeoutMs, // Rolling cookie/store expiry implements the idle timeout.
       sameSite: "strict",
     },
   };
@@ -161,13 +162,16 @@ export function setupAuth(app: Express) {
           return;
         }
 
+        // Serialize invalidation and persistence with both concurrent logins
+        // and account deactivation; the new session is the only one retained.
+        await invalidateUserSessions(currentUser.id);
         await new Promise<void>((resolve, reject) => {
           req.login(currentUser, { session: true }, (loginErr: any) => {
             if (loginErr) return reject(loginErr);
             req.session.save((saveErr: any) => {
               if (saveErr) return reject(saveErr);
               const { password, ...safeUser } = currentUser;
-              res.status(200).json(safeUser);
+              res.status(200).json({ ...safeUser, sessionIdleTimeoutMs: idleTimeoutMs });
               resolve();
             });
           });
@@ -224,6 +228,7 @@ export function setupAuth(app: Express) {
         ...safeUser,
         roles,
         permissions,
+        sessionIdleTimeoutMs: idleTimeoutMs,
         assignedProjectIds: assignedProjects.map(project => project.id),
         assignedProjects,
       });

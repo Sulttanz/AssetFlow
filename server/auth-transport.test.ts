@@ -3,7 +3,14 @@ import express from "express";
 import type { Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { cookieSecureMode, trustProxySetting } from "./auth-transport";
+import {
+  cookieSecureMode,
+  DEFAULT_SESSION_IDLE_TIMEOUT_MS,
+  MAX_SESSION_IDLE_TIMEOUT_MS,
+  MIN_SESSION_IDLE_TIMEOUT_MS,
+  sessionIdleTimeoutMs,
+  trustProxySetting,
+} from "./auth-transport";
 import { setupAuth, hashPassword } from "./auth";
 import { pool } from "./db";
 import { storage } from "./storage";
@@ -19,6 +26,11 @@ describe("session transport configuration", () => {
     expect(cookieSecureMode("TRUE")).toBe(true);
     expect(cookieSecureMode("false")).toBe(false);
     expect(() => cookieSecureMode("yes")).toThrow(/COOKIE_SECURE/);
+    expect(sessionIdleTimeoutMs("")).toBe(8 * 60 * 60 * 1000);
+    expect(sessionIdleTimeoutMs("7200000")).toBe(7_200_000);
+    expect(() => sessionIdleTimeoutMs("forever")).toThrow(/SESSION_IDLE_TIMEOUT_MS/);
+    expect(() => sessionIdleTimeoutMs(String(MIN_SESSION_IDLE_TIMEOUT_MS - 1))).toThrow(/between/);
+    expect(() => sessionIdleTimeoutMs(String(MAX_SESSION_IDLE_TIMEOUT_MS + 1))).toThrow(/between/);
   });
   it("supports disabling trust, fixed hops, and specific proxy networks", () => {
     expect(trustProxySetting("false")).toBe(false);
@@ -76,6 +88,7 @@ describe.runIf(process.env.RUN_DATABASE_INTEGRATION_TESTS === "1")("PostgreSQL-b
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("COOKIE_SECURE", mode);
     vi.stubEnv("TRUST_PROXY", trust);
+    vi.stubEnv("SESSION_IDLE_TIMEOUT_MS", "");
     const app = express();
     app.use(express.json());
     app.use(securityHeaders);
@@ -102,19 +115,82 @@ describe.runIf(process.env.RUN_DATABASE_INTEGRATION_TESTS === "1")("PostgreSQL-b
     expect(setCookie).toContain("SameSite=Strict");
     const expires = /Expires=([^;]+)/i.exec(setCookie!)?.[1];
     expect(expires).toBeTruthy();
-    expect(Math.abs(new Date(expires!).getTime() - Date.now() - 10 * 60_000)).toBeLessThan(10_000);
+    expect(Math.abs(new Date(expires!).getTime() - Date.now() - DEFAULT_SESSION_IDLE_TIMEOUT_MS)).toBeLessThan(10_000);
     expect(/;\s*Secure\b/i.test(setCookie!)).toBe(secure);
     headers.cookie = setCookie!.split(";")[0];
     const currentUser = await fetch(`${baseUrl}/api/user`, { headers });
     expect(currentUser.status).toBe(200);
-    expect(currentUser.headers.get("set-cookie")).toContain("connect.sid=");
     const body = await currentUser.json();
+    expect(currentUser.headers.get("set-cookie")).toContain("connect.sid=");
+    const renewedExpires = /Expires=([^;]+)/i.exec(currentUser.headers.get("set-cookie")!)?.[1];
+    expect(renewedExpires).toBeTruthy();
+    expect(new Date(renewedExpires!).getTime()).toBeGreaterThanOrEqual(new Date(expires!).getTime());
     expect(body.id).toBe(userId);
     expect(body.username).toBe(username);
     expect(body).not.toHaveProperty("password");
+    expect(body.sessionIdleTimeoutMs).toBe(DEFAULT_SESSION_IDLE_TIMEOUT_MS);
     const logout = await fetch(`${baseUrl}/api/logout`, { method: "POST", headers });
     expect(logout.status).toBe(200);
     expect(logout.headers.get("set-cookie")).toContain("Expires=Thu, 01 Jan 1970");
     expect((await fetch(`${baseUrl}/api/user`, { headers })).status).toBe(401);
+  });
+
+  it("revokes the previous browser session when the same user signs in again", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("COOKIE_SECURE", "false");
+    vi.stubEnv("TRUST_PROXY", "false");
+    vi.stubEnv("SESSION_IDLE_TIMEOUT_MS", "");
+    const app = express();
+    app.use(express.json());
+    setupAuth(app);
+    server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server!.once("listening", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Test server did not bind");
+    const url = `http://127.0.0.1:${address.port}`;
+    const login = () => fetch(`${url}/api/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    const firstLogin = await login();
+    const firstCookie = firstLogin.headers.get("set-cookie")!.split(";")[0];
+    const secondLogin = await login();
+    const secondCookie = secondLogin.headers.get("set-cookie")!.split(";")[0];
+    expect(firstLogin.status).toBe(200);
+    expect(secondLogin.status).toBe(200);
+    expect(secondCookie).not.toBe(firstCookie);
+    expect((await fetch(`${url}/api/user`, { headers: { cookie: firstCookie } })).status).toBe(401);
+    expect((await fetch(`${url}/api/user`, { headers: { cookie: secondCookie } })).status).toBe(200);
+  });
+
+  it("uses an operator-configured idle window and renews it on an authenticated request", async () => {
+    const configuredTimeoutMs = 2 * 60_000;
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("COOKIE_SECURE", "false");
+    vi.stubEnv("TRUST_PROXY", "false");
+    vi.stubEnv("SESSION_IDLE_TIMEOUT_MS", String(configuredTimeoutMs));
+    const app = express();
+    app.use(express.json());
+    setupAuth(app);
+    server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server!.once("listening", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Test server did not bind");
+    const url = `http://127.0.0.1:${address.port}`;
+    const login = await fetch(`${url}/api/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+    const loginExpires = new Date(/Expires=([^;]+)/i.exec(login.headers.get("set-cookie")!)![1]).getTime();
+    expect(Math.abs(loginExpires - Date.now() - configuredTimeoutMs)).toBeLessThan(10_000);
+    await new Promise(resolve => setTimeout(resolve, 1_100));
+    const activeRequest = await fetch(`${url}/api/user`, { headers: { cookie } });
+    const activeBody = await activeRequest.json();
+    const renewedExpires = new Date(/Expires=([^;]+)/i.exec(activeRequest.headers.get("set-cookie")!)![1]).getTime();
+    expect(activeBody.sessionIdleTimeoutMs).toBe(configuredTimeoutMs);
+    expect(renewedExpires).toBeGreaterThan(loginExpires);
   });
 });

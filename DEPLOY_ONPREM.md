@@ -221,16 +221,20 @@ monitoring/renewal separately. Confirm DNS points at the server when using a hos
 | `COOKIE_SECURE=true` | HTTPS-only. Login cannot establish a browser session over plain HTTP because no secure cookie is emitted there. Recommended after moving entirely to HTTPS. |
 | `COOKIE_SECURE=false` | Explicit HTTP compatibility; cookies lack `Secure`, even on HTTPS. Use only for controlled local/test environments. |
 | `TRUST_PROXY` | Application default: `1` proxy hop. Installer default: `loopback`, appropriate for host-native Nginx. Also accepts `false`/`0`, bounded hop counts, or comma-separated trusted IP/CIDR ranges. Avoid unrestricted `true`. |
+| `SESSION_IDLE_TIMEOUT_MS` | Defaults to `28800000` (8 hours). Sets the rolling session-cookie and PostgreSQL session idle lifetime, and the signed-in browser's inactivity logout. Active requests renew the cookie/store expiry; background GET polling does not reset the browser's inactivity clock. Configure `60000` through `2592000000` milliseconds. |
 | `HOST` | HTTPS installer default: `127.0.0.1`; HTTP-only default: `0.0.0.0`. Explicit `HOST=0.0.0.0` permits controlled direct HTTP access alongside the proxy, subject to firewall restrictions. |
 | `PORT` | Existing application port setting; defaults to `5000`. The installer passes this same port to Nginx and the health check. |
 | `BIND_HOST` / `BIND_PORT` | Optional explicit server-bind aliases that take precedence over `HOST` / `PORT`. The installer normalizes these into its managed `HOST` / `PORT` values. Without an explicit host, `ENABLE_HTTPS=true` defaults the app to `127.0.0.1`; HTTP-only mode remains `0.0.0.0`. |
 | `HSTS_ENABLED=false` | Optional local/mixed-protocol override. By default production HTTPS responses send HSTS. Disable it only where intentionally testing HTTP on the same hostname; browsers retain earlier HSTS policy until it expires/is cleared. |
 
 `HttpOnly`, `SameSite=Strict`, server-side PostgreSQL sessions, Origin checks, password
-hashing, and login rate limiting remain enabled. None of these options changes the
+hashing, and login rate limiting remain enabled. A successful sign-in invalidates the
+user's older sessions before saving the new one; simultaneous sign-ins serialize through
+the same PostgreSQL account lock used for deactivation. None of these options changes the
 root-only `.env` ownership, generated database password, administrator password, or
 the unprivileged `assetflow` service account. Installer reruns retain existing
-`TRUST_PROXY` and `COOKIE_SECURE` settings unless explicitly overridden.
+`TRUST_PROXY`, `COOKIE_SECURE`, and `SESSION_IDLE_TIMEOUT_MS` settings unless explicitly
+overridden.
 
 Never expose port 5000 publicly while trusting arbitrary forwarded headers. With
 host-native Nginx use `TRUST_PROXY=loopback`; with Docker use a known proxy address/subnet

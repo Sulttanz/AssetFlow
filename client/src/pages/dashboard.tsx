@@ -299,7 +299,7 @@ export default function Dashboard() {
               "Users active now",
               safeNumber(data.presence?.activeUsersNow),
               userManagementHref,
-              "Unique signed-in users in the 10-minute idle window; separate from Active employees.",
+              "Unique signed-in users with an unexpired session; separate from Active employees.",
             )}
             {assetEnabled && snapshotCard("Active employees", safeNumber(data.identity?.activeEmployees), metricLink("Active employees"))}
             {itsmEnabled && snapshotCard("Open incidents", Object.values(data.serviceDesk?.openIncidentsByPriority ?? {}).reduce((sum, n) => sum + safeNumber(n), 0), metricLink("Open incidents"))}

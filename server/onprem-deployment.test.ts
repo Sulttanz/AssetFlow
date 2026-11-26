@@ -80,16 +80,19 @@ describe("on-prem deployment safeguards", () => {
     const text = [
       "# comment", " export ASSETFLOW_DB_PASSWORD = '" + "a".repeat(64) + "' # retained",
       ' SESSION_SECRET = "a long existing secret with spaces and # characters" # comment',
-      'PORT = 5000 # port', 'OPERATOR_TOKEN="$(do-not-execute)"',
+      'PORT = 5000 # port', 'SESSION_IDLE_TIMEOUT_MS = 28800000',
+      'OPERATOR_TOKEN="$(do-not-execute)"',
       'export DATABASE_URL = "postgresql://placeholder"',
     ].join("\n");
     expect(readEnvValue(text, "ASSETFLOW_DB_PASSWORD")).toBe("a".repeat(64));
     expect(readEnvValue(text, "SESSION_SECRET")).toBe("a long existing secret with spaces and # characters");
     expect(readEnvValue(text, "PORT")).toBe("5000");
+    expect(readEnvValue(text, "SESSION_IDLE_TIMEOUT_MS")).toBe("28800000");
     const preserved = unmanagedEnv(text);
     expect(preserved).toContain('OPERATOR_TOKEN="$(do-not-execute)"');
     expect(preserved).not.toContain("DATABASE_URL");
     expect(preserved).not.toContain("SESSION_SECRET");
+    expect(preserved).not.toContain("SESSION_IDLE_TIMEOUT_MS");
     expect(() => readEnvValue('SESSION_SECRET="unterminated', "SESSION_SECRET")).toThrow(/Invalid quoted/);
     // Bind aliases are normalized to managed HOST/PORT by the installer, not
     // retained as stale overrides that could desynchronize Nginx and health.

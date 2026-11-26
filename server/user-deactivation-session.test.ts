@@ -235,7 +235,7 @@ describe("user deactivation session revocation", () => {
     const secondOldSession = await signIn("target");
     const adminSession = await signIn("admin");
 
-    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: firstOldSession } })).status).toBe(200);
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: firstOldSession } })).status).toBe(401);
     expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: secondOldSession } })).status).toBe(200);
 
     const deactivation = await setAccountActive(adminSession, false);

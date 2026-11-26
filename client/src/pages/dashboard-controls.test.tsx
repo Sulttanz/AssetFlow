@@ -79,7 +79,7 @@ describe("compact executive dashboard controls", () => {
     }
     const snapshot = screen.getByRole("region", { name: "Operational snapshot" });
     expect(within(snapshot).getByText("Users active now")).toBeTruthy();
-    expect(within(snapshot).getByText("Unique signed-in users in the 10-minute idle window; separate from Active employees.")).toBeTruthy();
+    expect(within(snapshot).getByText("Unique signed-in users with an unexpired session; separate from Active employees.")).toBeTruthy();
     expect(within(snapshot).getByText("Active employees")).toBeTruthy();
     expect(within(snapshot).getByText("Open incidents")).toBeTruthy();
     expect(within(snapshot).getByRole("link", { name: "Users active now 6" }).getAttribute("href")).toBe("/users");
