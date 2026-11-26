@@ -17,6 +17,10 @@ vi.mock("./storage", () => ({
       authTestState.user?.email?.toLowerCase() === email.trim().toLowerCase() ? authTestState.user : undefined),
     getUserRoles: vi.fn(async () => []),
     getUserPermissions: vi.fn(async () => []),
+    updateUser: vi.fn(async (_id: string, update: Record<string, unknown>) => {
+      authTestState.user = { ...authTestState.user, ...update };
+      return authTestState.user;
+    }),
   },
 }));
 

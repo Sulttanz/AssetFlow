@@ -208,7 +208,7 @@ case "$APP_COOKIE_SECURE" in
   auto|true|false) ;;
   *) echo "COOKIE_SECURE must be auto, true, or false." >&2; exit 1 ;;
 esac
-if [[ ! "$APP_SESSION_IDLE_TIMEOUT_MS" =~ ^[0-9]+$ ]] ||
+if [[ ! "$APP_SESSION_IDLE_TIMEOUT_MS" =~ ^[0-9]{5,10}$ ]] ||
   (( 10#$APP_SESSION_IDLE_TIMEOUT_MS < 60000 || 10#$APP_SESSION_IDLE_TIMEOUT_MS > 2592000000 )); then
   echo "SESSION_IDLE_TIMEOUT_MS must be between 60000 and 2592000000 milliseconds." >&2; exit 1
 fi

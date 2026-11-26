@@ -241,7 +241,7 @@ describe("user deactivation session revocation", () => {
     const deactivation = await setAccountActive(adminSession, false);
     expect(deactivation.status).toBe(200);
     expect(authTestState.query).toHaveBeenCalledWith(
-      `DELETE FROM "sessions" WHERE sess->'passport'->>'user' = $1`,
+      `DELETE FROM "sessions" WHERE sess::jsonb->'passport'->>'user' = $1`,
       ["target"],
     );
     expect(Array.from(authTestState.sessions.values()).some(saved => saved.passport?.user === "target")).toBe(false);
@@ -271,7 +271,7 @@ describe("user deactivation session revocation", () => {
         message: "Failed to update user", code: "INTERNAL_SERVER_ERROR", requestId: expect.any(String),
       });
       expect(authTestState.query).toHaveBeenCalledWith(
-        `DELETE FROM "sessions" WHERE sess->'passport'->>'user' = $1`,
+        `DELETE FROM "sessions" WHERE sess::jsonb->'passport'->>'user' = $1`,
         ["target"],
       );
       expect(authTestState.users.get("target")?.isActive).toBe(true);
@@ -301,7 +301,7 @@ describe("user deactivation session revocation", () => {
       message: "Failed to update user", code: "INTERNAL_SERVER_ERROR", requestId: expect.any(String),
     });
     expect(authTestState.query).toHaveBeenCalledWith(
-      `DELETE FROM "sessions" WHERE sess->'passport'->>'user' = $1`,
+      `DELETE FROM "sessions" WHERE sess::jsonb->'passport'->>'user' = $1`,
       ["target"],
     );
     expect(authTestState.users.get("target")?.isActive).toBe(true);

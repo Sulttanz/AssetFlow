@@ -83,6 +83,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!user?.id) return;
+    const idleTimeoutMs = user.sessionIdleTimeoutMs ?? DEFAULT_SESSION_IDLE_TIMEOUT_MS;
+    const keepAliveIntervalMs = Math.min(2 * 60_000, idleTimeoutMs / 3);
     let lastKeepAlive = Date.now();
     return installIdleLogout(() => {
       const abort = new AbortController();
@@ -95,8 +97,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           queryClient.clear();
           window.location.replace("/auth?reason=idle");
         });
-    }, user.sessionIdleTimeoutMs ?? DEFAULT_SESSION_IDLE_TIMEOUT_MS, () => {
-      if (Date.now() - lastKeepAlive < 2 * 60_000) return;
+    }, idleTimeoutMs, () => {
+      if (Date.now() - lastKeepAlive < keepAliveIntervalMs) return;
       lastKeepAlive = Date.now();
       // Renew active readers' sessions even on pages with no polling or writes.
       void apiRequest("GET", "/api/user").catch(() => undefined);

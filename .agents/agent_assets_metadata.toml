@@ -126,3 +126,17 @@ mtime_ms = 1795700676418
 storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:0ed3db1e-2376-40f3-a959-6bba59864d52/6b9b8fd0-eccc-4539-a55c-1275f74a6ac8/a8670e15-561a-4598-97c4-354200ce47f3"
 storage_version_token = "1795700708214549"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "7XFVxz8eLdwOZZsXB4_ok"
+uri = "file://SESSION_AUTH_AUDIT.md"
+type = "text"
+title = "Session concurrency and lifetime audit"
+description = "Findings, fixes, configuration guidance, and passing verification results."
+logical_id = "5d42ed10-7e10-4b54-8ac6-df0f9b0b97b3"
+content_hash = "sha256:bf64bee39595b0e87c63679055d84cee4f51f3d466c4c7ec3dceae048dc55ca1"
+size = 4211
+mtime_ms = 1795709812118
+storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:0ed3db1e-2376-40f3-a959-6bba59864d52/5d42ed10-7e10-4b54-8ac6-df0f9b0b97b3/f0691ab8-748a-4a3c-9069-49a328d89ae7"
+storage_version_token = "1795709869122602"
+content_type = "text/markdown"

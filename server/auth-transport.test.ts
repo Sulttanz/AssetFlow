@@ -11,13 +11,16 @@ import {
   sessionIdleTimeoutMs,
   trustProxySetting,
 } from "./auth-transport";
-import { setupAuth, hashPassword } from "./auth";
+import { setupAuth, hashPassword, cabStreamHasActiveAccount } from "./auth";
 import { pool } from "./db";
 import { storage } from "./storage";
 import { stopBackgroundTasks } from "./graceful-shutdown";
 import { apiSecurityMiddleware, securityHeaders } from "./security-middleware";
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 describe("session transport configuration", () => {
   it("defaults to automatic cookie security and one proxy hop", () => {
@@ -47,6 +50,7 @@ describe.runIf(process.env.RUN_DATABASE_INTEGRATION_TESTS === "1")("PostgreSQL-b
   const username = `transport_${randomUUID().slice(0, 12)}`;
   const password = randomUUID();
   let userId: string | undefined;
+  let otherUserId: string | undefined;
   let server: Server | undefined;
 
   beforeAll(async () => {
@@ -61,6 +65,11 @@ describe.runIf(process.env.RUN_DATABASE_INTEGRATION_TESTS === "1")("PostgreSQL-b
       firstName: "Transport", lastName: "Test",
     });
     userId = user.id;
+    const other = await storage.createUser({
+      username: `${username}_other`, password: await hashPassword(password), email: null,
+      firstName: "Other", lastName: "Session",
+    });
+    otherUserId = other.id;
   });
 
   afterEach(async () => {
@@ -70,10 +79,10 @@ describe.runIf(process.env.RUN_DATABASE_INTEGRATION_TESTS === "1")("PostgreSQL-b
     await stopBackgroundTasks();
   });
   afterAll(async () => {
-    if (userId) {
+    for (const id of [userId, otherUserId].filter(Boolean)) {
       // The session store follows this connection's isolated test search_path.
-      await pool.query(`DELETE FROM sessions WHERE sess::jsonb->'passport'->>'user' = $1`, [userId]);
-      await pool.query("DELETE FROM users WHERE id = $1", [userId]);
+      await pool.query(`DELETE FROM sessions WHERE sess::jsonb->'passport'->>'user' = $1`, [id]);
+      await pool.query("DELETE FROM users WHERE id = $1", [id]);
     }
   });
 
@@ -112,6 +121,8 @@ describe.runIf(process.env.RUN_DATABASE_INTEGRATION_TESTS === "1")("PostgreSQL-b
       return;
     }
     expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("Path=/");
+    expect(setCookie).not.toMatch(/;\s*Domain=/i);
     expect(setCookie).toContain("SameSite=Strict");
     const expires = /Expires=([^;]+)/i.exec(setCookie!)?.[1];
     expect(expires).toBeTruthy();
@@ -153,8 +164,18 @@ describe.runIf(process.env.RUN_DATABASE_INTEGRATION_TESTS === "1")("PostgreSQL-b
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ username, password }),
     });
+    const otherLogin = await fetch(`${url}/api/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: `${username}_other`, password }),
+    });
+    expect(otherLogin.status).toBe(200);
+    const otherCookie = otherLogin.headers.get("set-cookie")!.split(";")[0];
     const firstLogin = await login();
     const firstCookie = firstLogin.headers.get("set-cookie")!.split(";")[0];
+    const oldRow = (await pool.query(
+      `SELECT sid, sess, expire FROM sessions WHERE sess::jsonb->'passport'->>'user' = $1`, [userId],
+    )).rows[0];
     const secondLogin = await login();
     const secondCookie = secondLogin.headers.get("set-cookie")!.split(";")[0];
     expect(firstLogin.status).toBe(200);
@@ -162,10 +183,56 @@ describe.runIf(process.env.RUN_DATABASE_INTEGRATION_TESTS === "1")("PostgreSQL-b
     expect(secondCookie).not.toBe(firstCookie);
     expect((await fetch(`${url}/api/user`, { headers: { cookie: firstCookie } })).status).toBe(401);
     expect((await fetch(`${url}/api/user`, { headers: { cookie: secondCookie } })).status).toBe(200);
+    expect((await fetch(`${url}/api/user`, { headers: { cookie: otherCookie } })).status).toBe(200);
+    // Simulate an in-flight older request saving its session after revocation.
+    await pool.query("INSERT INTO sessions(sid, sess, expire) VALUES($1, $2, $3)", [
+      oldRow.sid, typeof oldRow.sess === "string" ? oldRow.sess : JSON.stringify(oldRow.sess), oldRow.expire,
+    ]);
+    expect((await fetch(`${url}/api/user`, { headers: { cookie: firstCookie } })).status).toBe(401);
+    expect((await fetch(`${url}/api/user`, { headers: { cookie: secondCookie } })).status).toBe(200);
+  });
+
+  it("retains exactly one valid session when logins race", async () => {
+    vi.stubEnv("COOKIE_SECURE", "false");
+    vi.stubEnv("TRUST_PROXY", "loopback");
+    const app = express();
+    app.use(express.json());
+    setupAuth(app);
+    server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server!.once("listening", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Test server did not bind");
+    const url = `http://127.0.0.1:${address.port}`;
+    const login = () => fetch(`${url}/api/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.29" },
+      body: JSON.stringify({ username, password }),
+    });
+    const logins = await Promise.all([login(), login()]);
+    expect(logins.map(result => result.status)).toEqual([200, 200]);
+    const statuses = await Promise.all(logins.map(result => fetch(`${url}/api/user`, {
+      headers: { cookie: result.headers.get("set-cookie")!.split(";")[0] },
+    }).then(response => response.status)));
+    expect([...statuses].sort()).toEqual([200, 401]);
+    const remaining = await pool.query(
+      `SELECT count(*)::int AS count FROM sessions WHERE sess::jsonb->'passport'->>'user' = $1`, [userId],
+    );
+    expect(remaining.rows[0].count).toBe(1);
+    const invalidLogin = await fetch(`${url}/api/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.29" },
+      body: JSON.stringify({ username, password: `${password}-wrong` }),
+    });
+    expect(invalidLogin.status).toBe(401);
+    const winnerCookie = logins[statuses.indexOf(200)].headers.get("set-cookie")!.split(";")[0];
+    expect((await fetch(`${url}/api/user`, { headers: { cookie: winnerCookie } })).status).toBe(200);
   });
 
   it("uses an operator-configured idle window and renews it on an authenticated request", async () => {
     const configuredTimeoutMs = 2 * 60_000;
+    // Fake only the clock, not HTTP/network timers or PostgreSQL callbacks.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const startedAt = Date.now();
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("COOKIE_SECURE", "false");
     vi.stubEnv("TRUST_PROXY", "false");
@@ -173,6 +240,11 @@ describe.runIf(process.env.RUN_DATABASE_INTEGRATION_TESTS === "1")("PostgreSQL-b
     const app = express();
     app.use(express.json());
     setupAuth(app);
+    app.get("/api/test-session-active", async (req, res, next) => {
+      try {
+        res.json({ active: await cabStreamHasActiveAccount(req, userId!) });
+      } catch (error) { next(error); }
+    });
     server = app.listen(0, "127.0.0.1");
     await new Promise<void>(resolve => server!.once("listening", resolve));
     const address = server.address();
@@ -186,11 +258,19 @@ describe.runIf(process.env.RUN_DATABASE_INTEGRATION_TESTS === "1")("PostgreSQL-b
     const cookie = login.headers.get("set-cookie")!.split(";")[0];
     const loginExpires = new Date(/Expires=([^;]+)/i.exec(login.headers.get("set-cookie")!)![1]).getTime();
     expect(Math.abs(loginExpires - Date.now() - configuredTimeoutMs)).toBeLessThan(10_000);
-    await new Promise(resolve => setTimeout(resolve, 1_100));
+    vi.setSystemTime(startedAt + 60_000);
     const activeRequest = await fetch(`${url}/api/user`, { headers: { cookie } });
     const activeBody = await activeRequest.json();
     const renewedExpires = new Date(/Expires=([^;]+)/i.exec(activeRequest.headers.get("set-cookie")!)![1]).getTime();
     expect(activeBody.sessionIdleTimeoutMs).toBe(configuredTimeoutMs);
     expect(renewedExpires).toBeGreaterThan(loginExpires);
+    // This is beyond the original cookie's expiration, but within the renewed
+    // window. Store touch and the cookie must agree, and reload keeps the SID.
+    vi.setSystemTime(startedAt + configuredTimeoutMs + 30_000);
+    const reload = await fetch(`${url}/api/user`, { headers: { cookie } });
+    expect(reload.status).toBe(200);
+    expect(reload.headers.get("set-cookie")!.split(";")[0]).toBe(cookie);
+    const streamCheck = await fetch(`${url}/api/test-session-active`, { headers: { cookie } });
+    expect(await streamCheck.json()).toEqual({ active: true });
   });
 });

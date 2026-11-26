@@ -230,7 +230,11 @@ monitoring/renewal separately. Confirm DNS points at the server when using a hos
 `HttpOnly`, `SameSite=Strict`, server-side PostgreSQL sessions, Origin checks, password
 hashing, and login rate limiting remain enabled. A successful sign-in invalidates the
 user's older sessions before saving the new one; simultaneous sign-ins serialize through
-the same PostgreSQL account lock used for deactivation. None of these options changes the
+the same PostgreSQL account lock used for deactivation. Sessions also carry the latest
+persisted login timestamp, so a revoked session cannot regain access if an older in-flight
+request saves it again. Page reloads reuse the current session; only a new successful
+login changes that timestamp. The timeout is a sliding idle window, not an absolute
+eight-hour cap on an actively used session. None of these options changes the
 root-only `.env` ownership, generated database password, administrator password, or
 the unprivileged `assetflow` service account. Installer reruns retain existing
 `TRUST_PROXY`, `COOKIE_SECURE`, and `SESSION_IDLE_TIMEOUT_MS` settings unless explicitly

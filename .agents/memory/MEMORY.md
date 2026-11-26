@@ -60,3 +60,5 @@
 - [Authentication error semantics](authentication-error-semantics.md) — a 401 triggers cross-tab session revocation; return validation errors for bad input without signing users out.
 - [Route import recovery](route-import-recovery.md) — contain page-download failures locally; keep retries bounded and full reloads user-controlled to protect unsaved forms.
 - [Protected reference data](protected-reference-data.md) — protect built-ins without overwriting customer settings; preserve text identities and distinct legacy condition values.
+- [Session lifetime policy](session-lifetime-policy.md) — one active login per account; shared configurable eight-hour idle default and authoritative store expiry.
+- [Disposable test resources](disposable-test-resources.md) — RAM-backed temporary PostgreSQL clusters can starve verification after interrupted runs.

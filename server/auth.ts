@@ -21,6 +21,16 @@ declare global {
   }
 }
 
+declare module "express-session" {
+  interface SessionData {
+    loginStamp?: string;
+  }
+}
+
+function loginStamp(user: SelectUser): string | undefined {
+  return user.lastLogin ? new Date(user.lastLogin).toISOString() : undefined;
+}
+
 const scryptAsync = promisify(scrypt);
 
 async function hashPassword(password: string) {
@@ -53,7 +63,7 @@ export function setupAuth(app: Express) {
   app.set("trust proxy", trustProxySetting());
   const PgStore = connectPg(session);
   const sessionStore = new PgStore({
-    pool: pool as any,             // reuse the app's existing Neon WebSocket pool
+    pool: pool as any,             // reuse the configured PostgreSQL/Neon pool
     tableName: "sessions",
     createTableIfMissing: true,    // creates the table automatically if absent
     pruneSessionInterval: 60 * 15, // prune expired sessions every 15 min (seconds)
@@ -71,6 +81,7 @@ export function setupAuth(app: Express) {
     cookie: {
       secure,
       httpOnly: true,
+      path: "/", // Host-only: do not set Domain, including for IP deployments.
       maxAge: idleTimeoutMs, // Rolling cookie/store expiry implements the idle timeout.
       sameSite: "strict",
     },
@@ -79,7 +90,11 @@ export function setupAuth(app: Express) {
   app.use(session(sessionSettings));
   app.use((req, _res, next) => {
     // Also recalculate for existing sessions moving from HTTP to HTTPS.
-    if (req.session) req.session.cookie.secure = secure === "auto" ? req.secure : secure;
+    if (req.session) {
+      req.session.cookie.secure = secure === "auto" ? req.secure : secure;
+      // Existing cookies may have been issued under an earlier timeout policy.
+      req.session.cookie.maxAge = idleTimeoutMs;
+    }
     next();
   });
   app.use(passport.initialize());
@@ -106,15 +121,18 @@ export function setupAuth(app: Express) {
     })
   );
 
-  passport.serializeUser((user, done) => {
+  passport.serializeUser<string, Request>((req, user, done) => {
     if (!user?.id) return done(new Error("Invalid user object for serialization"));
+    req.session.loginStamp = loginStamp(user);
     done(null, user.id);
   });
 
-  passport.deserializeUser(async (id: string, done) => {
+  passport.deserializeUser<string, Request>(async (req, id, done) => {
     try {
       const user = await storage.getUser(id);
-      if (!user?.isActive) return process.nextTick(() => done(null, null));
+      if (!user?.isActive || req.session.loginStamp !== loginStamp(user)) {
+        return process.nextTick(() => done(null, null));
+      }
       process.nextTick(() => done(null, user));
     } catch (error) {
       process.nextTick(() => done(error, null));
@@ -165,12 +183,21 @@ export function setupAuth(app: Express) {
         // Serialize invalidation and persistence with both concurrent logins
         // and account deactivation; the new session is the only one retained.
         await invalidateUserSessions(currentUser.id);
+        // This persisted marker also rejects a revoked session that an older,
+        // already-running request saves again after the DELETE.
+        const signedInUser = await storage.updateUser(currentUser.id, {
+          lastLogin: new Date(Math.max(
+            Date.now(),
+            (currentUser.lastLogin ? new Date(currentUser.lastLogin).getTime() : 0) + 1,
+          )),
+        });
+        if (!signedInUser?.isActive) throw new Error("Account changed during sign-in");
         await new Promise<void>((resolve, reject) => {
-          req.login(currentUser, { session: true }, (loginErr: any) => {
+          req.login(signedInUser, { session: true }, (loginErr: any) => {
             if (loginErr) return reject(loginErr);
             req.session.save((saveErr: any) => {
               if (saveErr) return reject(saveErr);
-              const { password, ...safeUser } = currentUser;
+              const { password, ...safeUser } = signedInUser;
               res.status(200).json({ ...safeUser, sessionIdleTimeoutMs: idleTimeoutMs });
               resolve();
             });
@@ -240,7 +267,7 @@ export function setupAuth(app: Express) {
 
 export async function invalidateUserSessions(userId: string): Promise<void> {
   await pool.query(
-    `DELETE FROM "sessions" WHERE sess->'passport'->>'user' = $1`,
+    `DELETE FROM "sessions" WHERE sess::jsonb->'passport'->>'user' = $1`,
     [userId],
   );
 }
@@ -291,10 +318,11 @@ export async function cabStreamHasActiveAccount(req: Request, userId: string): P
   });
   const passportUser = (savedSession as (session.SessionData & { passport?: { user?: string } }) | null)?.passport?.user;
   if (!savedSession || passportUser !== userId) return false;
-  const expires = savedSession.cookie?.expires;
-  if (expires && new Date(expires).getTime() <= Date.now()) return false;
+  // Store.get() enforces expiration. connect-pg-simple.touch() renews its
+  // expire column without rewriting sess.cookie.expires, so that serialized
+  // cookie timestamp can legitimately be older than the live store lease.
   const user = await storage.getUser(userId);
-  return Boolean(user?.isActive);
+  return Boolean(user?.isActive && savedSession.loginStamp === loginStamp(user));
 }
 
 export async function cabStreamHasAccess(req: Request, userId: string): Promise<boolean> {

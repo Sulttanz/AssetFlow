@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Route } from "wouter";
 import { AuthProvider } from "./use-auth";
+import * as idleTimeout from "@/lib/idle-timeout";
 import {
   apiRequest,
   getQueryFn,
@@ -92,6 +93,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it("uses the server idle policy and renews active readers before a short window expires", async () => {
+  vi.useFakeTimers();
+  const sessionUser = { id: "alice", isActive: true, sessionIdleTimeoutMs: 90_000 };
+  queryClient.setQueryData(["/api/user"], sessionUser);
+  vi.stubGlobal("EventSource", FakeEventSource);
+  const fetchSession = vi.fn().mockResolvedValue(response(200, sessionUser));
+  vi.stubGlobal("fetch", fetchSession);
+  const install = vi.spyOn(idleTimeout, "installIdleLogout");
+  render(<QueryClientProvider client={queryClient}><AuthProvider><div /></AuthProvider></QueryClientProvider>);
+  expect(install).toHaveBeenCalledWith(
+    expect.any(Function), 90_000, expect.any(Function), "assetflow_activity_alice",
+  );
+  vi.advanceTimersByTime(31_000);
+  window.dispatchEvent(new Event("keydown"));
+  await flushAsyncWork();
+  expect(fetchSession).toHaveBeenCalledWith(
+    "/api/user", expect.objectContaining({ method: "GET", credentials: "include" }),
+  );
 });
 
 it("refreshes both CAB views on events and reconnects, and closes on sign-out", async () => {
