@@ -1786,9 +1786,6 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"])
 ;
 
-    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never)
-;
-
     const originalRemove = storage.removeChangeApproval.bind(storage)
 ;
 
@@ -1898,6 +1895,41 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       expect(history.find(row => row.id === pendingBId)?.removedAt).toBeInstanceOf(Date)
 ;
 
+      const removalAudits = await Promise.all(
+        [pendingAId, pendingBId].map(async approvalId => {
+          const events = await db.select().from(auditLogs)
+            .where(eq(auditLogs.recordId, approvalId));
+          expect(events).toHaveLength(1);
+          return events[0];
+        }),
+      );
+      expect(removalAudits).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          userId: managerAId,
+          action: "DELETE",
+          tableName: "change_approvals",
+          recordId: pendingAId,
+          recordName: `CAB approver ${pendingVoterAId} on change ${changeId}`,
+        }),
+        expect.objectContaining({
+          userId: managerBId,
+          action: "DELETE",
+          tableName: "change_approvals",
+          recordId: pendingBId,
+          recordName: `CAB approver ${pendingVoterBId} on change ${changeId}`,
+        }),
+      ]));
+      expect(JSON.parse(removalAudits[0].newValues!)).toMatchObject({
+        changeId,
+        approverId: pendingVoterAId,
+        removedById: managerAId,
+      });
+      expect(JSON.parse(removalAudits[1].newValues!)).toMatchObject({
+        changeId,
+        approverId: pendingVoterBId,
+        removedById: managerBId,
+      });
+
       const active = await storage.getChangeApprovals(changeId)
 ;
 
@@ -1926,9 +1958,6 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 ;
 
       permissionSpy.mockRestore()
-;
-
-      auditSpy.mockRestore()
 ;
 
       removeSpy.mockRestore()
