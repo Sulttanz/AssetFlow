@@ -2,8 +2,15 @@ import { respondWithApiError } from "./api-error-handler";
 import type { Express, RequestHandler } from "express";
 import type { User } from "@shared/schema";
 import {
-  RESET_BUSINESS_TABLES, RESET_PROTECTED_TABLES, type SystemDataResetActor,
+  DEFAULT_RESET_OPTIONS, systemDataResetSummary, type SystemDataResetActor,
 } from "@shared/system-data-reset";
+import { z } from "zod";
+
+const resetOptionsSchema = z.object({
+  keepUsers: z.boolean().default(DEFAULT_RESET_OPTIONS.keepUsers),
+  keepEmployees: z.boolean().default(DEFAULT_RESET_OPTIONS.keepEmployees),
+  keepAssets: z.boolean().default(DEFAULT_RESET_OPTIONS.keepAssets),
+}).strict();
 
 interface ResetStorage {
   getUser(id: string): Promise<User | undefined>;
@@ -19,6 +26,9 @@ export function registerSystemClearDataRoute(
 ) {
   app.post("/api/system/clear-data", requireAuth, requireAdmin, async (req, res) => {
     try {
+      const parsed = resetOptionsSchema.safeParse(req.body?.options === undefined ? {} : req.body.options);
+      if (!parsed.success) return void res.status(400).json({ message: "Invalid reset options", errors: parsed.error.flatten() });
+      const options = parsed.data;
       const confirmPassword = req.body?.confirmPassword;
       if (typeof confirmPassword !== "string" || !confirmPassword || confirmPassword.length > 1024) {
         return void res.status(400).json({ message: "A valid password confirmation is required" });
@@ -35,23 +45,20 @@ export function registerSystemClearDataRoute(
       }
       if (!passwordValid) return void res.status(403).json({ message: "Invalid password confirmation" });
       const success = await storage.clearAllData({
-        userId, username: user.username, ipAddress: req.ip,
+        userId, username: user.username, ipAddress: req.ip, options,
         userAgent: req.get("user-agent")?.slice(0, 512),
       });
       if (!success) return void respondWithApiError(res, new Error("Clear data operation returned false"), "Failed to clear system data; no changes were committed");
       res.json({
-        message: "Operational data was cleared. All user accounts, role assignments, Incident and Service Catalog records, role and permission definitions, protected settings, and System Manual guides were preserved; links to deleted records were detached.",
+        message: `${options.keepAssets ? "Tickets, handovers and assignments cleared; inventory and other workspaces preserved." : "Operational workspace data cleared."} Users: ${options.keepUsers ? "all kept" : "removed except the signed-in administrator"}. Employees: ${options.keepEmployees ? "kept" : "removed"}. Protected dropdowns, catalogs, RBAC, settings and System Manual guides preserved.`,
         clearedAt: new Date().toISOString(),
         clearedBy: user.username,
-        clearedTables: RESET_BUSINESS_TABLES,
-        preservedTables: RESET_PROTECTED_TABLES,
-        preservedAllUserAccounts: true,
-        preservedAllUserRoleAssignments: true,
-        preservedCatalogRecords: true,
+        ...systemDataResetSummary(options),
         detachedCatalogReferencesToClearedRecords: true,
         preservedSystemGuideRecords: true,
-        defaultAssignmentGroupsRestored: true,
-        auditLogRefreshed: true,
+        defaultAssignmentGroupsRestored: !options.keepAssets,
+        auditLogRefreshed: !options.keepAssets,
+        auditRecordCreated: true,
       });
     } catch (error) {
       console.error("Error clearing system data:", error);

@@ -42,7 +42,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { EventEmitter } from "events";
 import { clearDatabaseBusinessData } from "./system-data-reset";
 import { createGovernedDropdown, mutateGovernedDropdown, assertBuiltinMutation } from "./dropdown-governance";
-import { systemDataResetAudit, type SystemDataResetActor } from "@shared/system-data-reset";
+import { DEFAULT_RESET_OPTIONS, systemDataResetAudit, type SystemDataResetActor } from "@shared/system-data-reset";
 
 function deriveTicketPriority(impact?: string | null, urgency?: string | null, fallback?: string | null): string {
   if (impact && urgency && TICKET_PRIORITY_MATRIX[impact]?.[urgency]) {
@@ -2963,12 +2963,38 @@ export class MemStorage implements IStorage {
 
   // Data Management
   async clearAllData(actor: SystemDataResetActor): Promise<boolean> {
-    this.assets.clear();
-    this.employees.clear();
+    const options = { ...DEFAULT_RESET_OPTIONS, ...actor.options };
+    if (!options.keepUsers) {
+      const sessions = await new Promise<Record<string, any>>((resolve, reject) => {
+        this.sessionStore.all((error: Error | null, rows: Record<string, any>) => error ? reject(error) : resolve(rows ?? {}));
+      });
+      for (const [sid, session] of Object.entries(sessions)) {
+        const identity = session.passport?.user;
+        const id = typeof identity === "object" ? identity?.id : identity;
+        if (id && id !== actor.userId && this.users.has(id)) {
+          await new Promise<void>((resolve, reject) => {
+            this.sessionStore.destroy(sid, (error?: Error) => error ? reject(error) : resolve());
+          });
+        }
+      }
+    }
+    if (options.keepAssets) {
+      for (const [id, asset] of Array.from(this.assets.entries())) {
+        this.assets.set(id, { ...asset, status: "available", assetCustodian: null });
+      }
+    } else this.assets.clear();
+    if (!options.keepEmployees) this.employees.clear();
     for (const [id, user] of Array.from(this.users.entries())) {
-      if (user.employeeId) this.users.set(id, { ...user, employeeId: null });
+      if (!options.keepEmployees && user.employeeId) this.users.set(id, { ...user, employeeId: null });
+      if (!options.keepUsers && id !== actor.userId) {
+        this.users.delete(id);
+        for (const [key, role] of Array.from(this.userRoles.entries())) {
+          if (role.userId === id) this.userRoles.delete(key);
+        }
+      }
     }
     this.assignments.clear();
+    if (!options.keepAssets) {
     this.vendors.clear();
     this.purchaseOrders.clear();
     this.purchaseOrderItems.clear();
@@ -2982,11 +3008,12 @@ export class MemStorage implements IStorage {
     this.assetAuditItems.clear();
     this.assetRelationships.clear();
     this.assetRequests.clear();
+    this.auditLogs.clear();
+    }
     this.incidents.clear();
     this.serviceRequests.clear();
     this.tickets.clear();
     this.ticketComments.clear();
-    this.auditLogs.clear();
     await this.createAuditLog(systemDataResetAudit(actor));
     // Preserve accounts, authorization, settings, sessions and reference data.
     return true;

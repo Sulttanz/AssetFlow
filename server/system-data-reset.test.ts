@@ -441,6 +441,9 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
     expect((await request({ confirmPassword: password }, "")).status).toBe(401);
     expect((await request({ confirmPassword: password }, otherId)).status).toBe(403);
     for (const value of [undefined, "", 123, {}, ["invalid"]]) expect((await request({ confirmPassword: value })).status).toBe(400);
+    for (const options of [{ keepUsers: "false" }, { keepEmployees: null }, { unknown: true }, [], null]) {
+      expect((await request({ confirmPassword: password, options })).status).toBe(400);
+    }
     expect((await request({ confirmPassword: "incorrect-password" })).status).toBe(403);
     await db.update(s.users).set({ isActive: false }).where(eq(s.users.id, adminId));
     try { expect((await request({ confirmPassword: password })).status).toBe(403); }
@@ -511,6 +514,22 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
     expect(await memory.getDepartments()).toContainEqual(department);
     expect(await memory.getAssets()).toHaveLength(0);
     expect(await memory.getAuditLogs()).toHaveLength(1);
+    const employee = await memory.createEmployee({
+      firstName: "Retained", lastName: "Employee", email: "retained@example.test", position: "Analyst",
+    });
+    await memory.updateUser(admin.id, { employeeId: employee.id });
+    const asset = await memory.createAsset({ name: "Keep inventory", type: "laptop", status: "assigned", assetCustodian: "Retained Employee" });
+    expect(await memory.clearAllData({
+      userId: admin.id, username: admin.username,
+      options: { keepUsers: false, keepEmployees: true, keepAssets: true },
+    })).toBe(true);
+    expect(await memory.getUser(endUser.id)).toBeUndefined();
+    expect(await memory.getUserRoles(endUser.id)).toHaveLength(0);
+    expect(await memory.getUser(admin.id)).toMatchObject({ employeeId: employee.id });
+    expect(await memory.getEmployee(employee.id)).toEqual(employee);
+    expect(await memory.getAsset(asset.id)).toMatchObject({ status: "available", assetCustodian: null });
+    const remainingSessions = await new Promise<any>((resolve, reject) => memory.sessionStore.all((error: Error | null, rows: any) => error ? reject(error) : resolve(rows)));
+    expect(Object.keys(remainingSessions)).toEqual(["memory-admin-session"]);
   });
 
   it("clears every business table, preserves every protected row and ledger, and writes a fresh audit record", async () => {
@@ -614,5 +633,97 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
     await db.transaction(seedDefaultAssignmentGroupsInTransaction);
     await db.transaction(seedDefaultAssignmentGroupsInTransaction);
     expect(await snapshot(["assignment_groups"])).toEqual(groupSnapshot);
+  });
+
+  it.each([
+    [true, true, true], [true, false, true], [false, true, true], [false, false, true],
+    [true, true, false], [true, false, false], [false, true, false], [false, false, false],
+  ])("keeps users=%s employees=%s assets=%s atomically with real foreign keys", async (keepUsers, keepEmployees, keepAssets) => {
+    const options = { keepUsers, keepEmployees, keepAssets };
+    const [adminBefore] = await db.select().from(s.users).where(eq(s.users.id, adminId));
+    const adminRolesBefore = await db.select().from(s.userRoles).where(eq(s.userRoles.userId, adminId));
+    const dropdownsBefore = await snapshot(["dropdown_options"]);
+    const employeeId = await seed(s.employees, {
+      employeeId: randomUUID(), firstName: "Selective", lastName: "Employee", position: "Analyst",
+      email: `${randomUUID()}@example.test`,
+    });
+    await db.update(s.users).set({ employeeId }).where(eq(s.users.id, adminId));
+    const userId = await seed(s.users, {
+      username: randomUUID(), password: "fixture-hash", employeeId,
+      firstName: "Other", lastName: "User", email: `${randomUUID()}@example.test`,
+    });
+    await db.insert(s.userRoles).values({ userId, roleId: adminRolesBefore[0].roleId });
+    await appPool.query(`INSERT INTO sessions(sid, sess, expire) VALUES ($1, $2::json, now() + interval '1 day')`,
+      [userId, JSON.stringify({ passport: { user: { id: userId } } })]);
+    const assetId = await seed(s.assets, {
+      name: "Retained inventory", type: "laptop", status: "assigned", specifications: "Preserve specs",
+      assetCustodian: "Selective Employee", usedSeats: 3,
+    });
+    await seed(s.softwareLicenseAllocations, { assetId, employeeId });
+    const assignmentId = await seed(s.assignments, { assetId, employeeId, assignedDate: "2026-11-01" });
+    await seed(s.assetHandovers, {
+      handoverNumber: randomUUID(), type: "Issue / Assignment", employeeId, assetId, assignmentId,
+      issuedByUserId: userId, handoverDate: "2026-11-01", condition: "New",
+    });
+    const incidentId = await seed(s.incidents, {
+      incidentNumber: randomUUID(), title: "Remove incident", description: "Fixture", requesterId: userId,
+      requestedForEmployeeId: employeeId, assetId,
+    });
+    const requestId = await seed(s.serviceRequests, {
+      requestNumber: randomUUID(), title: "Remove request", description: "Fixture", requesterId: userId,
+      requestedForEmployeeId: employeeId, fulfilledAssetId: assetId,
+    });
+    await seed(s.incidentActivities, { incidentId, actorId: userId, action: "comment", details: "Remove activity" });
+    // Retained records that reference employees/users must be safely detached.
+    const projectId = await seed(s.projects, { name: randomUUID(), title: "Preserve workspace", createdBy: userId });
+    const beforeGuides = await snapshotSystemGuides();
+    const response = await request({ confirmPassword: password, options });
+    const result = await response.json();
+    expect(response.status, JSON.stringify(result)).toBe(200);
+    expect(result).toMatchObject({ options, preservedCurrentUser: true, assetsResetToAvailable: keepAssets });
+    const [adminAfter] = await db.select().from(s.users).where(eq(s.users.id, adminId));
+    expect(adminAfter).toEqual({ ...adminBefore, employeeId: keepEmployees ? employeeId : null });
+    expect(await db.select().from(s.userRoles).where(eq(s.userRoles.userId, adminId))).toEqual(adminRolesBefore);
+    expect((await db.select().from(s.users).where(eq(s.users.id, userId))).length).toBe(keepUsers ? 1 : 0);
+    expect((await db.select().from(s.userRoles).where(eq(s.userRoles.userId, userId))).length).toBe(keepUsers ? 1 : 0);
+    expect((await appPool.query("SELECT sid FROM sessions WHERE sid = $1", [userId])).rowCount).toBe(keepUsers ? 1 : 0);
+    expect((await db.select().from(s.employees).where(eq(s.employees.id, employeeId))).length).toBe(keepEmployees ? 1 : 0);
+    const retainedAssets = await db.select().from(s.assets).where(eq(s.assets.id, assetId));
+    expect(retainedAssets.length).toBe(keepAssets ? 1 : 0);
+    if (keepAssets) {
+      expect(retainedAssets[0]).toMatchObject({
+        status: "available", assetCustodian: null, specifications: "Preserve specs", usedSeats: 2,
+      });
+      const [project] = await db.select().from(s.projects).where(eq(s.projects.id, projectId));
+      expect(project).toMatchObject({ title: "Preserve workspace", createdBy: keepUsers ? userId : null });
+    } else expect(await db.select().from(s.projects)).toHaveLength(0);
+    expect(await db.select().from(s.assignments)).toHaveLength(0);
+    expect(await db.select().from(s.assetHandovers)).toHaveLength(0);
+    expect(await db.select().from(s.softwareLicenseAllocations)).toHaveLength(0);
+    expect(await db.select().from(s.incidents).where(eq(s.incidents.id, incidentId))).toHaveLength(0);
+    expect(await db.select().from(s.serviceRequests).where(eq(s.serviceRequests.id, requestId))).toHaveLength(0);
+    expect(await snapshot(["dropdown_options"])).toEqual(dropdownsBefore);
+    const guidesAfter = await snapshotSystemGuides();
+    // Removing users may null author references, but never deletes guides.
+    expect(guidesAfter.kb_articles.map((row: any) => row.id)).toEqual(beforeGuides.kb_articles.map((row: any) => row.id));
+    const audits = await db.select().from(s.auditLogs);
+    expect(audits.some(audit => JSON.parse(audit.newValues ?? "{}").options?.keepAssets === keepAssets)).toBe(true);
+  });
+
+  it("rolls back selective asset resets and account removals when a retained FK prevents deletion", async () => {
+    const employeeId = await seed(s.employees, { employeeId: randomUUID(), firstName: "Rollback", lastName: "Employee", position: "Analyst", email: `${randomUUID()}@example.test` });
+    const assetId = await seed(s.assets, { name: "Rollback asset", type: "laptop", status: "assigned", assetCustodian: "Keep custody" });
+    const assignmentId = await seed(s.assignments, { assetId, employeeId, assignedDate: "2026-11-01" });
+    await appPool.query("CREATE TABLE reset_assignment_guard (assignment_id varchar REFERENCES assignments(id))");
+    await appPool.query("INSERT INTO reset_assignment_guard VALUES ($1)", [assignmentId]);
+    const before = await snapshot([...RESET_BUSINESS_TABLES, ...RESET_PROTECTED_TABLES]);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await request({ confirmPassword: password, options: { keepAssets: true, keepUsers: false, keepEmployees: false } })).status).toBe(500);
+      expect(await snapshot([...RESET_BUSINESS_TABLES, ...RESET_PROTECTED_TABLES])).toEqual(before);
+    } finally {
+      log.mockRestore();
+      await appPool.query("DROP TABLE reset_assignment_guard");
+    }
   });
 });

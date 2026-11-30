@@ -14,6 +14,8 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Settings, Save, RotateCcw, Info, Trash2, AlertTriangle, RefreshCw } from "lucide-react";
+import { DEFAULT_RESET_OPTIONS } from "@shared/system-data-reset";
+import { SystemResetOptions } from "@/components/system-reset-options";
 
 const systemSettingsSchema = z.object({
   assetIdPrefix: z.string().min(1, "Asset ID prefix is required").max(10, "Prefix must be 10 characters or less"),
@@ -33,6 +35,7 @@ export default function SystemSettings() {
   const { toast } = useToast();
   const [clearDataPassword, setClearDataPassword] = useState("");
   const [isAlertOpen, setIsAlertOpen] = useState(false);
+  const [resetOptions, setResetOptions] = useState({ ...DEFAULT_RESET_OPTIONS });
   const [updateCheckResult, setUpdateCheckResult] = useState<{
     currentVersion: string;
     latestAvailableVersion: string | null;
@@ -172,14 +175,14 @@ export default function SystemSettings() {
   const clearDataMutation = useMutation({
     mutationFn: async (confirmPassword: string) => {
       const response = await apiRequest("POST", "/api/system/clear-data", {
-        confirmPassword
+        confirmPassword, options: resetOptions,
       });
       return response.json();
     },
     onSuccess: (data) => {
       toast({
         title: "Data Cleared Successfully",
-        description: `Business data cleared by ${data.clearedBy} at ${appFormatDateTime(data.clearedAt)}. Accounts, permissions, settings and reference data were preserved.`,
+        description: data.message,
       });
       setClearDataPassword("");
       setIsAlertOpen(false);
@@ -214,6 +217,7 @@ export default function SystemSettings() {
   };
 
   const handleClearData = () => {
+    if (clearDataMutation.isPending) return;
     if (!clearDataPassword.trim()) {
       toast({
         title: "Password Required",
@@ -584,16 +588,17 @@ export default function SystemSettings() {
                       Warning: Data Loss Risk
                     </p>
                     <ul className="text-amber-700 dark:text-amber-300 mt-1 list-disc list-inside">
-                      <li>Operational records, employees, projects, assets, inventory, vendors, contracts, and tickets will be permanently deleted</li>
-                      <li>All user accounts, login credentials, active status, sign-in sessions, and assigned roles will be preserved</li>
+                      <li>Choose a full operational reset or keep inventory and clear only tickets, handovers and assignments</li>
+                      <li>Users are kept by default. If removing users, your signed-in account and its roles/session are always kept</li>
+                      <li>Choose whether to keep or remove employee directory records</li>
                       <li>Role and permission definitions and role-permission mappings will be preserved</li>
                       <li>System/module settings, all built-in and custom dropdowns (including asset categories, types, statuses, and conditions), locations, departments, warehouses, and SLA policies will be preserved</li>
                       <li>All Incident Catalog, Service Catalog, and catalog item records will be preserved, including custom entries, priorities, SLAs, descriptions, and form configuration</li>
                       <li>Links from preserved catalog items to deleted projects, consumables, or custom assignment groups will be cleared to avoid broken references</li>
                       <li>All 12 repository-managed System Manual guides and their versions will be preserved</li>
-                      <li>Project memberships, tasks, project records, and other operational records will be cleared</li>
-                      <li>Previous audit history is cleared; a new record of this operation is retained</li>
-                      <li>Attachment/evidence database records are removed; stored files and external backups are not erased</li>
+                      <li>Full reset clears projects, tasks and previous audit history; inventory-only operational reset preserves other workspaces</li>
+                      <li>A new audit record identifies the selected options</li>
+                      <li>Database attachments for cleared records are removed; stored files and external backups are not erased</li>
                       <li>This operation requires your current password</li>
                       <li>Consider creating a backup before proceeding</li>
                     </ul>
@@ -614,19 +619,19 @@ export default function SystemSettings() {
                   Clear All System Data
                 </Button>
               </AlertDialogTrigger>
-              <AlertDialogContent data-testid="dialog-clear-data">
+              <AlertDialogContent data-testid="dialog-clear-data" className="max-h-[90dvh] overflow-y-auto">
                 <AlertDialogHeader>
                   <AlertDialogTitle className="flex items-center gap-2 text-destructive">
                     <AlertTriangle className="h-5 w-5" />
                     Confirm Data Clearing
                   </AlertDialogTitle>
                   <AlertDialogDescription>
-                    This permanently deletes business data across every module, including migration and previous audit history.
-                    Accounts, roles, permissions, settings, sessions, and reference directories are preserved.
-                    Built-in service request and incident catalogs are automatically restored before the reset completes.
-                    A new audit record will identify this operation. This action cannot be undone.
+                    Review the selected scope below before confirming. Catalog entries, protected dropdowns,
+                    role and permission definitions, settings and System Manual guides are preserved.
+                    A new audit record identifies this operation. This action cannot be undone.
                   </AlertDialogDescription>
                 </AlertDialogHeader>
+                <SystemResetOptions value={resetOptions} onChange={setResetOptions} disabled={clearDataMutation.isPending} />
                 
                 <div className="py-4">
                   <Label htmlFor="confirm-password" className="text-sm font-medium">
@@ -659,7 +664,7 @@ export default function SystemSettings() {
                     Cancel
                   </AlertDialogCancel>
                   <AlertDialogAction
-                    onClick={handleClearData}
+                    onClick={(event) => { event.preventDefault(); handleClearData(); }}
                     disabled={clearDataMutation.isPending || !clearDataPassword.trim()}
                     data-testid="button-confirm-clear"
                     className="bg-destructive text-destructive-foreground hover:bg-destructive/90"

@@ -1,7 +1,8 @@
 /**
  * Explicit reset policy: adding a database table requires choosing whether its
- * data is business content or protected configuration. Never infer this by FK
- * cascade, since that could erase accounts or authorization settings.
+ * data is business content or protected configuration by default. Selective
+ * resets may explicitly keep business groups or remove other user accounts;
+ * the signed-in actor and authorization definitions are always protected.
  */
 export const RESET_BUSINESS_TABLES = [
   "employee_access_rights", "employee_offboarding_clearances", "employees",
@@ -43,6 +44,51 @@ export interface SystemDataResetActor {
   username: string;
   ipAddress?: string | null;
   userAgent?: string | null;
+  options?: SystemDataResetOptions;
+}
+
+export interface SystemDataResetOptions {
+  keepUsers: boolean;
+  keepEmployees: boolean;
+  keepAssets: boolean;
+}
+
+export const DEFAULT_RESET_OPTIONS: SystemDataResetOptions = {
+  keepUsers: true, keepEmployees: false, keepAssets: false,
+};
+
+export const OPERATIONAL_RESET_TABLES = [
+  "ticket_comments", "ticket_attachments", "kb_ticket_links", "problem_incidents",
+  "incident_activities", "service_request_activities", "service_requests_approvals",
+  "consumable_dispatch_log", "asset_handovers", "assignments", "software_license_allocations",
+  "tickets", "service_requests", "incidents",
+] as const;
+
+export function systemDataResetSummary(options: SystemDataResetOptions = DEFAULT_RESET_OPTIONS) {
+  return {
+    options,
+    mode: options.keepAssets ? "operational" : "full",
+    clearedTables: options.keepAssets
+      ? [...OPERATIONAL_RESET_TABLES, ...(!options.keepEmployees ? ["employee_access_rights", "employee_offboarding_clearances", "employees"] : [])]
+      : RESET_BUSINESS_TABLES.filter(name => !options.keepEmployees || name !== "employees"),
+    preservedTables: [
+      ...RESET_PROTECTED_TABLES.filter(name => options.keepUsers || !["users", "user_roles", "sessions", "cab_stream_leases"].includes(name)),
+      ...(options.keepEmployees ? ["employees"] : []),
+      ...(options.keepAssets ? RESET_BUSINESS_TABLES.filter(name =>
+        !(OPERATIONAL_RESET_TABLES as readonly string[]).includes(name) &&
+        (options.keepEmployees || !["employees", "employee_access_rights", "employee_offboarding_clearances"].includes(name))) : []),
+    ],
+    preservedCurrentUser: true,
+    removedOtherUserAccounts: !options.keepUsers,
+    removedEmployees: !options.keepEmployees,
+    resetTables: options.keepAssets ? ["assets"] : [],
+    partiallyClearedTables: options.keepUsers ? [] : ["users", "user_roles", "sessions", "cab_stream_leases"],
+    preservedAllUserAccounts: options.keepUsers,
+    preservedAllUserRoleAssignments: options.keepUsers,
+    preservedCatalogRecords: true,
+    preservedSystemGuideRecords: true,
+    assetsResetToAvailable: options.keepAssets,
+  };
 }
 
 export function systemDataResetAudit(actor: SystemDataResetActor) {
@@ -56,10 +102,7 @@ export function systemDataResetAudit(actor: SystemDataResetActor) {
     userAgent: actor.userAgent ?? null,
     newValues: JSON.stringify({
       clearedBy: actor.username,
-      clearedTables: RESET_BUSINESS_TABLES,
-      preservedTables: RESET_PROTECTED_TABLES,
-      preservedAllUserAccounts: true,
-      preservedAllUserRoleAssignments: true,
+      ...systemDataResetSummary(actor.options),
       preservedCatalogRecords: true,
       preservedAllDropdownOptions: true,
       preservedBuiltinReferenceData: true,

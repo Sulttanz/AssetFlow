@@ -3,11 +3,11 @@ name: System data reset boundary
 description: Identity/configuration protection and isolation rules for destructive reset verification.
 ---
 
-“Clear All System Data” preserves every user account, role assignment, session, and Incident/Service Catalog record. It clears operational records, nulls user-to-employee and catalog links to deleted projects, consumables, or non-default assignment groups, preserves RBAC/system configuration and repository-managed guides, and restores default assignment groups without reseeding catalogs.
+“Clear All System Data” keeps all users by default, but administrators may explicitly remove other users (never the signed-in administrator) and independently keep/remove employees. Keeping assets means a limited tickets/handovers/assignments reset, not a full workspace wipe. Catalogs, protected dropdowns, RBAC definitions, settings and repository-managed guides always survive.
 
-**Why:** The user explicitly requires accounts, role mappings, and all catalog templates/configuration to survive while operational records are deleted.
+**Why:** The user replaced the unconditional account-preservation policy with selectable groups while requiring current-admin lockout protection and an inventory-preserving operational-only mode.
 
-**How to apply:** Classify new modules deliberately against this boundary. Verify successful wipes only in a dedicated schema inside the disposable test cluster, not even the shared full-suite schema, because other tests run concurrently. Keep the reset and its fresh audit entry atomic.
+**How to apply:** Classify new modules deliberately against this boundary. Verify every destructive reset only in a dedicated schema inside the disposable test cluster, not even the shared full-suite schema, because other tests run concurrently. Keep resets, reference detachment, account/session removal and the fresh audit entry atomic.
 
 Seed missing built-in service request and incident catalogs on startup, but never re-seed or overwrite catalog records during a business reset.
 

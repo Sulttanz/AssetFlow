@@ -2,7 +2,7 @@ import { getTableName, isNotNull, is, sql } from "drizzle-orm";
 import { PgTable } from "drizzle-orm/pg-core";
 import * as schema from "@shared/schema";
 import {
-  RESET_BUSINESS_TABLES, RESET_PROTECTED_TABLES, systemDataResetAudit,
+  RESET_BUSINESS_TABLES, RESET_PROTECTED_TABLES, DEFAULT_RESET_OPTIONS, OPERATIONAL_RESET_TABLES, systemDataResetAudit,
   type SystemDataResetActor,
 } from "@shared/system-data-reset";
 import { db } from "./db";
@@ -22,9 +22,35 @@ export function assertSystemDataResetCoverage() {
 
 export async function clearDatabaseBusinessData(actor: SystemDataResetActor): Promise<void> {
   assertSystemDataResetCoverage();
+  const options = { ...DEFAULT_RESET_OPTIONS, ...actor.options };
   await db.transaction(async tx => {
     await tx.execute(sql`SET LOCAL lock_timeout = '10s'`);
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('system-clear-data'))`);
+    // Lock the invoking identity before removing any other account. This also
+    // prevents concurrent deactivation/deletion from defeating lockout safety.
+    const actorRows = await tx.execute(sql`SELECT id FROM users WHERE id = ${actor.userId} AND is_active = true FOR UPDATE`);
+    if (!actorRows.rows.length) throw new Error("Active reset administrator no longer exists");
+    if (options.keepAssets) {
+      // DELETE (not TRUNCATE) honors SET NULL links from retained inventory,
+      // problems, stock movements and other workspaces to removed tickets.
+      await tx.execute(sql`
+        UPDATE assets a SET used_seats = GREATEST(0, COALESCE(a.used_seats, 0) - allocation.active_count)
+        FROM (SELECT asset_id, count(*)::integer AS active_count
+              FROM software_license_allocations WHERE released_at IS NULL GROUP BY asset_id) allocation
+        WHERE a.id = allocation.asset_id
+      `);
+      for (const name of OPERATIONAL_RESET_TABLES) {
+        await tx.execute(sql`DELETE FROM ${sql.identifier(name)}`);
+      }
+      await tx.update(schema.assets).set({
+        status: "available", assetCustodian: null,
+      });
+      if (!options.keepEmployees) {
+        await tx.delete(schema.employeeAccessRights);
+        await tx.delete(schema.employeeOffboardingClearances);
+        await tx.delete(schema.employees);
+      }
+    } else {
     // All related business tables are named in ONE statement. PostgreSQL
     // handles cycles and RESTRICT relationships without disabling constraints.
     // No CASCADE: unexpected dependencies must fail safely, not erase settings.
@@ -62,8 +88,10 @@ export async function clearDatabaseBusinessData(actor: SystemDataResetActor): Pr
         AND lower(btrim(default_assignment_group)) NOT IN (${retainedGroups})
     `);
     // Preserve every account and role mapping while detaching employee links.
-    await tx.update(schema.users).set({ employeeId: null });
-    await tx.delete(schema.employees);
+    if (!options.keepEmployees) {
+      await tx.update(schema.users).set({ employeeId: null });
+      await tx.delete(schema.employees);
+    }
     await tx.delete(schema.projects);
     await tx.delete(schema.consumables);
     await tx.delete(schema.vendors);
@@ -84,6 +112,20 @@ export async function clearDatabaseBusinessData(actor: SystemDataResetActor): Pr
     await tx.execute(sql`DELETE FROM kb_articles WHERE is_system_guide = false`);
     // Keep standard support teams available without touching catalog rows.
     await seedDefaultAssignmentGroupsInTransaction(tx);
+    }
+
+    if (!options.keepUsers) {
+      // PostgreSQL sessions have no FK; explicitly revoke deleted identities,
+      // supporting both Passport's ID and object serialization forms.
+      await tx.execute(sql`DELETE FROM sessions WHERE
+        COALESCE(sess::jsonb->'passport'->'user'->>'id', sess::jsonb->'passport'->>'user')
+          IN (SELECT id FROM users WHERE id <> ${actor.userId})`);
+      await tx.execute(sql`DELETE FROM cab_stream_leases WHERE user_id <> ${actor.userId}`);
+      await tx.execute(sql`DELETE FROM user_roles WHERE user_id <> ${actor.userId}`);
+      // Legacy audit references use NO ACTION rather than SET NULL.
+      await tx.execute(sql`UPDATE audit_logs SET user_id = NULL WHERE user_id <> ${actor.userId}`);
+      await tx.execute(sql`DELETE FROM users WHERE id <> ${actor.userId}`);
+    }
 
     // If this audit write fails, PostgreSQL rolls the entire reset back.
     await tx.insert(schema.auditLogs).values(systemDataResetAudit(actor));
