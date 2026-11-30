@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { SearchablePicker } from "@/components/access-governance/searchable-picker";
 import { 
   insertMaintenanceScheduleSchema,
   maintenanceRecordSubmissionSchema,
@@ -94,6 +95,10 @@ interface MaintenanceRecordWithDetails extends MaintenanceRecord {
     priority?: string | null;
   };
 }
+interface MaintenanceRecordOptions {
+  technicians: { id: string; employeeNumber: string | null; firstName: string; lastName: string; email: string | null; department: string | null; position: string }[];
+  vendors: { id: string; name: string; code: string | null }[];
+}
 
 export default function Maintenance() {
   const [scheduleCreateOpen, setScheduleCreateOpen] = useState(false);
@@ -130,6 +135,9 @@ export default function Maintenance() {
   const { data: assets = [] } = useQuery<Asset[]>({
     queryKey: ["/api/assets"],
   });
+  const { data: maintenanceOptions = { technicians: [], vendors: [] } } = useQuery<MaintenanceRecordOptions>({
+    queryKey: ["/api/maintenance-records/options"],
+  });
 
   // Forms
   const scheduleCreateForm = useForm<ScheduleFormData>({
@@ -153,7 +161,9 @@ export default function Maintenance() {
       scheduleId: "",
       maintenanceDate: appInputDate(new Date()),
       maintenanceType: "preventive",
-      performedBy: "",
+      performedBy: "Unassigned",
+      technicianEmployeeId: "",
+      vendorId: "",
       cost: "",
       estimatedCost: "",
       advanceSchedule: false,
@@ -161,7 +171,7 @@ export default function Maintenance() {
       workPerformed: "",
       partsReplaced: "",
       nextMaintenanceDate: "",
-      condition: "good",
+      condition: "unchanged",
       notes: "",
     },
   });
@@ -175,6 +185,17 @@ export default function Maintenance() {
   });
 
   const selectedCreateSchedule = schedules.find(schedule => schedule.id === recordCreateForm.watch("scheduleId"));
+  const performerForSelection = (technicianId?: string | null, vendorId?: string | null, fallback = "") => {
+    const technician = maintenanceOptions.technicians.find(person => person.id === technicianId);
+    const vendor = maintenanceOptions.vendors.find(item => item.id === vendorId);
+    const labels = [
+      technician ? `${technician.firstName} ${technician.lastName}`.trim() : null,
+      vendor?.name ?? null,
+    ].filter((value): value is string => Boolean(value));
+    return labels.join(" · ") || fallback.trim() || "Unassigned";
+  };
+  const performerForRecord = (record: MaintenanceRecordWithDetails) =>
+    performerForSelection(record.technicianEmployeeId, record.vendorId, record.performedBy);
 
   // Schedule mutations
   const createScheduleMutation = useMutation({
@@ -241,19 +262,23 @@ export default function Maintenance() {
     mutationFn: (data: RecordFormData) => {
       const payload = {
         ...data,
+        performedBy: performerForSelection(data.technicianEmployeeId, data.vendorId, data.performedBy),
+        technicianEmployeeId: data.technicianEmployeeId || null,
+        vendorId: data.vendorId || null,
+        condition: data.condition === "unchanged" || data.condition === "" ? undefined : data.condition,
         scheduleId: data.scheduleId === "" ? undefined : data.scheduleId,
         cost: data.cost === "" ? undefined : data.cost,
         description: data.description === "" ? undefined : data.description,
         workPerformed: data.workPerformed === "" ? undefined : data.workPerformed,
         partsReplaced: data.partsReplaced === "" ? undefined : data.partsReplaced,
         nextMaintenanceDate: data.nextMaintenanceDate === "" ? undefined : data.nextMaintenanceDate,
-        condition: data.condition === "" ? undefined : data.condition,
         notes: data.notes === "" ? undefined : data.notes,
       };
       return apiRequest("POST", `/api/maintenance-records`, payload);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/maintenance-records"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/maintenance-schedules"] });
       queryClient.invalidateQueries({ queryKey: ["/api/maintenance-schedules"] });
       setRecordCreateOpen(false);
       recordCreateForm.reset();
@@ -275,6 +300,10 @@ export default function Maintenance() {
     mutationFn: ({ id, data }: { id: string; data: RecordFormData }) =>
       apiRequest("PUT", `/api/maintenance-records/${id}`, {
         ...data,
+        performedBy: performerForSelection(data.technicianEmployeeId, data.vendorId, data.performedBy),
+        technicianEmployeeId: data.technicianEmployeeId || null,
+        vendorId: data.vendorId || null,
+        condition: data.condition === "unchanged" || data.condition === "" ? undefined : data.condition,
         scheduleId: data.scheduleId === "" ? undefined : data.scheduleId,
         scheduledDate: undefined,
         advanceSchedule: undefined,
@@ -356,6 +385,8 @@ export default function Maintenance() {
     recordEditForm.reset({
       assetId: record.assetId,
       scheduleId: record.scheduleId || "",
+      technicianEmployeeId: record.technicianEmployeeId || "",
+      vendorId: record.vendorId || "",
       maintenanceDate: record.maintenanceDate,
       maintenanceType: record.maintenanceType,
       performedBy: record.performedBy,
@@ -367,7 +398,7 @@ export default function Maintenance() {
       workPerformed: record.workPerformed || "",
       partsReplaced: record.partsReplaced || "",
       nextMaintenanceDate: record.nextMaintenanceDate || "",
-      condition: record.condition || "good",
+      condition: record.condition || "unchanged",
       notes: record.notes || "",
     });
     setRecordEditOpen(true);
@@ -392,7 +423,9 @@ export default function Maintenance() {
       maintenanceDate: appInputDate(new Date()),
       scheduleId: schedule.id,
       scheduledDate: schedule.nextDue,
-      performedBy: "",
+      performedBy: "Unassigned",
+      technicianEmployeeId: "",
+      vendorId: "",
       cost: "",
       estimatedCost: schedule.estimatedCost || "",
       advanceSchedule: true,
@@ -400,7 +433,7 @@ export default function Maintenance() {
       workPerformed: "",
       partsReplaced: "",
       nextMaintenanceDate: "",
-      condition: "good",
+      condition: "unchanged",
       notes: "",
     });
     setRecordCreateOpen(true);
@@ -445,7 +478,7 @@ export default function Maintenance() {
     const asset = assets.find(item => item.id === schedule.assetId);
     const linkedRecords = records.filter(record => record.scheduleId === schedule.id);
     const vendor = asset?.vendor ?? schedule.asset?.vendor;
-    const technicianNames = linkedRecords.map(record => record.performedBy);
+    const technicianNames = linkedRecords.map(performerForRecord);
     const status = scheduleStatus(schedule);
     return maintenanceItemMatches(listFilters, {
       searchableValues: [asset?.assetTag, asset?.name, getAssetName(schedule.assetId), vendor, schedule.description, ...technicianNames],
@@ -467,7 +500,7 @@ export default function Maintenance() {
     return maintenanceItemMatches(listFilters, {
       searchableValues: [
         asset?.assetTag, asset?.name, getAssetName(record.assetId), asset?.vendor,
-        record.performedBy, record.description, record.workPerformed, record.partsReplaced, record.notes,
+        performerForRecord(record), record.description, record.workPerformed, record.partsReplaced, record.notes,
       ],
       maintenanceType: record.maintenanceType,
       status: "completed",
@@ -734,7 +767,6 @@ export default function Maintenance() {
                         )}
                       />
                     </div>
-
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <FormField
                         control={scheduleCreateForm.control}
@@ -999,7 +1031,8 @@ export default function Maintenance() {
         </TabsContent>
 
         {/* Records Tab */}
-        <TabsContent value="records" className="space-y-4">
+      {/* Keep this dialog mounted while the Schedules tab is active so schedule actions can open it. */}
+      <TabsContent value="records" className="space-y-4" forceMount>
           <div className="flex justify-between items-center">
             <h2 className="text-xl font-semibold">Maintenance Records</h2>
             <Dialog open={recordCreateOpen} onOpenChange={setRecordCreateOpen}>
@@ -1082,19 +1115,56 @@ export default function Maintenance() {
                           </FormItem>
                         )}
                       />
-                      <FormField
-                        control={recordCreateForm.control}
-                        name="performedBy"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Assigned Technician / Vendor</FormLabel>
-                            <FormControl>
-                              <Input {...field} required placeholder="Technician or company name" data-testid="input-performed-by" />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
+                      <FormField control={recordCreateForm.control} name="technicianEmployeeId" render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Assigned Technician <span className="font-normal text-muted-foreground">(Optional)</span></FormLabel>
+                          <FormControl>
+                            <SearchablePicker
+                              value={field.value || ""}
+                              onChange={field.onChange}
+                              options={maintenanceOptions.technicians.map(person => ({
+                                value: person.id,
+                                label: `${person.firstName} ${person.lastName}`.trim(),
+                                description: [person.employeeNumber, person.position, person.department, person.email].filter(Boolean).join(" · "),
+                              }))}
+                              placeholder="No technician selected"
+                              searchPlaceholder="Search employees by name, number, role, or email…"
+                              emptyMessage="No active employees found."
+                              clearable
+                              clearLabel="No technician"
+                              className="h-10"
+                              ariaLabel="Assigned Technician"
+                              testId="picker-maintenance-technician"
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )} />
+                      <FormField control={recordCreateForm.control} name="vendorId" render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Vendor <span className="font-normal text-muted-foreground">(Optional)</span></FormLabel>
+                          <FormControl>
+                            <SearchablePicker
+                              value={field.value || ""}
+                              onChange={field.onChange}
+                              options={maintenanceOptions.vendors.map(vendor => ({
+                                value: vendor.id,
+                                label: vendor.name,
+                                description: vendor.code ? `Code ${vendor.code}` : undefined,
+                              }))}
+                              placeholder="No vendor selected"
+                              searchPlaceholder="Search vendors by name or code…"
+                              emptyMessage="No vendors found."
+                              clearable
+                              clearLabel="No vendor"
+                              className="h-10"
+                              ariaLabel="Maintenance Vendor"
+                              testId="picker-maintenance-vendor"
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )} />
                     </div>
 
                     {selectedCreateSchedule && (
@@ -1131,16 +1201,15 @@ export default function Maintenance() {
                             <Input
                               {...field}
                               required
-                              readOnly={Boolean(selectedCreateSchedule?.estimatedCost)}
                               type="text"
                               inputMode="decimal"
                               placeholder="0.00"
                               data-testid="input-estimated-cost-record"
                             />
                           </FormControl>
-                          {selectedCreateSchedule?.estimatedCost && (
-                            <p className="text-xs text-muted-foreground">From the linked schedule; retained with this maintenance record for reporting.</p>
-                          )}
+                          <p className="text-xs text-muted-foreground">{selectedCreateSchedule?.estimatedCost
+                            ? "Prefilled from the linked schedule. Edit the estimate if the expected cost has changed."
+                            : "Enter an estimate; actual cost is recorded separately."}</p>
                           <FormMessage />
                         </FormItem>
                       )}
@@ -1166,13 +1235,14 @@ export default function Maintenance() {
                         render={({ field }) => (
                           <FormItem>
                             <FormLabel>Asset Condition After</FormLabel>
-                            <Select onValueChange={field.onChange} defaultValue={field.value || ""}>
+                            <Select onValueChange={field.onChange} value={field.value || "unchanged"}>
                               <FormControl>
                                 <SelectTrigger data-testid="select-condition">
                                   <SelectValue placeholder="Select condition" />
                                 </SelectTrigger>
                               </FormControl>
                               <SelectContent>
+                                <SelectItem value="unchanged">No change to asset condition</SelectItem>
                                 <SelectItem value="excellent">Excellent</SelectItem>
                                 <SelectItem value="good">Good</SelectItem>
                                 <SelectItem value="fair">Fair</SelectItem>
@@ -1184,6 +1254,9 @@ export default function Maintenance() {
                         )}
                       />
                     </div>
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      Saving logs the work, costs, parts, and next date in maintenance history. The selected condition is applied to the asset; its status and current assignment are left unchanged. The linked schedule advances only when the checkbox above is selected.
+                    </p>
 
                     <FormField
                       control={recordCreateForm.control}
@@ -1267,7 +1340,7 @@ export default function Maintenance() {
                   <TableHead>Asset Name &amp; Tag</TableHead>
                   <TableHead>Completion Date</TableHead>
                   <TableHead>Type</TableHead>
-                  <TableHead>Technician / Vendor</TableHead>
+                  <TableHead>Technician &amp; Vendor</TableHead>
                   <TableHead>Estimated vs. Actual Cost</TableHead>
                   <TableHead>Status / Outcome</TableHead>
                   <TableHead>Work Summary / Notes</TableHead>
@@ -1299,7 +1372,7 @@ export default function Maintenance() {
                       <TableCell className="whitespace-nowrap capitalize">
                         {record.maintenanceType === "preventive" ? "Preventative" : record.maintenanceType}
                       </TableCell>
-                      <TableCell className="min-w-[140px]">{record.performedBy || "—"}</TableCell>
+                      <TableCell className="min-w-[140px]">{performerForRecord(record)}</TableCell>
                       <TableCell className="whitespace-nowrap">
                         <div className="text-xs text-muted-foreground">
                           Est. {record.estimatedCost ? `$${parseFloat(record.estimatedCost).toLocaleString()}` : "—"}
@@ -1661,8 +1734,46 @@ export default function Maintenance() {
                 <FormField control={recordEditForm.control} name="maintenanceDate" render={({ field }) => (
                   <FormItem><FormLabel>Maintenance Date</FormLabel><FormControl><Input {...field} required type="date" /></FormControl><FormMessage /></FormItem>
                 )} />
-                <FormField control={recordEditForm.control} name="performedBy" render={({ field }) => (
-                  <FormItem><FormLabel>Assigned Technician / Vendor</FormLabel><FormControl><Input {...field} required /></FormControl><FormMessage /></FormItem>
+                <FormField control={recordEditForm.control} name="technicianEmployeeId" render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Assigned Technician <span className="font-normal text-muted-foreground">(Optional)</span></FormLabel>
+                    <FormControl><SearchablePicker
+                      value={field.value || ""}
+                      onChange={field.onChange}
+                      options={maintenanceOptions.technicians.map(person => ({
+                        value: person.id,
+                        label: `${person.firstName} ${person.lastName}`.trim(),
+                        description: [person.employeeNumber, person.position, person.department, person.email].filter(Boolean).join(" · "),
+                      }))}
+                      placeholder="No technician selected"
+                      searchPlaceholder="Search employees by name, number, role, or email…"
+                      emptyMessage="No active employees found."
+                      clearable clearLabel="No technician" className="h-10" ariaLabel="Assigned Technician"
+                    /></FormControl>
+                    {!field.value && recordEditForm.getValues("performedBy") && (
+                      <p className="text-xs text-muted-foreground">Legacy text: {recordEditForm.getValues("performedBy")}</p>
+                    )}
+                    <FormMessage />
+                  </FormItem>
+                )} />
+                <FormField control={recordEditForm.control} name="vendorId" render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Vendor <span className="font-normal text-muted-foreground">(Optional)</span></FormLabel>
+                    <FormControl><SearchablePicker
+                      value={field.value || ""}
+                      onChange={field.onChange}
+                      options={maintenanceOptions.vendors.map(vendor => ({
+                        value: vendor.id,
+                        label: vendor.name,
+                        description: vendor.code ? `Code ${vendor.code}` : undefined,
+                      }))}
+                      placeholder="No vendor selected"
+                      searchPlaceholder="Search vendors by name or code…"
+                      emptyMessage="No vendors found."
+                      clearable clearLabel="No vendor" className="h-10" ariaLabel="Maintenance Vendor"
+                    /></FormControl>
+                    <FormMessage />
+                  </FormItem>
                 )} />
                 <FormField control={recordEditForm.control} name="estimatedCost" render={({ field }) => (
                   <FormItem><FormLabel>Estimated Cost</FormLabel><FormControl><Input {...field} required type="text" inputMode="decimal" /></FormControl><FormMessage /></FormItem>
@@ -1672,6 +1783,22 @@ export default function Maintenance() {
                 )} />
                 <FormField control={recordEditForm.control} name="nextMaintenanceDate" render={({ field }) => (
                   <FormItem><FormLabel>Next Maintenance Date (Optional)</FormLabel><FormControl><Input {...field} value={field.value ?? ""} type="date" /></FormControl><FormMessage /></FormItem>
+                )} />
+                <FormField control={recordEditForm.control} name="condition" render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Asset Condition After</FormLabel>
+                    <Select onValueChange={field.onChange} value={field.value || "unchanged"}>
+                      <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
+                      <SelectContent>
+                        <SelectItem value="unchanged">No change to asset condition</SelectItem>
+                        <SelectItem value="excellent">Excellent</SelectItem>
+                        <SelectItem value="good">Good</SelectItem>
+                        <SelectItem value="fair">Fair</SelectItem>
+                        <SelectItem value="poor">Poor</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <FormMessage />
+                  </FormItem>
                 )} />
               </div>
               <FormField control={recordEditForm.control} name="workPerformed" render={({ field }) => (
@@ -1716,9 +1843,21 @@ export default function Maintenance() {
                   <p className="capitalize">{viewingRecord.maintenanceType === "preventive" ? "Preventative" : viewingRecord.maintenanceType}</p>
                 </div>
                 <div>
-                  <p className="text-xs font-medium text-muted-foreground">Technician / Vendor</p>
-                  <p>{viewingRecord.performedBy || "—"}</p>
+                  <p className="text-xs font-medium text-muted-foreground">Assigned Technician</p>
+                  <p>{maintenanceOptions.technicians.find(person => person.id === viewingRecord.technicianEmployeeId)?.firstName
+                    ? `${maintenanceOptions.technicians.find(person => person.id === viewingRecord.technicianEmployeeId)?.firstName} ${maintenanceOptions.technicians.find(person => person.id === viewingRecord.technicianEmployeeId)?.lastName}`
+                    : viewingRecord.technicianEmployeeId ? "Technician record unavailable" : "Not assigned"}</p>
                 </div>
+                <div>
+                  <p className="text-xs font-medium text-muted-foreground">Vendor</p>
+                  <p>{maintenanceOptions.vendors.find(vendor => vendor.id === viewingRecord.vendorId)?.name || "Not selected"}</p>
+                </div>
+                {!viewingRecord.technicianEmployeeId && !viewingRecord.vendorId && viewingRecord.performedBy !== "Unassigned" && (
+                  <div>
+                    <p className="text-xs font-medium text-muted-foreground">Legacy Technician / Vendor Text</p>
+                    <p>{viewingRecord.performedBy || "—"}</p>
+                  </div>
+                )}
                 <div>
                   <p className="text-xs font-medium text-muted-foreground">Estimated Cost</p>
                   <p>{viewingRecord.estimatedCost ? `$${parseFloat(viewingRecord.estimatedCost).toLocaleString()}` : "—"}</p>

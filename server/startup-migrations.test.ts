@@ -100,6 +100,15 @@ describe("on-prem startup migrations", () => {
     expect(migration).toMatch(/ALTER COLUMN email DROP NOT NULL/i);
   });
 
+  it("accepts the additive maintenance technician and vendor link migration", async () => {
+    const migration = await readFile("migrations/onprem/20261220_maintenance_technician_vendor_links.sql", "utf8");
+    expect(() => assertAdditiveMigration(migration, "20261220_maintenance_technician_vendor_links.sql")).not.toThrow();
+    expect(migration).toMatch(/ADD COLUMN IF NOT EXISTS technician_employee_id varchar\s+REFERENCES employees\(id\) ON DELETE SET NULL/i);
+    expect(migration).toMatch(/ADD COLUMN IF NOT EXISTS vendor_id varchar\s+REFERENCES vendors\(id\) ON DELETE SET NULL/i);
+    expect(migration).toMatch(/CREATE INDEX IF NOT EXISTS maintenance_records_technician_employee_idx/i);
+    expect(migration).toMatch(/CREATE INDEX IF NOT EXISTS maintenance_records_vendor_idx/i);
+  });
+
   it("reports a blocked migration with a credential-safe startup failure signal", async () => {
     tempDirectory = await mkdtemp(path.join(os.tmpdir(), "onprem-migration-failure-test-"));
     const filename = "20261208_blocked_upgrade.sql";

@@ -1102,6 +1102,8 @@ export const maintenanceRecords = pgTable("maintenance_records", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   assetId: varchar("asset_id").notNull().references(() => assets.id),
   scheduleId: varchar("schedule_id").references(() => maintenanceSchedules.id),
+  technicianEmployeeId: varchar("technician_employee_id").references(() => employees.id, { onDelete: "set null" }),
+  vendorId: varchar("vendor_id").references(() => vendors.id, { onDelete: "set null" }),
   maintenanceDate: date("maintenance_date").notNull(),
   maintenanceType: text("maintenance_type").notNull(),
   performedBy: text("performed_by").notNull(), // technician name or company

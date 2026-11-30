@@ -51,6 +51,19 @@ function deriveTicketPriority(impact?: string | null, urgency?: string | null, f
   return fallback ?? "medium";
 }
 
+function appendMaintenanceHistory(
+  existing: string | null | undefined,
+  record: Pick<MaintenanceRecord, "maintenanceDate" | "maintenanceType" | "cost" | "condition" | "workPerformed">,
+): string {
+  const details = [
+    `${record.maintenanceDate}: ${record.maintenanceType} maintenance logged`,
+    record.cost ? `actual cost ${record.cost}` : null,
+    record.condition ? `condition after: ${record.condition}` : null,
+    record.workPerformed?.trim() || null,
+  ].filter(Boolean).join(" — ");
+  return [existing?.trim(), details].filter(Boolean).join("\n");
+}
+
 async function ensureApprovedProjectChangeTask(tx: any, changeId: string) {
   const [change] = await tx.select({
     id: changes.id,
@@ -255,8 +268,9 @@ export interface IStorage {
   createMaintenanceRecordWithScheduleAdvance(
     record: InsertMaintenanceRecord,
     advanceSchedule: boolean,
+    updatedByUserId?: string,
   ): Promise<{ record: MaintenanceRecord; previousSchedule?: MaintenanceSchedule; schedule?: MaintenanceSchedule }>;
-  updateMaintenanceRecord(id: string, record: Partial<InsertMaintenanceRecord>): Promise<MaintenanceRecord | undefined>;
+  updateMaintenanceRecord(id: string, record: Partial<InsertMaintenanceRecord>, updatedByUserId?: string): Promise<MaintenanceRecord | undefined>;
   deleteMaintenanceRecord(id: string): Promise<boolean>;
   getMaintenanceRecordsByAsset(assetId: string): Promise<MaintenanceRecord[]>;
 
@@ -1680,6 +1694,8 @@ export class MemStorage implements IStorage {
     const newRecord: MaintenanceRecord = { 
       ...record, 
       id,
+      technicianEmployeeId: record.technicianEmployeeId ?? null,
+      vendorId: record.vendorId ?? null,
       condition: record.condition ?? null,
       description: record.description ?? null,
       estimatedCost: record.estimatedCost ?? null,
@@ -1698,6 +1714,7 @@ export class MemStorage implements IStorage {
   async createMaintenanceRecordWithScheduleAdvance(
     record: InsertMaintenanceRecord,
     advanceSchedule: boolean,
+    updatedByUserId?: string,
   ): Promise<{ record: MaintenanceRecord; previousSchedule?: MaintenanceSchedule; schedule?: MaintenanceSchedule }> {
     const previousSchedule = record.scheduleId ? this.maintenanceSchedules.get(record.scheduleId) : undefined;
     if (record.scheduleId && !previousSchedule) throw new Error("Maintenance schedule not found.");
@@ -1712,9 +1729,19 @@ export class MemStorage implements IStorage {
     }
     const savedRecord = await this.createMaintenanceRecord({
       ...record,
-      estimatedCost: previousSchedule?.estimatedCost ?? record.estimatedCost,
+      estimatedCost: record.estimatedCost ?? previousSchedule?.estimatedCost,
       scheduledDate: previousSchedule?.nextDue ?? record.scheduledDate,
     });
+    const asset = this.assets.get(record.assetId);
+    if (asset) {
+      this.assets.set(asset.id, {
+        ...asset,
+        ...(record.condition ? { assetCondition: record.condition } : {}),
+        maintenanceHistory: appendMaintenanceHistory(asset.maintenanceHistory, savedRecord),
+        lastUpdatedDate: new Date(),
+        ...(updatedByUserId ? { updatedBy: updatedByUserId } : {}),
+      });
+    }
     let schedule = previousSchedule;
     if (advanceSchedule && previousSchedule?.isActive === "true") {
       const nextDue = advanceMaintenanceDueDate(previousSchedule.nextDue, previousSchedule.frequency, record.maintenanceDate);
@@ -1725,11 +1752,21 @@ export class MemStorage implements IStorage {
     return { record: savedRecord, previousSchedule, schedule };
   }
 
-  async updateMaintenanceRecord(id: string, updateData: Partial<InsertMaintenanceRecord>): Promise<MaintenanceRecord | undefined> {
+  async updateMaintenanceRecord(id: string, updateData: Partial<InsertMaintenanceRecord>, updatedByUserId?: string): Promise<MaintenanceRecord | undefined> {
     const record = this.maintenanceRecords.get(id);
     if (!record) return undefined;
     const updatedRecord = { ...record, ...updateData };
     this.maintenanceRecords.set(id, updatedRecord);
+    const asset = this.assets.get(record.assetId);
+    if (asset && updateData.condition && updateData.condition !== record.condition) {
+      this.assets.set(asset.id, {
+        ...asset,
+        assetCondition: updateData.condition,
+        maintenanceHistory: appendMaintenanceHistory(asset.maintenanceHistory, updatedRecord),
+        lastUpdatedDate: new Date(),
+        ...(updatedByUserId ? { updatedBy: updatedByUserId } : {}),
+      });
+    }
     return updatedRecord;
   }
 
@@ -3443,8 +3480,11 @@ export class DatabaseStorage implements IStorage {
   async createMaintenanceRecordWithScheduleAdvance(
     record: InsertMaintenanceRecord,
     advanceSchedule: boolean,
+    updatedByUserId?: string,
   ): Promise<{ record: MaintenanceRecord; previousSchedule?: MaintenanceSchedule; schedule?: MaintenanceSchedule }> {
     return db.transaction(async (tx) => {
+      const [asset] = await tx.select().from(assets).where(eq(assets.id, record.assetId)).for("update");
+      if (!asset) throw new Error("Maintenance asset not found.");
       const previousSchedule = record.scheduleId
         ? (await tx.select().from(maintenanceSchedules).where(eq(maintenanceSchedules.id, record.scheduleId)).for("update"))[0]
         : undefined;
@@ -3460,9 +3500,15 @@ export class DatabaseStorage implements IStorage {
       }
       const [savedRecord] = await tx.insert(maintenanceRecords).values({
         ...record,
-        estimatedCost: previousSchedule?.estimatedCost ?? record.estimatedCost,
+        estimatedCost: record.estimatedCost ?? previousSchedule?.estimatedCost,
         scheduledDate: previousSchedule?.nextDue ?? record.scheduledDate,
       }).returning();
+      await tx.update(assets).set({
+        maintenanceHistory: appendMaintenanceHistory(asset.maintenanceHistory, savedRecord),
+        lastUpdatedDate: new Date(),
+        ...(record.condition ? { assetCondition: record.condition } : {}),
+        ...(updatedByUserId ? { updatedBy: updatedByUserId } : {}),
+      }).where(eq(assets.id, asset.id));
       let schedule = previousSchedule;
       if (advanceSchedule && previousSchedule?.isActive === "true") {
         const nextDue = advanceMaintenanceDueDate(previousSchedule.nextDue, previousSchedule.frequency, record.maintenanceDate);
@@ -3476,9 +3522,25 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async updateMaintenanceRecord(id: string, record: Partial<InsertMaintenanceRecord>): Promise<MaintenanceRecord | undefined> {
-    const result = await db.update(maintenanceRecords).set(record).where(eq(maintenanceRecords.id, id)).returning();
-    return result[0] || undefined;
+  async updateMaintenanceRecord(id: string, record: Partial<InsertMaintenanceRecord>, updatedByUserId?: string): Promise<MaintenanceRecord | undefined> {
+    return db.transaction(async tx => {
+      const [existing] = await tx.select().from(maintenanceRecords).where(eq(maintenanceRecords.id, id)).for("update");
+      if (!existing) return undefined;
+      const [updated] = await tx.update(maintenanceRecords).set(record).where(eq(maintenanceRecords.id, id)).returning();
+      if (record.condition && record.condition !== existing.condition) {
+        const assetId = record.assetId ?? existing.assetId;
+        const [asset] = await tx.select().from(assets).where(eq(assets.id, assetId)).for("update");
+        if (asset) {
+          await tx.update(assets).set({
+            assetCondition: record.condition,
+            maintenanceHistory: appendMaintenanceHistory(asset.maintenanceHistory, updated),
+            lastUpdatedDate: new Date(),
+            ...(updatedByUserId ? { updatedBy: updatedByUserId } : {}),
+          }).where(eq(assets.id, assetId));
+        }
+      }
+      return updated;
+    });
   }
 
   async deleteMaintenanceRecord(id: string): Promise<boolean> {

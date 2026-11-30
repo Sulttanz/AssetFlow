@@ -24,6 +24,9 @@ export function SearchablePicker({
   ariaLabel,
   triggerRef,
   triggerProps,
+  clearable = false,
+  clearLabel = "Clear selection",
+  testId,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -37,6 +40,9 @@ export function SearchablePicker({
   ariaLabel?: string;
   triggerRef?: Ref<HTMLButtonElement>;
   triggerProps?: ButtonHTMLAttributes<HTMLButtonElement>;
+  clearable?: boolean;
+  clearLabel?: string;
+  testId?: string;
 }) {
   const [open, setOpen] = useState(false);
   const selected = useMemo(() => options.find(option => option.value === value), [options, value]);
@@ -53,6 +59,7 @@ export function SearchablePicker({
           id={id}
           aria-label={ariaLabel}
           aria-expanded={open}
+          data-testid={testId}
           className={cn("w-full justify-between font-normal", className)}
           disabled={disabled ?? triggerProps?.disabled}
         >
@@ -66,6 +73,18 @@ export function SearchablePicker({
           <CommandList>
             <CommandEmpty>{emptyMessage}</CommandEmpty>
             <CommandGroup>
+              {clearable && value && (
+                <CommandItem
+                  value={`clear selection ${clearLabel}`}
+                  onSelect={() => {
+                    onChange("");
+                    setOpen(false);
+                  }}
+                >
+                  <Check className="mr-2 h-4 w-4 opacity-0" />
+                  <span className="text-muted-foreground">{clearLabel}</span>
+                </CommandItem>
+              )}
               {options.map(option => (
                 <CommandItem
                   key={option.value}

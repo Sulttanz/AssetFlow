@@ -8487,6 +8487,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Maintenance Schedules routes
+  app.get("/api/maintenance-records/options", requireAuth, requireModule("asset_management"), async (_req, res) => {
+    try {
+      const [technicians, maintenanceVendors] = await Promise.all([
+        db.select({
+          id: employees.id,
+          employeeNumber: employees.employeeId,
+          firstName: employees.firstName,
+          lastName: employees.lastName,
+          email: employees.email,
+          department: employees.department,
+          position: employees.position,
+        }).from(employees)
+          .where(sql`lower(btrim(${employees.status})) = 'active'`)
+          .orderBy(asc(employees.lastName), asc(employees.firstName)),
+        db.select({ id: vendors.id, name: vendors.name, code: vendors.code })
+          .from(vendors)
+          .orderBy(asc(vendors.name)),
+      ]);
+      res.json({ technicians, vendors: maintenanceVendors });
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to load maintenance technician and vendor options");
+    }
+  });
+
   app.get("/api/maintenance-schedules", requireAuth, async (req, res) => {
     try {
       const schedules = await storage.getMaintenanceSchedulesWithDetails();
@@ -8570,8 +8594,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/maintenance-records", requireAuth, requirePermission('maintenance_create'), async (req, res) => {
     try {
-      const { advanceSchedule, ...recordInput } = maintenanceRecordSubmissionSchema.parse(req.body);
-      const { record, previousSchedule, schedule } = await storage.createMaintenanceRecordWithScheduleAdvance(recordInput, advanceSchedule);
+      const { advanceSchedule, ...parsedRecord } = maintenanceRecordSubmissionSchema.parse(req.body);
+      const recordInput = {
+        ...parsedRecord,
+        technicianEmployeeId: parsedRecord.technicianEmployeeId || null,
+        vendorId: parsedRecord.vendorId || null,
+      };
+      const { record, previousSchedule, schedule } = await storage.createMaintenanceRecordWithScheduleAdvance(
+        recordInput,
+        advanceSchedule,
+        req.user?.id,
+      );
       
       // Log audit
       await logAudit(req.user?.id, 'CREATE', 'maintenance_records', record.id, `Maintenance Record #${record.id}`, null, record, req);
@@ -8600,12 +8633,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.put("/api/maintenance-records/:id", requireAuth, requirePermission('maintenance_update'), async (req, res) => {
     try {
-      const validatedData = insertMaintenanceRecordSchema.partial().parse(req.body);
+      const parsedData = insertMaintenanceRecordSchema.partial().parse(req.body);
+      const validatedData = {
+        ...parsedData,
+        ...(parsedData.technicianEmployeeId !== undefined ? { technicianEmployeeId: parsedData.technicianEmployeeId || null } : {}),
+        ...(parsedData.vendorId !== undefined ? { vendorId: parsedData.vendorId || null } : {}),
+      };
       
       // Get old record for audit log
       const oldRecord = await storage.getMaintenanceRecord(req.params.id);
       
-      const record = await storage.updateMaintenanceRecord(req.params.id, validatedData);
+      const record = await storage.updateMaintenanceRecord(req.params.id, validatedData, req.user?.id);
       if (!record) {
         return res.status(404).json({ message: "Maintenance record not found" });
       }
