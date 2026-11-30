@@ -22,6 +22,7 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
   const demo = randomUUID();
   const admin = randomUUID();
   const project = randomUUID();
+  const emptyProject = randomUUID();
   let setupPool: Pool;
   let appPool: Pool;
   let db: typeof import("./db").db;
@@ -60,8 +61,10 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
       firstName: `Project user ${index}`, lastName: "Test",
     })));
     await db.insert(s.projects).values({ id: project, name: "Workspace fixture", title: "Workspace fixture", budget: "10000.00" });
+    await db.insert(s.projects).values({ id: emptyProject, name: "Empty fixture", title: "Empty fixture", budget: "0.00" });
     await db.insert(s.projectManagers).values([
       { projectId: project, userId: manager, isPrimary: true },
+      { projectId: emptyProject, userId: manager, isPrimary: true },
       { projectId: project, userId: demo, isPrimary: false },
     ]);
     await db.insert(s.projectTeamMembers).values({ projectId: project, userId: member, roleTitle: "Engineer" });
@@ -117,6 +120,80 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
     expect((await request(`${prefix}/tasks/${taskId}`, "PATCH", { status: "In Review" })).status).toBe(200);
     const [unchangedHours] = await db.select().from(s.projectTasks).where(eq(s.projectTasks.id, taskId));
     expect(unchangedHours).toMatchObject({ loggedHours: "2.50", estimatedHours: "8.00" });
+  });
+
+  it("returns an empty project report without a baseline and denies unrelated project access", async () => {
+    const response = await request(`/api/reports/project-governance?projectId=${emptyProject}`);
+    expect(response.status).toBe(200);
+    const report = await response.json();
+    expect(report.projects).toHaveLength(1);
+    expect(report.projects[0]).toMatchObject({
+      projectId: emptyProject,
+      baseline: null,
+      tasks: { total: 0, completed: 0, byStatus: {} },
+      milestones: { total: 0, completed: 0, byStatus: {} },
+      risks: {
+        total: 0,
+        inherentHeatmap: Array.from({ length: 5 }, () => Array(5).fill(0)),
+        residualHeatmap: Array.from({ length: 5 }, () => Array(5).fill(0)),
+        details: [],
+      },
+    });
+    expect(report.availableProjects).toContainEqual({ projectId: emptyProject, title: "Empty fixture" });
+    expect((await request(`/api/reports/project-governance?projectId=${emptyProject}`, "GET", undefined, other)).status).toBe(403);
+  });
+
+  it("compares the latest baseline and summarizes delivery and both risk ratings", async () => {
+    await db.update(s.projects).set({
+      budget: "700.00",
+      actualSpend: "650.00",
+      startDate: new Date("2026-01-10T12:00:00.000Z"),
+      targetEndDate: new Date("2026-12-15T12:00:00.000Z"),
+    }).where(eq(s.projects.id, emptyProject));
+    await db.insert(s.projectBaselines).values({
+      projectId: emptyProject,
+      versionNumber: "v1.0",
+      baselineBudget: "500.00",
+      baselineStartDate: "2026-01-01",
+      baselineTargetEndDate: "2026-12-01",
+      approvedBy: manager,
+    });
+    await db.insert(s.projectTasks).values({ projectId: emptyProject, title: "Deploy update", status: "Done" });
+    await db.insert(s.projectMilestones).values({
+      projectId: emptyProject,
+      title: "Deployment complete",
+      dueDate: new Date("2026-12-01T12:00:00.000Z"),
+      status: "Completed",
+    });
+    await db.insert(s.projectRisks).values({
+      projectId: emptyProject,
+      title: "Supplier delay",
+      category: "Schedule",
+      probability: 4,
+      impact: 5,
+      residualProbability: 2,
+      residualImpact: 3,
+    });
+
+    const response = await request(`/api/reports/project-governance?projectId=${emptyProject}`);
+    expect(response.status).toBe(200);
+    const [report] = (await response.json()).projects;
+    expect(report.baseline).toMatchObject({
+      versionNumber: "v1.0",
+      baselineBudget: 500,
+      budgetVariance: -150,
+      budgetChange: 200,
+      scheduleVarianceDays: -14,
+    });
+    expect(report.tasks).toMatchObject({ total: 1, completed: 1, byStatus: { Done: 1 } });
+    expect(report.milestones).toMatchObject({ total: 1, completed: 1, byStatus: { Completed: 1 } });
+    expect(report.risks).toMatchObject({
+      total: 1,
+      residualHeatmap: expect.any(Array),
+      details: [expect.objectContaining({ inherentScore: 20, residualScore: 6, residualAssessed: true })],
+    });
+    expect(report.risks.inherentHeatmap[3][4]).toBe(1);
+    expect(report.risks.residualHeatmap[1][2]).toBe(1);
   });
 
   it("keeps demo accounts read-only even when assigned as a project manager", async () => {

@@ -82,7 +82,7 @@ describe("Reports dashboard module visibility", () => {
     expect(screen.getByText("Schedule & Budget Variance")).toBeTruthy();
     expect(screen.getByText("Task & Milestone Velocity")).toBeTruthy();
     expect(screen.getByText("PMI RMP Risk Heatmap")).toBeTruthy();
-    expect(screen.getAllByText("Planned").length).toBe(3);
+    expect(screen.queryByText("Planned")).toBeNull();
     expect(screen.getByRole("link", { name: /Schedule & Budget Variance/ }).getAttribute("href")).toBe("/reports/project-variance");
     expect(screen.getByRole("link", { name: /Task & Milestone Velocity/ }).getAttribute("href")).toBe("/reports/project-velocity");
     expect(screen.getByRole("link", { name: /PMI RMP Risk Heatmap/ }).getAttribute("href")).toBe("/reports/risk-heatmap");

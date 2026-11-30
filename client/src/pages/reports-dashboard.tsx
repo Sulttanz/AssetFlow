@@ -12,7 +12,6 @@ interface ReportItem {
   description: string;
   href: string;
   permissions?: string[];
-  planned?: boolean;
 }
 
 interface ReportCategory {
@@ -59,9 +58,9 @@ const reportCategories: ReportCategory[] = [
     moduleKey: "project_management",
     permissions: ["project_view", "project_manage", "system_admin"],
     items: [
-      { title: "Schedule & Budget Variance", description: "Compare current forecasts against approved project baselines.", href: "/reports/project-variance", planned: true },
-      { title: "Task & Milestone Velocity", description: "Track task throughput and milestone completion trends.", href: "/reports/project-velocity", planned: true },
-      { title: "PMI RMP Risk Heatmap", description: "Compare inherent and residual project risk exposure.", href: "/reports/risk-heatmap", planned: true },
+      { title: "Schedule & Budget Variance", description: "Compare current forecasts against approved project baselines.", href: "/reports/project-variance" },
+      { title: "Task & Milestone Velocity", description: "Summarize completed work and current task and milestone status.", href: "/reports/project-velocity" },
+      { title: "PMI RMP Risk Heatmap", description: "Compare inherent and residual project risk exposure.", href: "/reports/risk-heatmap" },
     ],
   },
   {
@@ -145,7 +144,7 @@ export default function ReportsDashboard() {
                       <Link key={item.href} href={item.href} className="block h-full rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2">
                         <Card className="h-full rounded-xl border-slate-200 shadow-sm transition hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-md">
                           <CardContent className="flex h-full items-start justify-between gap-4 p-4">
-                            <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{item.title}</p>{item.planned ? <Badge variant="secondary">Planned</Badge> : null}</div><p className="mt-1 text-sm leading-5 text-muted-foreground">{item.description}</p></div>
+                            <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{item.title}</p></div><p className="mt-1 text-sm leading-5 text-muted-foreground">{item.description}</p></div>
                             <ArrowUpRight className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
                           </CardContent>
                         </Card>

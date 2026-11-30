@@ -54,7 +54,7 @@ const DropdownManagement = lazy(() => import("@/pages/dropdown-management"));
 const Reports = lazy(() => import("@/pages/reports-dashboard"));
 const PersonnelDetailReport = lazy(() => import("@/pages/reports/personnel-detail"));
 const ConsumablesStockReport = lazy(() => import("@/pages/reports/consumables-stock"));
-const PlannedAnalyticsReport = lazy(() => import("@/pages/reports/planned-report"));
+const ProjectGovernanceReport = lazy(() => import("@/pages/reports/project-governance"));
 const EnterpriseOperationsReport = lazy(() => import("@/pages/reports/enterprise-operations"));
 const TicketReport = lazy(() => import("@/pages/reports/tickets"));
 const AssetSummaryReport = lazy(() => import("@/pages/reports/asset-summary"));
@@ -181,9 +181,9 @@ function Router() {
                   <ProtectedRoute path="/reports/account-activity" component={PersonnelDetailReport} />
                   <ProtectedRoute path="/reports/hardware-lifecycle" component={DepreciationReport} requiredModule="asset_management" requiredAnyPermission={["asset_view", "asset_update", "system_admin"]} />
                   <ProtectedRoute path="/reports/consumables-stock" component={ConsumablesStockReport} requiredModule="asset_management" requiredAnyPermission={["asset_view", "inventory_view", "system_admin"]} />
-                  <ProtectedRoute path="/reports/project-variance" component={PlannedAnalyticsReport} requiredModule="project_management" requiredAnyPermission={["project_view", "project_manage", "system_admin"]} />
-                  <ProtectedRoute path="/reports/project-velocity" component={PlannedAnalyticsReport} requiredModule="project_management" requiredAnyPermission={["project_view", "project_manage", "system_admin"]} />
-                  <ProtectedRoute path="/reports/risk-heatmap" component={PlannedAnalyticsReport} requiredModule="project_management" requiredAnyPermission={["project_view", "project_manage", "system_admin"]} />
+                  <ProtectedRoute path="/reports/project-variance" component={ProjectGovernanceReport} requiredModule="project_management" requiredAnyPermission={["project_view", "project_manage", "system_admin"]} />
+                  <ProtectedRoute path="/reports/project-velocity" component={ProjectGovernanceReport} requiredModule="project_management" requiredAnyPermission={["project_view", "project_manage", "system_admin"]} />
+                  <ProtectedRoute path="/reports/risk-heatmap" component={ProjectGovernanceReport} requiredModule="project_management" requiredAnyPermission={["project_view", "project_manage", "system_admin"]} />
                   <ProtectedRoute path="/reports/itsm-mttr" component={EnterpriseOperationsReport} requiredModule="itsm" requiredAnyPermission={["ticket_view_all", "system_admin"]} />
                   <ProtectedRoute path="/reports/itsm-sla" component={EnterpriseOperationsReport} requiredModule="itsm" requiredAnyPermission={["ticket_view_all", "system_admin"]} />
                   <ProtectedRoute path="/reports/itsm-cab" component={ChangesReport} requiredModule="itsm" requiredAnyPermission={["ticket_view_all", "change_view", "system_admin"]} />

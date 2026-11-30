@@ -10,6 +10,8 @@ import {
   auditLogs,
   projectChanges,
   projectDocuments,
+  projectBaselines,
+  projectMilestones,
   projectManagers,
   projectRisks,
   projectTasks,
@@ -70,6 +72,11 @@ function safeFileName(value: string) {
 function toTimestamp(value: string | null | undefined) {
   if (!value) return null;
   return new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00.000Z` : value);
+}
+
+function calendarDate(value: Date | string) {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10);
+  return new Date(value).toISOString().slice(0, 10);
 }
 
 async function access(userId: string) {
@@ -259,6 +266,160 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
         (query.filter === "overdue" ? risk.reviewDate! < todayDate : risk.reviewDate! >= todayDate),
       );
       res.json({ dueSoonCount, overdueCount, reviews });
+    } catch (error) { sendError(error, res); }
+  });
+
+  app.get("/api/reports/project-governance", requireAuth, enabled, async (req: ProjectRequest, res) => {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ message: "Authentication required." });
+    try {
+      const rights = await access(userId);
+      const requestedProjectId = text(req.query.projectId, 100);
+      const accessibleProjects = rights.globalViewer
+        ? await db.select({
+            id: projects.id,
+            title: projects.title,
+            name: projects.name,
+            budget: projects.budget,
+            actualSpend: projects.actualSpend,
+            startDate: projects.startDate,
+            targetEndDate: projects.targetEndDate,
+            actualEndDate: projects.actualEndDate,
+          }).from(projects)
+        : await db.selectDistinct({
+            id: projects.id,
+            title: projects.title,
+            name: projects.name,
+            budget: projects.budget,
+            actualSpend: projects.actualSpend,
+            startDate: projects.startDate,
+            targetEndDate: projects.targetEndDate,
+            actualEndDate: projects.actualEndDate,
+          }).from(projects)
+            .leftJoin(projectManagers, eq(projectManagers.projectId, projects.id))
+            .leftJoin(projectTeamMembers, eq(projectTeamMembers.projectId, projects.id))
+            .leftJoin(projectTasks, and(
+              eq(projectTasks.projectId, projects.id),
+              eq(projectTasks.assigneeId, userId),
+            ))
+            .where(or(
+              eq(projectManagers.userId, userId),
+              eq(projectTeamMembers.userId, userId),
+              eq(projectTasks.assigneeId, userId),
+            ));
+      const reportProjects = requestedProjectId
+        ? accessibleProjects.filter(project => project.id === requestedProjectId)
+        : accessibleProjects;
+      if (requestedProjectId && reportProjects.length === 0) {
+        return res.status(403).json({ message: "Project access is required." });
+      }
+      if (!rights.globalViewer && reportProjects.length === 0) {
+        return res.status(403).json({ message: "Project reporting permission is required." });
+      }
+      if (!reportProjects.length) {
+        return res.json({ projects: [], availableProjects: [], generatedAt: new Date().toISOString() });
+      }
+      const availableProjects = accessibleProjects.map(project => ({
+        projectId: project.id,
+        title: project.title || project.name,
+      })).sort((a, b) => a.title.localeCompare(b.title));
+
+      const projectIds = reportProjects.map(project => project.id);
+      const [baselineRows, taskRows, milestoneRows, riskRows] = await Promise.all([
+        db.select().from(projectBaselines).where(inArray(projectBaselines.projectId, projectIds))
+          .orderBy(desc(projectBaselines.createdAt), desc(projectBaselines.id)),
+        db.select({
+          projectId: projectTasks.projectId,
+          status: projectTasks.status,
+        }).from(projectTasks).where(inArray(projectTasks.projectId, projectIds)),
+        db.select({
+          projectId: projectMilestones.projectId,
+          status: projectMilestones.status,
+        }).from(projectMilestones).where(inArray(projectMilestones.projectId, projectIds)),
+        db.select({
+          projectId: projectRisks.projectId,
+          title: projectRisks.title,
+          category: projectRisks.category,
+          probability: projectRisks.probability,
+          impact: projectRisks.impact,
+          residualProbability: projectRisks.residualProbability,
+          residualImpact: projectRisks.residualImpact,
+          status: projectRisks.status,
+        }).from(projectRisks).where(inArray(projectRisks.projectId, projectIds)),
+      ]);
+
+      const latestBaseline = new Map<string, typeof baselineRows[number]>();
+      for (const baseline of baselineRows) {
+        if (!latestBaseline.has(baseline.projectId)) latestBaseline.set(baseline.projectId, baseline);
+      }
+      const report = reportProjects.map(project => {
+        const baseline = latestBaseline.get(project.id);
+        const currentForecastDate = calendarDate(project.actualEndDate ?? project.targetEndDate);
+        const baselineEndDate = baseline ? calendarDate(baseline.baselineTargetEndDate) : null;
+        const utcDays = (value: string) => {
+          const [year, month, day] = value.split("-").map(Number);
+          return Date.UTC(year, month - 1, day) / 86_400_000;
+        };
+        const tasks = taskRows.filter(row => row.projectId === project.id);
+        const milestones = milestoneRows.filter(row => row.projectId === project.id);
+        const risks = riskRows.filter(row => row.projectId === project.id);
+        const countStatuses = (rows: Array<{ status: string }>) => ({
+          total: rows.length,
+          completed: rows.filter(row => row.status === "Done" || row.status === "Completed").length,
+          byStatus: rows.reduce<Record<string, number>>((counts, row) => {
+            counts[row.status] = (counts[row.status] ?? 0) + 1;
+            return counts;
+          }, {}),
+        });
+        const inherentHeatmap = Array.from({ length: 5 }, () => Array<number>(5).fill(0));
+        const residualHeatmap = Array.from({ length: 5 }, () => Array<number>(5).fill(0));
+        const riskDetails = risks.map(risk => {
+          const residualProbability = risk.residualProbability ?? risk.probability;
+          const residualImpact = risk.residualImpact ?? risk.impact;
+          inherentHeatmap[risk.probability - 1][risk.impact - 1] += 1;
+          residualHeatmap[residualProbability - 1][residualImpact - 1] += 1;
+          return {
+            title: risk.title,
+            category: risk.category,
+            status: risk.status,
+            inherentProbability: risk.probability,
+            inherentImpact: risk.impact,
+            inherentScore: risk.probability * risk.impact,
+            residualProbability,
+            residualImpact,
+            residualScore: residualProbability * residualImpact,
+            residualAssessed: risk.residualProbability !== null && risk.residualImpact !== null,
+          };
+        });
+        return {
+          projectId: project.id,
+          title: project.title || project.name,
+          budget: Number(project.budget),
+          actualSpend: Number(project.actualSpend),
+          startDate: calendarDate(project.startDate),
+          targetEndDate: calendarDate(project.targetEndDate),
+          baseline: baseline ? {
+            versionNumber: baseline.versionNumber,
+            approvedAt: baseline.createdAt,
+            baselineBudget: Number(baseline.baselineBudget),
+            baselineStartDate: calendarDate(baseline.baselineStartDate),
+            baselineTargetEndDate: baselineEndDate,
+            budgetVariance: Number(baseline.baselineBudget) - Number(project.actualSpend),
+            budgetChange: Number(project.budget) - Number(baseline.baselineBudget),
+            forecastEndDate: currentForecastDate,
+            scheduleVarianceDays: utcDays(baselineEndDate!) - utcDays(currentForecastDate),
+          } : null,
+          tasks: countStatuses(tasks),
+          milestones: countStatuses(milestones),
+          risks: {
+            total: risks.length,
+            inherentHeatmap,
+            residualHeatmap,
+            details: riskDetails,
+          },
+        };
+      }).sort((a, b) => a.title.localeCompare(b.title));
+      res.json({ projects: report, availableProjects, generatedAt: new Date().toISOString() });
     } catch (error) { sendError(error, res); }
   });
 

@@ -92,6 +92,18 @@ describe("Project-only module isolation", () => {
     expect(await response.json()).toEqual([]);
   });
 
+  it("blocks project governance reporting before querying project data when the feature is disabled", async () => {
+    state.settings.mockImplementation(async key => ({ moduleKey: key, enabled: false }));
+    const response = await fetch(`${baseUrl}/api/reports/project-governance`);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: "Feature Not Enabled",
+      code: "FEATURE_NOT_ENABLED",
+      moduleKey: "project_management",
+    });
+    expect(state.queriedTables).toEqual([]);
+  });
+
   it("rejects new asset links with the standard feature response before any write", async () => {
     const response = await fetch(`${baseUrl}/api/projects`, {
       method: "POST",
