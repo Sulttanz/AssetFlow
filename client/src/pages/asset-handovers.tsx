@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { formatDateDisplay, formatDateTimeMinute } from "@/lib/date-utils";
@@ -17,8 +17,9 @@ import { SearchablePicker } from "@/components/access-governance/searchable-pick
 import { Check, ChevronRight, ClipboardCheck, FilePlus2, FileText, Printer, Search, ShieldCheck, X } from "lucide-react";
 
 type Receipt = {
-  id: string; handoverNumber: string; type: HandoverType; employeeId: string; employeeNumber: string;
+  id: string; handoverNumber: string; type: HandoverType; employeeId: string;
   employeeName: string; employeeEmail: string; assetId: string; assetName: string; assetTag: string;
+  employeeNumber: string;
   assetType: string; serialNumber: string; assignmentId: string; handoverDate: string;
   condition: Condition; includedAccessories: string[]; notes: string; acknowledged: boolean;
   acknowledgedAt: string | null; signatureData: string | null; createdAt: string; issuedByName: string;
@@ -31,6 +32,7 @@ type Options = {
   assets: { id: string; name: string; assetTag: string; type: string; serialNumber: string; status: string }[];
   types: { value: HandoverType; label: string }[];
   conditions: { value: Condition; label: string }[];
+  issuedAccessories?: string[];
 };
 const HANDOVER_TYPES: HandoverType[] = ["Issue / Assignment", "Return / Offboarding", "Replacement / Swap"];
 const ACCESSORY_CHOICES = ["Charger", "Bag", "Mouse", "Dongle", "Power adapter", "Protective case", "Dock", "Keyboard", "Headset", "Other cable"];
@@ -44,7 +46,7 @@ function dateToISO(display: string) {
     ? `${year}-${month}-${day}` : "";
 }
 
-function ReceiptPaper({ receipt }: { receipt: Receipt }) {
+export function ReceiptPaper({ receipt }: { receipt: Receipt }) {
   return <article className="receipt-print mx-auto max-w-2xl rounded-2xl border border-[#d8e3de] bg-[#fffefa] p-6 text-[#244343] sm:p-9">
     <div className="flex items-start justify-between gap-4 border-b border-[#dce7e1] pb-5">
       <div className="flex items-center gap-3">
@@ -58,6 +60,8 @@ function ReceiptPaper({ receipt }: { receipt: Receipt }) {
       <ReceiptField label="Asset tag" value={receipt.assetTag} mono />
       <ReceiptField label="Serial number" value={receipt.serialNumber || "Not recorded"} mono />
       <ReceiptField label="Employee" value={receipt.employeeName} />
+      <ReceiptField label="Employee number" value={receipt.employeeNumber || "Not recorded"} mono />
+      <ReceiptField label="Employee email" value={receipt.employeeEmail || "Not recorded"} />
       <ReceiptField label="Handover date" value={formatDateDisplay(receipt.handoverDate)} />
       <ReceiptField label="Condition" value={receipt.condition} />
     </div>
@@ -101,13 +105,14 @@ export default function AssetHandovers() {
     enabled: creating,
   });
   const isReturnMode = form.type === "Return / Offboarding";
-  const returnAssetsQuery = useQuery<Options["assets"]>({
-    queryKey: ["/api/asset-handovers/options", "return-assets", form.type, form.employeeId],
+  const returnAssetsQuery = useQuery<{ assets: Options["assets"]; issuedAccessories: string[] }>({
+    queryKey: ["/api/asset-handovers/options", "return-assets", form.type, form.employeeId, form.assetId],
     queryFn: async () => {
       const params = new URLSearchParams({ type: form.type, employeeId: form.employeeId });
+      if (form.assetId) params.set("assetId", form.assetId);
       const result = await apiRequest("GET", `/api/asset-handovers/options?${params}`);
       const options = await result.json() as Options;
-      return options.assets;
+      return { assets: options.assets, issuedAccessories: options.issuedAccessories ?? [] };
     },
     enabled: creating && isReturnMode && Boolean(form.employeeId),
   });
@@ -137,13 +142,25 @@ export default function AssetHandovers() {
     label: `${employee.firstName} ${employee.lastName}`,
     description: [employee.employeeId, employee.email, employee.department].filter(Boolean).join(" · "),
   })), [optionsQuery.data?.employees]);
-  const equipment = isReturnMode ? returnAssetsQuery.data ?? [] : optionsQuery.data?.assets ?? [];
+  const equipment = isReturnMode ? returnAssetsQuery.data?.assets ?? [] : optionsQuery.data?.assets ?? [];
   const equipmentOptions = useMemo(() => equipment.map(asset => ({
     value: asset.id,
     label: `${asset.name} · ${asset.assetTag}`,
     description: [asset.serialNumber, asset.type, asset.status].filter(Boolean).join(" · "),
   })), [equipment]);
   const equipmentLoading = isReturnMode ? returnAssetsQuery.isFetching : optionsQuery.isFetching;
+  const issuedAccessories = isReturnMode ? returnAssetsQuery.data?.issuedAccessories ?? [] : [];
+  const accessoryChoices = useMemo(
+    () => ACCESSORY_CHOICES.concat(issuedAccessories.filter(item => !ACCESSORY_CHOICES.includes(item))),
+    [issuedAccessories],
+  );
+  const missingAccessories = issuedAccessories.filter(item => !form.accessories.includes(item));
+  useEffect(() => {
+    if (!isReturnMode || !form.assetId || returnAssetsQuery.isFetching || !returnAssetsQuery.data) return;
+    setForm(current => current.assetId === form.assetId
+      ? { ...current, accessories: [...(returnAssetsQuery.data?.issuedAccessories ?? [])] }
+      : current);
+  }, [form.assetId, isReturnMode, returnAssetsQuery.data, returnAssetsQuery.isFetching]);
   const equipmentPlaceholder = equipmentLoading
     ? "Loading equipment…"
     : isReturnMode
@@ -196,7 +213,7 @@ export default function AssetHandovers() {
             id="handover-employee"
             ariaLabel="Employee"
             value={form.employeeId}
-            onChange={value => setForm(current => ({ ...current, employeeId: value, assetId: "" }))}
+            onChange={value => setForm(current => ({ ...current, employeeId: value, assetId: "", accessories: [] }))}
             options={employeeOptions}
             placeholder={optionsQuery.isFetching ? "Loading employees…" : "Choose employee"}
             searchPlaceholder="Search name, employee ID, or email…"
@@ -208,7 +225,7 @@ export default function AssetHandovers() {
             id="handover-equipment"
             ariaLabel="Equipment"
             value={form.assetId}
-            onChange={value => setForm(current => ({ ...current, assetId: value }))}
+            onChange={value => setForm(current => ({ ...current, assetId: value, accessories: [] }))}
             options={equipmentOptions}
             placeholder={equipmentPlaceholder}
             searchPlaceholder="Search asset name, tag, or serial…"
@@ -217,7 +234,11 @@ export default function AssetHandovers() {
             className="h-11 rounded-xl border-[#d8e4df]"
           /></Field>
           <Field label="Condition"><Select value={form.condition} onValueChange={value => setForm(current => ({ ...current, condition: value as Condition }))}><SelectTrigger className="h-11 rounded-xl border-[#d8e4df]"><SelectValue /></SelectTrigger><SelectContent>{(optionsQuery.data?.conditions?.length ? optionsQuery.data.conditions : ["New","Excellent","Fair","Needs Repair"].map(value => ({ value: value as Condition, label: value }))).map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent></Select></Field>
-          <Field label="Accessories included"><div className="flex flex-wrap gap-2 pt-1">{ACCESSORY_CHOICES.map(item => <button key={item} type="button" onClick={() => toggleAccessory(item)} className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${form.accessories.includes(item) ? "border-[#8bb2a4] bg-[#e7f1eb] text-[#32675d]" : "border-[#dce6e1] bg-white text-[#708680] hover:border-[#a9c3b8]"}`}>{form.accessories.includes(item) && <Check className="mr-1 inline h-3 w-3" />}{item}</button>)}</div></Field>
+          <Field label="Accessories included">
+            {isReturnMode && issuedAccessories.length > 0 && <p className="text-[11px] font-normal text-[#718780]">Originally issued: {issuedAccessories.join(", ")}. Uncheck any item that was not returned.</p>}
+            <div className="flex flex-wrap gap-2 pt-1">{accessoryChoices.map(item => <button key={item} type="button" onClick={() => toggleAccessory(item)} className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${form.accessories.includes(item) ? "border-[#8bb2a4] bg-[#e7f1eb] text-[#32675d]" : "border-[#dce6e1] bg-white text-[#708680] hover:border-[#a9c3b8]"}`}>{form.accessories.includes(item) && <Check className="mr-1 inline h-3 w-3" />}{item}</button>)}</div>
+            {isReturnMode && missingAccessories.length > 0 && <p className="mt-1 text-[11px] font-medium text-[#a15e49]">Marked missing: {missingAccessories.join(", ")}. This will be recorded on the return receipt.</p>}
+          </Field>
           <Field label="Notes" className="sm:col-span-2"><Textarea value={form.notes} onChange={event => setForm(current => ({ ...current, notes: event.target.value }))} placeholder="Record relevant condition details or handover context" className="min-h-[92px] resize-y rounded-xl border-[#d8e4df]" /></Field>
         </div>
         {(optionsQuery.isError || returnAssetsQuery.isError) && <p className="text-sm text-[#a15e49]">Employee and equipment choices could not load. Close and reopen to retry.</p>}
@@ -226,13 +247,13 @@ export default function AssetHandovers() {
     </Dialog>
     <Dialog open={Boolean(viewReceipt)} onOpenChange={open => { if (!open) setViewReceipt(null); }}>
       <DialogContent aria-describedby={undefined} className="max-w-3xl rounded-2xl border-[#d9e4df] bg-[#f2f7f5] p-4 sm:p-6">
-        <DialogHeader className="flex-row items-center justify-between pr-8"><div><p className="text-[11px] font-bold uppercase tracking-[.14em] text-[#6e8982]">Receipt detail</p><DialogTitle className="mt-1 text-xl text-[#234343]">{selectedReceipt?.handoverNumber || "Handover receipt"}</DialogTitle></div><Button onClick={() => window.print()} variant="outline" className="rounded-xl border-[#cddcd5] bg-[#fffefa]"><Printer className="mr-2 h-4 w-4" /> Print / save PDF</Button></DialogHeader>
+        <DialogHeader className="flex-row items-center justify-between pr-8"><div><p className="text-[11px] font-bold uppercase tracking-[.14em] text-[#6e8982]">Receipt detail</p><DialogTitle className="mt-1 text-xl text-[#234343]">{selectedReceipt?.handoverNumber || "Handover receipt"}</DialogTitle></div><Button disabled={!detailQuery.data || detailQuery.isLoading || detailQuery.isError} onClick={() => window.print()} variant="outline" className="print:hidden rounded-xl border-[#cddcd5] bg-[#fffefa]"><Printer className="mr-2 h-4 w-4" /> Print / save PDF</Button></DialogHeader>
         {detailQuery.isLoading ? <div className="space-y-3"><Skeleton className="h-16 rounded-xl" /><Skeleton className="h-48 rounded-xl" /></div>
           : detailQuery.isError ? <div className="py-10 text-center text-sm text-[#718780]">Receipt details could not load. <button className="font-semibold text-[#34736b] underline" onClick={() => void detailQuery.refetch()}>Try again</button></div>
             : selectedReceipt && <ReceiptPaper receipt={selectedReceipt} />}
       </DialogContent>
     </Dialog>
-    <style>{`@media print { body * { visibility: hidden !important; } .receipt-print, .receipt-print * { visibility: visible !important; } .receipt-print { position: absolute; inset: 0 auto auto 0; width: 100%; max-width: none; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; padding: 12mm !important; } }`}</style>
+    <style>{`@page { size: auto; margin: 10mm; } @media print { html, body { background: #fff !important; min-height: 0 !important; } body * { visibility: hidden !important; } .receipt-print, .receipt-print * { visibility: visible !important; } .receipt-print { position: absolute; inset: 0 auto auto 0; display: block !important; width: 100%; max-width: none; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; padding: 0 !important; color: #172b2a !important; background: #fff !important; break-inside: avoid; } .receipt-print * { color-adjust: exact; print-color-adjust: exact; } }`}</style>
   </main>;
 }
 

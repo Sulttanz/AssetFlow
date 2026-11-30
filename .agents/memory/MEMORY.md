@@ -62,3 +62,4 @@
 - [Protected reference data](protected-reference-data.md) — protect built-ins without overwriting customer settings; preserve text identities and distinct legacy condition values.
 - [Session lifetime policy](session-lifetime-policy.md) — one active login per account; shared configurable eight-hour idle default and authoritative store expiry.
 - [Disposable test resources](disposable-test-resources.md) — RAM-backed temporary PostgreSQL clusters can starve verification after interrupted runs.
+- [Asset handover custody](asset-handover-custody.md) — scope recipient receipts to linked employee accounts and retain missing issued accessories in return receipt notes.

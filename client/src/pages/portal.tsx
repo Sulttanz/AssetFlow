@@ -145,8 +145,10 @@ export default function PortalPage() {
   });
   const acknowledgeMutation = useMutation({
     mutationFn: async (receipt: CustodyReceipt) => (await apiRequest("POST", `/api/my/asset-handovers/${receipt.id}/acknowledge`, { confirmed: true })).json(),
-    onSuccess: () => {
+    onSuccess: (_result, receipt: CustodyReceipt) => {
       void queryClient.invalidateQueries({ queryKey: ["/api/my/asset-handovers"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/asset-handovers"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/asset-handovers", receipt.id] });
       setReceiptToAcknowledge(null);
     },
   });

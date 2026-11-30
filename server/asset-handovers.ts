@@ -60,6 +60,7 @@ export function registerAssetHandoverRoutes(app: Express) {
         const parsed = z.object({
           type: handoverTypeSchema.optional(),
           employeeId: z.string().uuid().optional(),
+          assetId: z.string().uuid().optional(),
         }).safeParse(req.query);
         if (!parsed.success) return res.status(400).json({ message: "Invalid handover options", errors: parsed.error.issues });
         const type = parsed.data.type ?? "Issue / Assignment";
@@ -145,7 +146,22 @@ export function registerAssetHandoverRoutes(app: Express) {
             .where(and(sql`lower(btrim(${dropdownOptions.category})) = 'asset_condition'`, eq(dropdownOptions.isActive, true)))
             .orderBy(asc(dropdownOptions.displayOrder), asc(dropdownOptions.label)),
         ]);
-        res.json({ employees: employeeRows, assets: assetRows, types, conditions });
+        let issuedAccessories: string[] = [];
+        if (!issue && parsed.data.employeeId && parsed.data.assetId) {
+          const [receipt] = await db.select({ includedAccessories: assetHandovers.includedAccessories })
+            .from(assetHandovers)
+            .innerJoin(assignments, eq(assignments.id, assetHandovers.assignmentId))
+            .where(and(
+              eq(assetHandovers.type, "Issue / Assignment"),
+              eq(assetHandovers.employeeId, parsed.data.employeeId),
+              eq(assetHandovers.assetId, parsed.data.assetId),
+              isNull(assignments.returnedDate),
+            ))
+            .orderBy(desc(assetHandovers.createdAt))
+            .limit(1);
+          issuedAccessories = receipt?.includedAccessories ?? [];
+        }
+        res.json({ employees: employeeRows, assets: assetRows, types, conditions, issuedAccessories });
       } catch (error) {
         console.error("Failed to load asset handover options:", error);
         respondWithApiError(res, error, "Failed to load handover options");
@@ -244,14 +260,15 @@ export function registerAssetHandoverRoutes(app: Express) {
         issuedByName: sql<string | null>`concat_ws(' ', ${users.firstName}, ${users.lastName})`,
         assignmentReturnedDate: assignments.returnedDate,
       }).from(assetHandovers)
+        .innerJoin(employees, eq(employees.id, assetHandovers.employeeId))
         .innerJoin(assets, eq(assets.id, assetHandovers.assetId))
         .innerJoin(assignments, eq(assignments.id, assetHandovers.assignmentId))
         .leftJoin(users, eq(users.id, assetHandovers.issuedByUserId))
         .where(eq(assetHandovers.id, req.params.id))
         .limit(1);
       if (!row) return res.status(404).json({ message: "Handover receipt not found" });
-      const viewerEmail = String((req.user as any)?.email ?? "").trim().toLowerCase();
-      const isRecipient = viewerEmail !== "" && viewerEmail === String(row.employeeEmail ?? "").trim().toLowerCase();
+      const viewerEmployeeId = String((req.user as any)?.employeeId ?? "");
+      const isRecipient = viewerEmployeeId !== "" && viewerEmployeeId === row.employeeId;
       if (!isRecipient) {
         const permissions = await (await import("./storage")).storage.getUserPermissions((req.user as any)?.id);
         if (!["asset_view", "assignment_create", "assignment_return", "employee_view", "system_admin"].some(name => permissions.includes(name))) {
@@ -316,6 +333,22 @@ export function registerAssetHandoverRoutes(app: Express) {
           }
         }
 
+        let missingAccessories: string[] = [];
+        if (!isIssue) {
+          const [issuedReceipt] = await tx.select({ includedAccessories: assetHandovers.includedAccessories })
+            .from(assetHandovers)
+            .where(and(
+              eq(assetHandovers.type, "Issue / Assignment"),
+              eq(assetHandovers.employeeId, employee.id),
+              eq(assetHandovers.assetId, asset.id),
+              eq(assetHandovers.assignmentId, activeAssignment!.id),
+            ))
+            .orderBy(desc(assetHandovers.createdAt))
+            .limit(1);
+          const issuedAccessories = issuedReceipt?.includedAccessories ?? [];
+          missingAccessories = issuedAccessories.filter(item => !accessories.includes(item));
+        }
+
         const year = input.handoverDate.slice(0, 4);
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`asset-handover-number:${year}`} )::bigint)`);
         const [lastHandover] = await tx.select({ handoverNumber: assetHandovers.handoverNumber })
@@ -367,7 +400,12 @@ export function registerAssetHandoverRoutes(app: Express) {
           handoverDate: input.handoverDate,
           condition: input.condition,
           includedAccessories: accessories,
-          notes: input.notes?.trim() || null,
+          notes: [
+            input.notes?.trim(),
+            missingAccessories.length
+              ? `Missing issued accessories not returned: ${missingAccessories.join(", ")}`
+              : null,
+          ].filter(Boolean).join("\n") || null,
         }).returning();
         await tx.insert(auditLogs).values(auditEntry(
           req,
@@ -425,12 +463,18 @@ export function registerAssetHandoverRoutes(app: Express) {
         handoverNumber: assetHandovers.handoverNumber,
         type: assetHandovers.type,
         handoverDate: assetHandovers.handoverDate,
+        employeeId: assetHandovers.employeeId,
+        employeeNumber: employees.employeeId,
+        employeeName: sql<string>`concat_ws(' ', ${employees.firstName}, ${employees.lastName})`,
+        employeeEmail: employees.email,
+        assignmentId: assetHandovers.assignmentId,
         condition: assetHandovers.condition,
         includedAccessories: assetHandovers.includedAccessories,
         notes: assetHandovers.notes,
         acknowledged: assetHandovers.acknowledged,
         acknowledgedAt: assetHandovers.acknowledgedAt,
         signatureData: assetHandovers.signatureData,
+        createdAt: assetHandovers.createdAt,
         assetId: assets.id,
         assetTag: assets.assetTag,
         assetName: assets.name,
@@ -474,12 +518,20 @@ export function registerAssetHandoverRoutes(app: Express) {
         .limit(1);
       if (!employee) return res.status(403).json({ message: "No employee record is linked to this account" });
       const result = await db.transaction(async tx => {
-        const [handover] = await tx.select().from(assetHandovers)
-          .where(and(eq(assetHandovers.id, req.params.id), eq(assetHandovers.employeeId, employee.id)))
+      const [handover] = await tx.select().from(assetHandovers)
+        .where(and(
+          eq(assetHandovers.id, req.params.id),
+          eq(assetHandovers.employeeId, employee.id),
+        ))
           .for("update");
         if (!handover) throw Object.assign(new Error("Handover receipt not found"), { status: 404 });
         if (!isIssueType(handover.type)) throw Object.assign(new Error("Only an issued custody receipt can be acknowledged here"), { status: 400 });
         if (handover.acknowledged) throw Object.assign(new Error("This receipt has already been acknowledged"), { status: 409 });
+      const [activeAssignment] = await tx.select({ id: assignments.id }).from(assignments)
+        .where(and(eq(assignments.id, handover.assignmentId), isNull(assignments.returnedDate)))
+        .for("update")
+        .limit(1);
+      if (!activeAssignment) throw Object.assign(new Error("This asset has already been returned"), { status: 409 });
         const acknowledgedAt = new Date();
         const signatureData = JSON.stringify({
           kind: "electronic_acknowledgment",

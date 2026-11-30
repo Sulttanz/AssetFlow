@@ -26,13 +26,15 @@ const mock = vi.hoisted(() => {
   };
   const db: any = {
     select: vi.fn(() => query(state.selects.shift() ?? [])),
+    selectDistinct: vi.fn(() => query(state.selects.shift() ?? [])),
     insert: (table: any) => ({ values: (values: any) => {
       state.inserts.push({ table: table[Symbol.for("drizzle:Name")], values });
       return query([{ id: "handover-id", ...values }]);
     } }),
     update: (table: any) => ({ set: (values: any) => {
-      state.updates.push({ table: table[Symbol.for("drizzle:Name")], values });
-      return query([{ id: "handover-id", ...values }]);
+      const tableName = table[Symbol.for("drizzle:Name")];
+      state.updates.push({ table: tableName, values });
+      return query([{ id: "handover-id", ...(tableName === "asset_handovers" ? { handoverNumber: "HO-2026-0001" } : {}), ...values }]);
     } }),
     execute: vi.fn(async (query: unknown) => { state.execute.push(query); return { rows: [] }; }),
     transaction: vi.fn(async (callback: (tx: any) => Promise<unknown>) => callback(db)),
@@ -49,7 +51,11 @@ vi.mock("./auth", () => ({
   requirePermission: () => mock.next,
   requireAnyPermission: () => mock.next,
 }));
+vi.mock("./storage", () => ({
+  storage: { getUserPermissions: vi.fn(async () => []) },
+}));
 import { registerAssetHandoverRoutes } from "./asset-handovers";
+import { storage } from "./storage";
 
 const employeeId = "11111111-1111-4111-8111-111111111111";
 const assetId = "22222222-2222-4222-8222-222222222222";
@@ -96,6 +102,7 @@ beforeEach(() => {
   mock.state.authenticated = true;
   mock.state.user = { id: "user-1", email: "alex@example.test" };
   mock.db.transaction.mockClear();
+  vi.mocked(storage.getUserPermissions).mockReset().mockResolvedValue([]);
 });
 
 const request = (path: string, method = "GET", body?: unknown) => fetch(`${base}${path}`, {
@@ -223,5 +230,127 @@ describe("custody receipt lifecycle API", () => {
     });
     expect(response.status).toBe(201);
     expect(mock.state.updates.find(row => row.table === "assets")?.values.status).toBe("maintenance");
+  });
+
+  it("returns complete receipt details to its linked recipient without staff permissions", async () => {
+    mock.state.user = { id: "employee-user", email: "alex@example.test", employeeId };
+    mock.state.selects.push([{
+      id: "handover-id",
+      handoverNumber: "HO-2026-0042",
+      type: "Issue / Assignment",
+      employeeId,
+      employeeNumber: "EMP-001",
+      employeeName: "Alex Morgan",
+      employeeEmail: "alex@example.test",
+      assetName: "Laptop",
+      assetTag: "ASSET-0001",
+      serialNumber: "SN-42",
+      handoverDate: "2026-10-22",
+      condition: "Excellent",
+      includedAccessories: ["Charger", "Mouse"],
+      notes: "Issued for remote work",
+      acknowledged: true,
+      acknowledgedAt: new Date("2026-10-22T10:00:00.000Z"),
+      issuedByName: "IT Agent",
+    }]);
+
+    const response = await request("/api/asset-handovers/handover-id");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      handoverNumber: "HO-2026-0042",
+      employeeNumber: "EMP-001",
+      employeeEmail: "alex@example.test",
+      includedAccessories: ["Charger", "Mouse"],
+      acknowledged: true,
+    });
+    expect(storage.getUserPermissions).not.toHaveBeenCalled();
+  });
+
+  it("denies another employee's receipt while allowing authorized asset staff", async () => {
+    mock.state.user = { id: "other-user", email: "other@example.test", employeeId: "another-employee" };
+    mock.state.selects.push([{ id: "handover-id", employeeId, employeeEmail: "alex@example.test" }]);
+    let response = await request("/api/asset-handovers/handover-id");
+    expect(response.status).toBe(403);
+
+    vi.mocked(storage.getUserPermissions).mockResolvedValue(["asset_view"]);
+    mock.state.selects.push([{ id: "handover-id", employeeId, employeeEmail: "alex@example.test", handoverNumber: "HO-2026-0042" }]);
+    response = await request("/api/asset-handovers/handover-id");
+    expect(response.status).toBe(200);
+    vi.mocked(storage.getUserPermissions).mockResolvedValue([]);
+  });
+
+  it("returns original issued accessories for a selected return asset", async () => {
+    mock.state.selects.push(
+      [employee],
+      [{ id: assetId, name: "Laptop", assetTag: "ASSET-0001", type: "laptop", serialNumber: "SN-42", status: "assigned" }],
+      [{ value: "Return / Offboarding", label: "Return / Offboarding" }],
+      [{ value: "Excellent", label: "Excellent" }],
+      [{ includedAccessories: ["Charger", "Mouse", "Bag"] }],
+    );
+    const params = new URLSearchParams({ type: "Return / Offboarding", employeeId, assetId });
+    const response = await request(`/api/asset-handovers/options?${params}`);
+    expect(response.status).toBe(200);
+    expect((await response.json()).issuedAccessories).toEqual(["Charger", "Mouse", "Bag"]);
+  });
+
+  it("persists only returned accessories and records missing originally issued items", async () => {
+    const activeAssignment = {
+      id: "assignment-1", assetId, employeeId, assignedDate: "2026-10-01", returnedDate: null,
+    };
+    mock.state.selects.push(
+      [{ ...asset, status: "assigned" }],
+      [employee],
+      [{ value: "Fair" }],
+      [{ value: "Return / Offboarding" }],
+      [activeAssignment],
+      [{ includedAccessories: ["Charger", "Mouse", "Bag"] }],
+      [],
+    );
+    const response = await request("/api/asset-handovers", "POST", {
+      ...handoverInput,
+      type: "Return / Offboarding",
+      condition: "Fair",
+      includedAccessories: ["Charger", "Mouse"],
+    });
+    expect(response.status).toBe(201);
+    const savedReceipt = mock.state.inserts.find(row => row.table === "asset_handovers")?.values;
+    expect(savedReceipt?.includedAccessories).toEqual(["Charger", "Mouse"]);
+    expect(savedReceipt?.notes).toContain("Missing issued accessories not returned: Bag");
+  });
+
+  it("records a private recipient acknowledgement with signer and timestamp", async () => {
+    mock.state.user = { id: "employee-user", email: "alex@example.test", employeeId };
+    const issue = {
+      id: "handover-id",
+      handoverNumber: "HO-2026-0001",
+      type: "Issue / Assignment",
+      employeeId,
+      acknowledged: false,
+    };
+    mock.state.selects.push(
+      [{ id: employeeId, firstName: "Alex", lastName: "Morgan" }],
+      [issue],
+      [{ id: "assignment-1" }],
+    );
+
+    const response = await request("/api/my/asset-handovers/handover-id/acknowledge", "POST", { confirmed: true });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id: "handover-id", acknowledged: true });
+    const saved = mock.state.updates.find(row => row.table === "asset_handovers")?.values;
+    expect(saved?.acknowledged).toBe(true);
+    expect(saved?.acknowledgedAt).toBeInstanceOf(Date);
+    expect(JSON.parse(saved?.signatureData)).toMatchObject({ userId: "employee-user", employeeId, signer: "Alex Morgan" });
+    expect(mock.state.inserts.find(row => row.table === "audit_logs")?.values.action).toBe("ACKNOWLEDGE");
+  });
+
+  it("does not let a different employee acknowledge another employee's receipt", async () => {
+    mock.state.user = { id: "other-user", email: "other@example.test", employeeId: "another-employee" };
+    mock.state.selects.push(
+      [{ id: "another-employee", firstName: "Other", lastName: "Person" }],
+      [],
+    );
+    const response = await request("/api/my/asset-handovers/handover-id/acknowledge", "POST", { confirmed: true });
+    expect(response.status).toBe(404);
+    expect(mock.state.updates).toHaveLength(0);
   });
 });
