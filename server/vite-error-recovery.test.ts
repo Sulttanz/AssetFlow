@@ -13,4 +13,24 @@ describe("development frontend error recovery", () => {
     expect(source).toMatch(/customLogger:\s*viteLogger/);
     expect(source).not.toMatch(/process\.exit\s*\(/);
   });
+
+  it("keeps live optimized modules outside the directory replaced by dependency installs", () => {
+    const config = readFileSync("vite.config.ts", "utf8");
+    expect(config).toContain('cacheDir: path.resolve(import.meta.dirname, ".local/cache/assetflow-vite")');
+    expect(config).not.toMatch(/cacheDir:[^\n]*node_modules/);
+    for (const ignore of [".gitignore", ".replitignore"]) {
+      expect(readFileSync(ignore, "utf8")).toContain("/.local/cache/");
+    }
+    // Tests must not reuse or clear the running application's optimizer.
+    expect(readFileSync("vitest.config.ts", "utf8")).not.toContain(".local/cache/assetflow-vite");
+  });
+
+  it("resolves a single React runtime and optimizes it before lazy pages load", () => {
+    const config = readFileSync("vite.config.ts", "utf8");
+    expect(config).toContain('dedupe: ["react", "react-dom"]');
+    const optimization = config.match(/optimizeDeps:\s*\{([\s\S]*?)\n  \}/)?.[1] ?? "";
+    for (const dependency of ["react", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime", "@tanstack/react-query"]) {
+      expect(optimization).toContain(`"${dependency}"`);
+    }
+  });
 });

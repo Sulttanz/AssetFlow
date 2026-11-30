@@ -6,11 +6,15 @@ import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
 import { isHandledRouteLoadError } from "./shared/route-load-errors";
 
 export default defineConfig({
-  // Keep the live dev optimizer separate from Vitest/build tooling caches.
-  // Missing optimized files otherwise return 504 and break lazy page imports.
-  cacheDir: path.resolve(import.meta.dirname, "node_modules/.cache/assetflow-vite"),
+  // npm ci replaces node_modules during post-merge setup, even while the dev
+  // server is running. Keep its live optimizer files outside that directory
+  // and separate from Vitest so open tabs never lose their module graph.
+  cacheDir: path.resolve(import.meta.dirname, ".local/cache/assetflow-vite"),
   optimizeDeps: {
-    include: ["date-fns"],
+    include: [
+      "react", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime",
+      "@tanstack/react-query", "wouter", "date-fns",
+    ],
   },
   plugins: [
     tailwindcss(),
@@ -31,6 +35,7 @@ export default defineConfig({
       : []),
   ],
   resolve: {
+    dedupe: ["react", "react-dom"],
     alias: {
       "@": path.resolve(import.meta.dirname, "client", "src"),
       "@shared": path.resolve(import.meta.dirname, "shared"),

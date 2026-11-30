@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRecoverableLazyRoute, createRecoverableRoute, loadRouteModule, routeRetryUrl } from "./recoverable-route";
 import { isHandledPurchaseOrderLoadError, isHandledRouteLoadError } from "@shared/route-load-errors";
+import { useState } from "react";
 
 // React's development build also dispatches caught errors to window in jsdom.
 // Silence only the two deliberately injected failures, not unexpected errors.
@@ -33,6 +34,25 @@ describe("recoverable workspace loading", () => {
       expect(routeRetryUrl(new TypeError(`Failed to fetch dynamically imported module: ${url}`), 1)).toBeNull();
     }
     expect(routeRetryUrl(new Error(`Invalid hook call ${window.location.origin}/src/pages/kpis.tsx`), 1)).toBeNull();
+  });
+
+  it("renders hooks and accepts input after a failed page download recovers", async () => {
+    const importer = vi.fn().mockResolvedValue({
+      default: function RecoveredPage() {
+        const [value, setValue] = useState("");
+        return <input aria-label="Recovered page field" value={value} onChange={event => setValue(event.target.value)} />;
+      },
+    });
+    const failedDownload = vi.fn().mockRejectedValue(new TypeError(
+      `Failed to fetch dynamically imported module: ${window.location.origin}/src/pages/dashboard.tsx`,
+    ));
+    const Page = createRecoverableRoute("Dashboard", () => loadRouteModule(failedDownload, [0], importer));
+    render(<Page />);
+    const field = await screen.findByRole("textbox", { name: "Recovered page field" });
+    fireEvent.change(field, { target: { value: "Dashboard recovered" } });
+    expect((field as HTMLInputElement).value).toBe("Dashboard recovered");
+    expect(importer).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("bounds fresh-URL attempts when the page remains unavailable", async () => {

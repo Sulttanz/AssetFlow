@@ -11,3 +11,4 @@ vite.config.ts.*
 /deployment/onprem/secrets/
 /deployment/onprem/tls/
 /generated-artifacts/
+/.local/cache/
