@@ -19,7 +19,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { ServiceRequestMetricsPanel } from "@/components/dashboard/service-request-metrics";
 import type { ServiceRequestMetrics } from "@shared/dashboard-metrics";
 
-type PriorityCounts = { P1: number; P2: number; P3: number; P4: number };
+type PriorityCounts = { P1: number; P2: number; P3: number; P4: number; Other?: number };
 
 interface ExecutiveDashboard {
   presence?: { activeUsersNow: number; available?: boolean };
@@ -49,7 +49,9 @@ interface ExecutiveDashboard {
   };
   itam: {
     hardwareAssetValuation: number;
-    softwareSeatUtilization: number;
+    softwareSeatUtilization: number | null;
+    usedSeats?: number;
+    totalSeats?: number;
     contractsExpiring30Days: number;
   };
   accessExpiry: { valid: number; expiring: number; expired: number };
@@ -66,6 +68,7 @@ interface ExecutiveDashboard {
 }
 
 const PRIORITY_COLORS: Record<keyof PriorityCounts, string> = {
+  Other: "#64748b",
   P1: "#e11d48",
   P2: "#d97706",
   P3: "#2563eb",
@@ -240,7 +243,7 @@ export default function Dashboard() {
   const filteredPriorityData = data ? priorityData(data.serviceDesk?.openIncidentsByPriority).filter((item) => !hideZeroRows || item.value > 0) : [];
   const filteredAccessData = data ? accessData(data.accessExpiry, t).filter((item) => !hideZeroRows || item.value > 0) : [];
   const attentionQueue = Array.isArray(data?.attentionQueue) ? data.attentionQueue : [];
-  const visibleCriticalities = data ? (["P1", "P2", "P3", "P4"] as const).filter((priority) => !hideZeroRows || safeNumber(data.applicationCriticality?.[priority]) > 0) : [];
+  const visibleCriticalities = data ? (["P1", "P2", "P3", "P4", "Other"] as const).filter((priority) => !hideZeroRows || safeNumber(data.applicationCriticality?.[priority]) > 0) : [];
 
   if (isAuthLoading || isModulesLoading) return <LoadingDashboard />;
   if (!isExecutiveViewer && user) return <PersonaDashboard user={user} />;
@@ -459,15 +462,17 @@ export default function Dashboard() {
                   <DashboardLink href={metricLink("Hardware valuation")} className="dashboard-tint-blue block rounded-xl bg-blue-50 p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                     <p className="text-[11px] font-semibold uppercase tracking-[0.08em]">{t("Hardware valuation")}</p>
                     <p className="mt-1.5 font-mono text-xl font-semibold tracking-tight text-slate-900">{currencyFormat.format(safeNumber(data.itam.hardwareAssetValuation))}</p>
-                    <p className="mt-1 text-xs opacity-75">{t("asset portfolio value")}</p>
+                    <p className="mt-1 text-xs opacity-75">{t("In-service hardware · recorded book/purchase value")}</p>
                   </DashboardLink>
                   <DashboardLink href={metricLink("Software seats")} className="dashboard-tint-neutral block rounded-xl bg-slate-100 p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                     <p className="text-[11px] font-semibold uppercase tracking-[0.08em]">{t("Software seats")}</p>
-                    <p className="mt-1.5 font-mono text-xl font-semibold tracking-tight text-slate-900">{safeNumber(data.itam.softwareSeatUtilization)}%</p>
+                    <p className="mt-1.5 font-mono text-xl font-semibold tracking-tight text-slate-900">{data.itam.softwareSeatUtilization == null ? "—" : `${safeNumber(data.itam.softwareSeatUtilization)}%`}</p>
                     <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200">
                       <div className="h-full rounded-full bg-blue-600" style={{ width: `${Math.max(0, Math.min(safeNumber(data.itam.softwareSeatUtilization), 100))}%` }} />
                     </div>
-                    <p className="mt-1 text-xs opacity-75">{t("utilization")}</p>
+                    <p className="mt-1 text-xs opacity-75">{data.itam.softwareSeatUtilization == null
+                      ? t("No licensed seats configured")
+                      : `${safeNumber(data.itam.usedSeats)} / ${safeNumber(data.itam.totalSeats)} · ${t("licensed seats in service")}`}</p>
                   </DashboardLink>
                   <DashboardLink href={metricLink("Renewals due")} className="dashboard-tint-amber block rounded-xl bg-amber-50 p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                     <p className="text-[11px] font-semibold uppercase tracking-[0.08em]">{t("Renewals due")}</p>
@@ -524,7 +529,7 @@ export default function Dashboard() {
 }
 
 function priorityData(counts?: Partial<PriorityCounts> | null) {
-  return (["P1", "P2", "P3", "P4"] as const).map((name) => ({ name, value: safeNumber(counts?.[name]), fill: PRIORITY_COLORS[name] }));
+  return (["P1", "P2", "P3", "P4", "Other"] as const).map((name) => ({ name, value: safeNumber(counts?.[name]), fill: PRIORITY_COLORS[name] }));
 }
 
 function accessData(counts: Partial<ExecutiveDashboard["accessExpiry"]> | null | undefined, t: (text: string) => string) {
@@ -540,7 +545,7 @@ function percent(numerator: number, denominator: number) {
 }
 
 function priorityLabel(priority: keyof PriorityCounts) {
-  return { P1: "mission critical", P2: "high", P3: "moderate", P4: "low" }[priority];
+  return { P1: "mission critical", P2: "high", P3: "moderate", P4: "low", Other: "Other" }[priority];
 }
 
 function priorityTone(priority: string) {

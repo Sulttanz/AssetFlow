@@ -50,7 +50,10 @@ const fixture = () => ({
   projects: { totalProjects: 17 },
   identity: { activeEmployees: 8, pendingOffboardingClearances: 0, expiringAccessGrants: 0, expiredAccessGrants: 0 },
   infrastructure: { totalServers: 1, serversOnline: 1, serversMaintenance: 0, serversOffline: 0, activeApplications: 1, configurationFiles: 2 },
-  serviceDesk: { openIncidentsByPriority: { P1: 2, P2: 0, P3: 0, P4: 0 }, pendingCabApprovals: 0, slaBreachRiskCount: 2, resolutionSla: { withinSla: 4, breached: 0 } },
+  serviceDesk: { openIncidentsByPriority: { P1: 2, P2: 0, P3: 0, P4: 0 }, pendingCabApprovals: 0, slaDueSoonCount: 2, slaBreachedCount: 1, resolutionSla: { withinSla: 4, breached: 0 } },
+  serviceRequests: { open: 8, pending: 5, inProgress: 3, overdue: 1, completedTotal: 15,
+    completedInPeriod: 7, slaEligible: 5, slaWithin: 4, slaCompliance: 80,
+    byStatus: { submitted: 5, approved: 0, inProcurement: 3, completed: 15 } },
   itam: { hardwareAssetValuation: 1000, softwareSeatUtilization: 50, contractsExpiring30Days: 0 },
   accessExpiry: { valid: 1, expiring: 0, expired: 0 },
   applicationCriticality: { P1: 1, P2: 0, P3: 0, P4: 0 },
@@ -72,18 +75,24 @@ describe("compact executive dashboard controls", () => {
     render(<Dashboard />);
     expect(screen.getByTestId("dashboard-header").getAttribute("data-compact")).toBe("true");
     expect(screen.getByText("Operational posture across your enabled workspaces.")).toBeTruthy();
-    expect(screen.getByText("Timeframe applies to SLA resolutions; inventory and open queues show current totals.")).toBeTruthy();
+    expect(screen.getByText("Timeframe applies to incident resolutions and request completions; live totals and open queues are current.")).toBeTruthy();
     for (const title of ["Identity exposure", "Infrastructure health", "Service desk pressure",
       "Access expiry posture", "Criticality mix", "Spend and commitments", "Attention queue"]) {
       expect(screen.getByRole("heading", { name: title })).toBeTruthy();
     }
+    const requests = screen.getByRole("region", { name: "Service Request KPIs" });
+    expect(within(requests).getByText("80%")).toBeTruthy();
+    expect(within(requests).getByText("7")).toBeTruthy();
+    expect(within(requests).getByText("8")).toBeTruthy();
+    expect(screen.getByText("Open incidents due in the next 4 hours")).toBeTruthy();
+    expect(screen.getByText("Open incidents past resolution due time")).toBeTruthy();
     const snapshot = screen.getByRole("region", { name: "Operational snapshot" });
     expect(within(snapshot).getByText("Users active now")).toBeTruthy();
     expect(within(snapshot).getByText("Unique signed-in users with an unexpired session; separate from Active employees.")).toBeTruthy();
     expect(within(snapshot).getByText("Active employees")).toBeTruthy();
     expect(within(snapshot).getByText("Open incidents")).toBeTruthy();
     expect(within(snapshot).getByRole("link", { name: "Users active now 6" }).getAttribute("href")).toBe("/users");
-    expect(within(snapshot).getAllByText("Live database count · outside SLA timeframe")).toHaveLength(3);
+    expect(within(snapshot).getAllByText("Current total · all dates")).toHaveLength(3);
     expect(snapshot.className).toContain("grid-cols-2");
     expect(snapshot.className).toContain("lg:grid-cols-4");
     const project = within(snapshot).getByRole("link", { name: "Total Projects 17" });
@@ -104,11 +113,11 @@ describe("compact executive dashboard controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "90d" }));
     await state.options.queryFn();
     expect(state.request).toHaveBeenLastCalledWith("GET", "/api/dashboard/executive?days=90");
-    expect(screen.getByText("Timeframe applies to SLA resolutions; inventory and open queues show current totals.")).toBeTruthy();
+    expect(screen.getByText("Timeframe applies to incident resolutions and request completions; live totals and open queues are current.")).toBeTruthy();
   });
   it("hides zero breakdown rows and restores them without hiding KPI cards", () => {
     render(<Dashboard />);
-    expect(JSON.parse(screen.getByTestId("priority-chart").dataset.values!)).toHaveLength(4);
+    expect(JSON.parse(screen.getByTestId("priority-chart").dataset.values!)).toHaveLength(5);
     expect(screen.getByText("Expired")).toBeTruthy();
     fireEvent.click(screen.getByRole("checkbox", { name: "Hide zero rows" }));
     expect(JSON.parse(screen.getByTestId("priority-chart").dataset.values!)).toHaveLength(1);

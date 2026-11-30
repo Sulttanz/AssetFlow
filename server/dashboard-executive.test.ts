@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   storage: {
     getPermissions: vi.fn(), getRolesWithDetails: vi.fn(),
     getUserRoles: vi.fn(), getUserPermissions: vi.fn(), getModuleSetting: vi.fn(),
+    getAssets: vi.fn(), getProblems: vi.fn(), getChangeReportSummary: vi.fn(),
   },
 }));
 vi.mock("./db", () => ({ db: state.db, pool: state.pool }));
@@ -54,9 +55,26 @@ describe("executive dashboard reporting controls", () => {
   beforeEach(() => {
     state.disabled.clear();
     state.reads = [];
-    state.pool.query.mockImplementation(async (query: string) => ({
-      rows: query.includes('FROM "sessions"') ? [{ activeUsersNow: 4 }] : [],
+    state.pool.query.mockReset().mockImplementation(async (query: string) => ({
+      rows: query.includes('FROM "sessions"') ? [{ activeUsersNow: 4 }]
+        : query.includes("FROM incident_rows") ? [{ slaWithin: 2, slaBreached: 1, open: 6, overdue: 2, dueSoon: 1, priorityP1: 3, priorityP2: 2, priorityOther: 1 }]
+        : query.includes("FROM classified") ? [{ open: 7, pending: 4, inProgress: 3, completedInPeriod: 5, slaWithin: 3, slaEligible: 4 }]
+        : query.includes("FROM change_approvals") ? [{ total: 3 }]
+        : [],
     }));
+    state.storage.getAssets.mockReset().mockResolvedValue([
+      { status: "assigned" }, { status: "Assigned" }, { status: "Available" },
+      { status: "maintenance" }, { status: "retired" }, { status: "disposed" },
+    ]);
+    state.storage.getProblems.mockReset().mockResolvedValue([
+      { status: "open", knownError: true, createdAt: new Date(Date.now() - 86400000) },
+      { status: "investigating", createdAt: new Date(Date.now() - 86400000) },
+      { status: "known_error", createdAt: new Date(Date.now() - 86400000) },
+    ]);
+    state.storage.getChangeReportSummary.mockReset().mockResolvedValue({
+      total: 5, completed: 2, failed: 1, cancelled: 2, emergency: 1, pendingApprovals: 9, thisMonth: 3,
+      draft: 0, submitted: 0, approved: 0, rejected: 0, requested: 0, inProgress: 0,
+    });
     const select = (selection: Record<string, unknown>) => {
       const fields = Object.keys(selection);
       let rows: unknown[] = [];
@@ -104,14 +122,18 @@ describe("executive dashboard reporting controls", () => {
     expect(body.reportingWindow.days).toBe(days);
     expect(new Date(body.reportingWindow.through).getTime() - new Date(body.reportingWindow.from).getTime())
       .toBe(days * 86_400_000);
-    const resolutions = state.reads.find(read => read.fields.includes("withinSla"))!;
-    expect(resolutions.sql).toContain('"incidents"."resolved_at" >=');
-    expect(resolutions.sql).toContain('"incidents"."resolved_at" <=');
-    const dates = resolutions.params?.map(value => value instanceof Date ? value.toISOString() : value);
+    const resolutions = state.pool.query.mock.calls.find(([query]) => String(query).includes("FROM incident_rows"))!;
+    expect(resolutions[0]).toContain("resolved_at >= $3");
+    expect(resolutions[0]).toContain("resolved_at <= $1");
+    const dates = resolutions[1].map((value: unknown) => value instanceof Date ? value.toISOString() : value);
     expect(dates).toContain(body.reportingWindow.from);
     expect(dates).toContain(body.reportingWindow.through);
-    const openQueue = state.reads.find(read => read.table === incidents && read.fields.includes("P1"))!;
-    expect(openQueue.sql).toBeUndefined(); // Backlog snapshots must not hide older open incidents.
+    expect(body.serviceDesk.openIncidentsByPriority).toEqual({ P1: 3, P2: 2, P3: 0, P4: 0, Other: 1 });
+    expect(body.serviceDesk.slaDueSoonCount).toBe(1);
+    expect(body.serviceDesk.slaBreachedCount).toBe(2);
+    expect(body.serviceRequests).toMatchObject({ open: 7, pending: 4, inProgress: 3, completedInPeriod: 5, slaCompliance: 75 });
+    const requests = state.pool.query.mock.calls.find(([query]) => String(query).includes("FROM classified"))!;
+    expect(requests[1][1].toISOString()).toBe(body.reportingWindow.from);
   });
   it("retains the existing all-time API behavior when no period is supplied", async () => {
     const response = await get();
@@ -119,7 +141,7 @@ describe("executive dashboard reporting controls", () => {
     const body = await response.json();
     expect(body.reportingWindow.days).toBeNull();
     expect(body.reportingWindow.from).toBeNull();
-    expect(state.reads.find(read => read.fields.includes("withinSla"))?.sql).not.toContain(">=");
+    expect(state.pool.query.mock.calls.find(([query]) => String(query).includes("FROM incident_rows"))?.[1][2]).toBeNull();
   });
   it.each(["0", "-7", "8", "abc", "7&days=30"])("rejects invalid or ambiguous period %s before any data reads", async days => {
     expect((await get(`?days=${days}`)).status).toBe(400);
@@ -133,13 +155,51 @@ describe("executive dashboard reporting controls", () => {
     expect(state.reads.some(read => read.table === projects)).toBe(false);
   });
   it("keeps the dashboard available with a zero active-user fallback if the session store read fails", async () => {
-    state.pool.query.mockRejectedValueOnce(new Error("session table unavailable"));
+    const previous = state.pool.query.getMockImplementation()!;
+    state.pool.query.mockImplementation((query: string, ...args: unknown[]) =>
+      query.includes('FROM "sessions"') ? Promise.reject(new Error("session table unavailable")) : previous(query, ...args));
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const response = await get("?days=30");
     expect(response.status).toBe(200);
     expect((await response.json()).presence.activeUsersNow).toBe(0);
     expect(log).toHaveBeenCalledWith("Failed to calculate active dashboard user count:", expect.any(Error));
     log.mockRestore();
+  });
+  it("skips both incident and request reads when ITSM is disabled", async () => {
+    state.disabled.add("itsm");
+    const response = await get("?days=30");
+    expect(response.status).toBe(200);
+    expect(state.pool.query.mock.calls.some(([query]) => /FROM (incident_rows|classified)/.test(query))).toBe(false);
+  });
+  it.each([7, 30, 90])("uses the same service request and session aggregates on KPI Dashboard for %i days", async days => {
+    const response = await fetch(`${base}/api/kpis?days=${days}`, { headers: { "x-test-user": "admin" } });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.reportingWindow.days).toBe(days);
+    expect(body.presence).toEqual({ activeUsersNow: 4, available: true });
+    expect(body.serviceRequests).toMatchObject({ open: 7, pending: 4, inProgress: 3, completedInPeriod: 5, slaCompliance: 75 });
+    expect(body.incidents).toMatchObject({ open: 6, overdue: 2, dueSoon: 1, slaCompliance: null });
+    expect(body.assets).toMatchObject({ total: 6, utilization: 50, utilizationDenominator: 4 });
+    expect(body.problems).toMatchObject({ open: 1, investigating: 1, knownErrors: 2, unresolved: 3 });
+    expect(body.changes).toMatchObject({ successRate: 67, pendingApprovals: 3 });
+    expect(Object.values(body.changes.byStatus).reduce((sum: number, value) => sum + Number(value), 0)).toBe(body.changes.total);
+    const requests = state.pool.query.mock.calls.find(([query]) => String(query).includes("FROM classified"))!;
+    expect(requests[1][1].toISOString()).toBe(body.reportingWindow.from);
+    const incidentQuery = state.pool.query.mock.calls.find(([query]) => String(query).includes("FROM incident_rows"))!;
+    expect(incidentQuery[1][2].toISOString()).toBe(body.reportingWindow.from);
+  });
+  it("rejects invalid KPI windows before loading any records", async () => {
+    const response = await fetch(`${base}/api/kpis?days=1`, { headers: { "x-test-user": "admin" } });
+    expect(response.status).toBe(400);
+    expect(state.pool.query).not.toHaveBeenCalled();
+    expect(state.storage.getAssets).not.toHaveBeenCalled();
+  });
+  it("does not load asset data for the KPI Dashboard when its module is disabled", async () => {
+    state.disabled.add("asset_management");
+    const response = await fetch(`${base}/api/kpis?days=7`, { headers: { "x-test-user": "admin" } });
+    expect(response.status).toBe(200);
+    expect(state.storage.getAssets).not.toHaveBeenCalled();
+    expect((await response.json()).assets.total).toBe(0);
   });
   it("continues enforcing sign-in and executive role boundaries", async () => {
     expect((await get("", "")).status).toBe(401);

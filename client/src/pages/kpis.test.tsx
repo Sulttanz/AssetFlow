@@ -1,0 +1,115 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import KpiDashboard from "./kpis";
+import { LanguageProvider } from "@/hooks/use-language";
+
+const state = vi.hoisted(() => ({
+  data: undefined as any, options: {} as any, disabled: new Set<string>(),
+  request: vi.fn(), refetch: vi.fn(), error: false,
+}));
+vi.mock("@/hooks/use-modules", () => ({ useModules: () => ({
+  isModuleEnabled: (name: string) => !state.disabled.has(name),
+}) }));
+vi.mock("@/components/layout/header", () => ({
+  default: ({ title, children }: any) => <header><h1>{title}</h1>{children}</header>,
+}));
+vi.mock("@tanstack/react-query", () => ({ useQuery: (options: unknown) => {
+  state.options = options;
+  return { data: state.data, isLoading: false, isError: state.error, isFetching: false, refetch: state.refetch };
+} }));
+vi.mock("@/lib/queryClient", () => ({ apiRequest: (...args: unknown[]) => state.request(...args) }));
+
+beforeEach(() => {
+  state.disabled.clear();
+  state.error = false;
+  localStorage.removeItem("assetflow-language");
+  state.data = {
+    presence: { activeUsersNow: 3 },
+    incidents: {
+      open: 4, overdue: 1, dueSoon: 2, avgResolutionHours: 3, slaCompliance: 75,
+      slaEligible: 4, slaMet: 3, resolvedInPeriod: 6, createdInPeriod: 10,
+      createdPreviousPeriod: 5, byPriority: { P1: 1, P2: 3, P3: 0, P4: 0 },
+    },
+    serviceRequests: {
+      open: 8, pending: 5, inProgress: 3, overdue: 2, completedTotal: 15,
+      completedInPeriod: 7, slaEligible: 5, slaWithin: 4, slaBreached: 1,
+      slaCompliance: 80, byStatus: { submitted: 5, approved: 0, inProcurement: 3, completed: 15 },
+    },
+    assets: { total: 6, utilization: 50, utilizationDenominator: 4, inMaintenance: 0,
+      retired: 2, expiringWarranty30: 1, expiringWarranty60: 1, expiringWarranty90: 2,
+      byStatus: { assigned: 2, available: 2, maintenance: 0, retired: 2 } },
+    problems: { open: 1, unresolved: 2, investigating: 1, knownErrors: 1, avgAgeOpenDays: 2,
+      repeatProblems: 0, resolvedThisMonth: 1, total: 3 },
+    changes: { total: 4, successRate: 50, emergencyPct: 25, pendingApprovals: 1,
+      thisMonth: 1, failed: 1, byStatus: { draft: 0, submitted: 1, approved: 0,
+        rejected: 0, requested: 0, in_progress: 0, completed: 1, failed: 1, cancelled: 1 } },
+  };
+  state.request.mockReset().mockResolvedValue({ json: async () => state.data });
+});
+afterEach(() => { cleanup(); localStorage.removeItem("assetflow-language"); window.history.replaceState({}, "", "/"); });
+
+describe("KPI Dashboard metric scope and controls", () => {
+  it("shows real service-request metrics independently from incidents with valid tracker links", () => {
+    render(<KpiDashboard />);
+    expect(screen.getByText("Incident KPIs")).toBeTruthy();
+    const requests = screen.getByRole("region", { name: "Service Request KPIs" });
+    expect(within(requests).getByText("8")).toBeTruthy();
+    expect(within(requests).getByText("7")).toBeTruthy();
+    expect(within(requests).getByText("80%")).toBeTruthy();
+    expect(within(requests).getByRole("link", { name: "Request Tracker" }).getAttribute("href")).toBe("/service-requests/tracker");
+    expect(screen.getAllByRole("link").some(link => link.getAttribute("href") === "/incidents/tracker")).toBe(true);
+    expect(screen.queryByText("Open Tickets")).toBeNull();
+    expect(screen.queryByText(/outside SLA timeframe/)).toBeNull();
+    expect(screen.queryByText("FCR Rate")).toBeNull();
+    expect(screen.getByText("2 / 4 · In-service assets assigned")).toBeTruthy();
+  });
+  it.each([7, 30, 90])("uses a distinct cache and backend window for %i days", async days => {
+    render(<KpiDashboard />);
+    fireEvent.click(screen.getByRole("button", { name: `${days}d` }));
+    expect(state.options.queryKey).toEqual(["/api/kpis", { days }]);
+    await state.options.queryFn();
+    expect(state.request).toHaveBeenLastCalledWith("GET", `/api/kpis?days=${days}`);
+    expect(screen.getByRole("button", { name: `${days}d` }).getAttribute("aria-pressed")).toBe("true");
+  });
+  it("hides zero breakdown rows without changing totals or SLA denominators", () => {
+    render(<KpiDashboard />);
+    expect(screen.getByTestId("service-request-status-approved")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Hide zero rows" }));
+    expect(screen.queryByTestId("service-request-status-approved")).toBeNull();
+    expect(screen.getByTestId("service-request-status-completed").textContent).toContain("15");
+    const requests = screen.getByRole("region", { name: "Service Request KPIs" });
+    expect(within(requests).getByText("80%")).toBeTruthy();
+    expect(within(requests).getByText(/SLA sample.*4.*5/)).toBeTruthy();
+    expect(within(requests).getByText("8")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Hide zero rows" }));
+    expect(screen.getByTestId("service-request-status-approved")).toBeTruthy();
+  });
+  it("does not label an unavailable session read as a measured live count", () => {
+    state.data.presence = { activeUsersNow: 0, available: false };
+    render(<KpiDashboard />);
+    expect(screen.getByText("Session count temporarily unavailable.")).toBeTruthy();
+  });
+  it("renders no-SLA data as unavailable rather than false 0% compliance", () => {
+    state.data.serviceRequests.slaCompliance = null;
+    state.data.serviceRequests.slaEligible = 0;
+    render(<KpiDashboard />);
+    const requests = screen.getByRole("region", { name: "Service Request KPIs" });
+    expect(within(requests).queryByText("0%")).toBeNull();
+    expect(within(requests).getByText("—")).toBeTruthy();
+  });
+  it("respects module visibility and translates the request metrics in Arabic RTL", () => {
+    state.disabled.add("asset_management");
+    localStorage.setItem("assetflow-language", "ar");
+    render(<LanguageProvider><KpiDashboard /></LanguageProvider>);
+    expect(screen.queryByText("Asset KPIs")).toBeNull();
+    expect(screen.getByRole("region", { name: "مؤشرات طلبات الخدمة" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "إخفاء الصفوف ذات القيمة صفر" })).toBeTruthy();
+    expect(document.documentElement.dir).toBe("rtl");
+  });
+  it("keeps a loaded snapshot visible if a background refresh fails", () => {
+    state.error = true;
+    render(<KpiDashboard />);
+    expect(screen.getByText("Showing the last loaded snapshot. Refresh failed; retrying automatically.")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Service Request KPIs" })).toBeTruthy();
+  });
+});

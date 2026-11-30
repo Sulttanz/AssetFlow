@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
+import { dashboardArabic } from "@/lib/dashboard-translations";
 
 export type Language = "en" | "ar";
 const LANGUAGE_KEY = "assetflow-language";
 
 const arabic: Record<string, string> = {
+  ...dashboardArabic,
   "Search locations": "البحث في المواقع",
   "Search departments": "البحث في الأقسام",
   "Search name, code, address, city, or manager...": "ابحث بالاسم أو الرمز أو العنوان أو المدينة أو المدير...",

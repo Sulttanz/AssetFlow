@@ -11,7 +11,7 @@ export async function getServiceRequestMetrics(
   const result = await pool.query<Record<string, unknown>>(`
     WITH request_rows AS (
       SELECT *,
-        CASE WHEN lower(btrim(fulfillment_status)) IN ('cancelled', 'rejected')
+        CASE WHEN lower(btrim(fulfillment_status)) IN ('completed', 'cancelled', 'rejected')
           THEN lower(btrim(fulfillment_status))
           WHEN completed_at IS NOT NULL THEN 'completed'
           ELSE lower(coalesce(nullif(btrim(fulfillment_stage), ''), fulfillment_status))

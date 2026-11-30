@@ -84,6 +84,7 @@ import { registerSystemUpdateExecutionRoutes } from "./system-update-execution-r
 import { registerProfileRoutes } from "./profile-routes";
 import { getServiceRequestMetrics } from "./dashboard-service-requests";
 import { getSignedInPresence } from "./dashboard-presence";
+import { getIncidentMetrics } from "./dashboard-incidents";
 
 // Column order is part of the import format; both template and export use it.
 const assetSpreadsheetColumns = [
@@ -5869,7 +5870,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const contractThrough = new Date(now);
       contractThrough.setDate(contractThrough.getDate() + 30);
       const contractThroughDate = toDateInputValue(contractThrough);
-      const slaRiskThrough = new Date(now.getTime() + 4 * 60 * 60 * 1000);
       const [assetEnabled, cmdbEnabled, itsmEnabled, projectsEnabled] = await Promise.all([
         isFeatureEnabled("asset_management"), isFeatureEnabled("cmdb"), isFeatureEnabled("itsm"),
         isFeatureEnabled("project_management"),
@@ -5880,12 +5880,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         serverCounts,
         activeApplications,
         configurationFileCount,
-        incidentPriorityCounts,
+        incidentMetrics,
         serviceRequestCounts,
-        resolutionSla,
         pendingApprovalCount,
-        slaDueSoonCount,
-        slaBreachedCount,
         financialCounts,
         accessExpiryCounts,
         criticalityCounts,
@@ -5911,34 +5908,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
           lower(${configurationDocuments.documentType}) LIKE '%config%'
           OR lower(${configurationDocuments.originalName}) ~ '\\.(conf|ini|txt)$'
         `) : [],
-        itsmEnabled ? db.select({
-          P1: sql<number>`count(*) FILTER (WHERE ${incidents.priority} = 'P1' AND lower(${incidents.status}) NOT IN ('resolved', 'closed', 'cancelled'))::int`,
-          P2: sql<number>`count(*) FILTER (WHERE ${incidents.priority} = 'P2' AND lower(${incidents.status}) NOT IN ('resolved', 'closed', 'cancelled'))::int`,
-          P3: sql<number>`count(*) FILTER (WHERE ${incidents.priority} = 'P3' AND lower(${incidents.status}) NOT IN ('resolved', 'closed', 'cancelled'))::int`,
-          P4: sql<number>`count(*) FILTER (WHERE ${incidents.priority} = 'P4' AND lower(${incidents.status}) NOT IN ('resolved', 'closed', 'cancelled'))::int`,
-        }).from(incidents) : [],
+        itsmEnabled ? getIncidentMetrics(now, reportingFrom) : {} as Awaited<ReturnType<typeof getIncidentMetrics>>,
         itsmEnabled ? getServiceRequestMetrics(now, reportingFrom) : null,
-        itsmEnabled ? db.select({
-          withinSla: sql<number>`count(*) FILTER (WHERE ${incidents.resolvedAt} <= ${incidents.resolveDueAt})::int`,
-          breached: sql<number>`count(*) FILTER (WHERE ${incidents.resolvedAt} > ${incidents.resolveDueAt})::int`,
-        }).from(incidents).where(and(
-          sql`${incidents.resolvedAt} IS NOT NULL`,
-          sql`${incidents.resolveDueAt} IS NOT NULL`,
-          reportingFrom ? sql`${incidents.resolvedAt} >= ${reportingFrom} AND ${incidents.resolvedAt} <= ${now}` : undefined,
-        )) : [],
         itsmEnabled ? db.select({ total: sql<number>`count(*)::int` }).from(changeApprovals)
           .innerJoin(changes, eq(changeApprovals.changeId, changes.id)).where(and(
           isNull(changeApprovals.removedAt),
           or(isNull(changeApprovals.decision), eq(changeApprovals.decision, "pending")),
           sql`lower(${changes.status}) NOT IN ('completed', 'failed', 'cancelled', 'rejected', 'closed')`,
-        )) : [],
-        itsmEnabled ? db.select({ total: sql<number>`count(*)::int` }).from(incidents).where(and(
-          sql`lower(${incidents.status}) NOT IN ('resolved', 'closed', 'cancelled')`,
-          sql`${incidents.resolveDueAt} IS NOT NULL AND ${incidents.resolveDueAt} > ${now} AND ${incidents.resolveDueAt} <= ${slaRiskThrough}`,
-        )) : [],
-        itsmEnabled ? db.select({ total: sql<number>`count(*)::int` }).from(incidents).where(and(
-          sql`lower(${incidents.status}) NOT IN ('resolved', 'closed', 'cancelled')`,
-          sql`${incidents.resolveDueAt} IS NOT NULL AND ${incidents.resolveDueAt} <= ${now}`,
         )) : [],
         assetEnabled ? db.select({
           hardwareAssetValuation: sql<number>`COALESCE(SUM(CASE WHEN lower(${assets.type}) <> 'software' THEN COALESCE(${assets.currentBookValue}, ${assets.currentValue}, ${assets.purchasePrice}, 0) ELSE 0 END), 0)::float8`,
@@ -5955,6 +5931,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           P2: sql<number>`count(*) FILTER (WHERE upper(${cmdbApplications.criticalityRating}) = 'P2')::int`,
           P3: sql<number>`count(*) FILTER (WHERE upper(${cmdbApplications.criticalityRating}) = 'P3')::int`,
           P4: sql<number>`count(*) FILTER (WHERE upper(${cmdbApplications.criticalityRating}) = 'P4')::int`,
+          Other: sql<number>`count(*) FILTER (WHERE upper(coalesce(${cmdbApplications.criticalityRating}, '')) NOT IN ('P1', 'P2', 'P3', 'P4'))::int`,
         }).from(cmdbApplications).where(sql`lower(${cmdbApplications.status}) = 'active'`) : [],
         assetEnabled ? db.select({ total: sql<number>`count(*)::int` }).from(employees).where(and(
           eq(employees.status, "disabled"),
@@ -5983,6 +5960,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }).from(changeApprovals).innerJoin(changes, eq(changeApprovals.changeId, changes.id)).where(and(
           isNull(changeApprovals.removedAt),
           or(isNull(changeApprovals.decision), eq(changeApprovals.decision, "pending")),
+          sql`lower(${changes.status}) NOT IN ('completed', 'failed', 'cancelled', 'rejected', 'closed')`,
         )).orderBy(desc(changes.createdAt)).limit(8) : [],
         assetEnabled ? db.select({
           id: employeeAccessRights.id,
@@ -6006,7 +5984,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
           sql`${contracts.endDate} IS NOT NULL AND ${contracts.endDate} >= ${today}::date AND ${contracts.endDate} <= ${contractThroughDate}::date`,
         )) : [];
 
-      const incidentsByPriority = incidentPriorityCounts[0] ?? { P1: 0, P2: 0, P3: 0, P4: 0 };
+      const incidentsByPriority = {
+        P1: Number(incidentMetrics.priorityP1) || 0, P2: Number(incidentMetrics.priorityP2) || 0,
+        P3: Number(incidentMetrics.priorityP3) || 0, P4: Number(incidentMetrics.priorityP4) || 0,
+        Other: Number(incidentMetrics.priorityOther) || 0,
+      };
       const seats = financialCounts[0] ?? { hardwareAssetValuation: 0, usedSeats: 0, totalSeats: 0 };
       const attentionQueue = [
         ...pendingOffboardings.map(item => ({
@@ -6049,14 +6031,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         serviceDesk: {
           openIncidentsByPriority: incidentsByPriority,
           pendingCabApprovals: pendingApprovalCount[0]?.total ?? 0,
-          slaDueSoonCount: slaDueSoonCount[0]?.total ?? 0,
-          slaBreachedCount: slaBreachedCount[0]?.total ?? 0,
-          resolutionSla: resolutionSla[0] ?? { withinSla: 0, breached: 0 },
+          slaDueSoonCount: Number(incidentMetrics.dueSoon) || 0,
+          slaBreachedCount: Number(incidentMetrics.overdue) || 0,
+          resolutionSla: { withinSla: Number(incidentMetrics.slaWithin) || 0, breached: Number(incidentMetrics.slaBreached) || 0 },
         },
         serviceRequests: serviceRequestCounts,
         itam: {
           hardwareAssetValuation: seats.hardwareAssetValuation,
-          softwareSeatUtilization: seats.totalSeats > 0 ? Math.min(100, Math.round((seats.usedSeats / seats.totalSeats) * 100)) : 0,
+          softwareSeatUtilization: seats.totalSeats > 0 ? Math.round((seats.usedSeats / seats.totalSeats) * 100) : null,
+          usedSeats: seats.usedSeats,
+          totalSeats: seats.totalSeats,
           contractsExpiring30Days: contractCount?.total ?? 0,
         },
         accessExpiry: accessExpiryCounts[0] ?? { valid: 0, expiring: 0, expired: 0 },
@@ -12550,37 +12534,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       ]);
       if (!itsmEnabled) return sendFeatureNotEnabled(res, "itsm");
 
-      const in30 = new Date(now.getTime() + 30 * 86400000);
-      const in60 = new Date(now.getTime() + 60 * 86400000);
-      const in90 = new Date(now.getTime() + 90 * 86400000);
-
-      const [incidentResult, serviceRequestResult, presence, assets, problems, changeSummary] = await Promise.all([
-        pool.query<Record<string, unknown>>(`
-          SELECT
-            count(*) FILTER (WHERE lower(status) NOT IN ('resolved', 'closed', 'cancelled'))::int AS "open",
-            count(*) FILTER (WHERE lower(status) NOT IN ('resolved', 'closed', 'cancelled') AND resolve_due_at IS NOT NULL AND resolve_due_at < $1)::int AS "overdue",
-            count(*) FILTER (WHERE lower(status) NOT IN ('resolved', 'closed', 'cancelled') AND resolve_due_at > $1 AND resolve_due_at <= $2)::int AS "dueSoon",
-            count(*) FILTER (WHERE resolved_at >= $3 AND resolved_at <= $1)::int AS "resolvedInPeriod",
-            count(*) FILTER (WHERE created_at >= $3 AND created_at <= $1)::int AS "createdInPeriod",
-            count(*) FILTER (WHERE created_at >= $4 AND created_at < $3)::int AS "createdPreviousPeriod",
-            avg(extract(epoch FROM (resolved_at - created_at)) / 3600.0)
-              FILTER (WHERE resolved_at >= $3 AND resolved_at <= $1 AND resolved_at >= created_at) AS "avgResolutionHours",
-            count(*) FILTER (WHERE resolved_at >= $3 AND resolved_at <= $1 AND resolve_due_at IS NOT NULL)::int AS "slaEligible",
-            count(*) FILTER (WHERE resolved_at >= $3 AND resolved_at <= $1 AND resolve_due_at IS NOT NULL AND resolved_at <= resolve_due_at)::int AS "slaWithin",
-            count(*) FILTER (WHERE resolved_at >= $3 AND resolved_at <= $1 AND resolve_due_at IS NOT NULL AND resolved_at > resolve_due_at)::int AS "slaBreached",
-            count(*) FILTER (WHERE upper(priority) IN ('P1', 'CRITICAL', 'URGENT') AND lower(status) NOT IN ('resolved', 'closed', 'cancelled'))::int AS "priorityP1",
-            count(*) FILTER (WHERE upper(priority) IN ('P2', 'HIGH') AND lower(status) NOT IN ('resolved', 'closed', 'cancelled'))::int AS "priorityP2",
-            count(*) FILTER (WHERE upper(priority) IN ('P3', 'MEDIUM') AND lower(status) NOT IN ('resolved', 'closed', 'cancelled'))::int AS "priorityP3",
-            count(*) FILTER (WHERE upper(priority) IN ('P4', 'LOW') AND lower(status) NOT IN ('resolved', 'closed', 'cancelled'))::int AS "priorityP4"
-          FROM incidents
-        `, [now, new Date(now.getTime() + 4 * 60 * 60 * 1000), reportingFrom, previousFrom]),
+      const [incidentResult, serviceRequestResult, presence, assets, problems, changeSummary, pendingVotes] = await Promise.all([
+        getIncidentMetrics(now, reportingFrom, previousFrom),
         getServiceRequestMetrics(now, reportingFrom, previousFrom),
         getSignedInPresence(now),
         assetEnabled ? storage.getAssets() : Promise.resolve([]),
         storage.getProblems(),
         storage.getChangeReportSummary(startOfMonth),
+        pool.query<{ total: number }>(`
+          SELECT count(*)::int AS total
+          FROM change_approvals a INNER JOIN changes c ON c.id = a.change_id
+          WHERE a.removed_at IS NULL AND (a.decision IS NULL OR a.decision = 'pending')
+            AND lower(c.status) NOT IN ('completed', 'failed', 'cancelled', 'rejected', 'closed')
+        `),
       ]);
-      const incidentMetrics = incidentResult.rows[0] ?? {};
+      const incidentMetrics = incidentResult;
       const countValue = (value: unknown) => {
         const parsed = Number(value ?? 0);
         return Number.isFinite(parsed) ? parsed : 0;
@@ -12597,8 +12565,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const utilization = activeAssets.length > 0 ? Math.round((assignedA / activeAssets.length) * 100) : 0;
       const expiringWarranty = (daysAhead: number) => activeAssets.filter(asset => {
         if (!asset.warrantyExpiry) return false;
-        const expiry = new Date(asset.warrantyExpiry);
-        return Number.isFinite(expiry.getTime()) && expiry >= now && expiry <= new Date(now.getTime() + daysAhead * 86400000);
+        const expiry = toDateInputValue(asset.warrantyExpiry);
+        return Boolean(expiry) && expiry >= toDateInputValue(now) &&
+          expiry <= toDateInputValue(new Date(now.getTime() + daysAhead * 86400000));
       }).length;
       const expW30 = expiringWarranty(30);
       const expW60 = expiringWarranty(60);
@@ -12652,6 +12621,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             P2: countValue(incidentMetrics.priorityP2),
             P3: countValue(incidentMetrics.priorityP3),
             P4: countValue(incidentMetrics.priorityP4),
+            Other: countValue(incidentMetrics.priorityOther),
           },
         },
         serviceRequests: serviceRequestResult,
@@ -12680,7 +12650,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           total: changeSummary.total,
           successRate,
           emergencyPct,
-          pendingApprovals: changeSummary.pendingApprovals,
+          pendingApprovals: Number(pendingVotes.rows[0]?.total) || 0,
           thisMonth: changeSummary.thisMonth,
           failed: changeSummary.failed,
           byStatus: {

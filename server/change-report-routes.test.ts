@@ -18,7 +18,9 @@ const store = vi.hoisted(() => ({
 }));
 
 vi.mock("./storage", () => ({ storage: store }));
-vi.mock("./db", () => ({ db: {} }));
+vi.mock("./db", () => ({ db: {}, pool: { query: async (query: string) => ({
+  rows: query.includes("FROM change_approvals") ? [{ total: 4 }] : [],
+}) } }));
 vi.mock("./auth", () => ({
   setupAuth: (app: express.Express) => app.use((req: express.Request, _res: express.Response, next: express.NextFunction) => {
     req.user = { id: "report-tester" } as express.Request["user"];
@@ -215,17 +217,20 @@ describe("change report and KPI endpoints", () => {
     return response.json();
   }
 
-  it("returns KPI totals, status counts, monthly totals, rates, and active explicit pending votes", async () => {
+  it("returns complete KPI status counts, excludes cancellations from success rate, and counts actionable pending votes", async () => {
     const result = await getJson("/api/kpis");
 
     expect(result.changes).toEqual({
       total: 9,
-      successRate: 33,
+      successRate: 50,
       emergencyPct: 22,
-      pendingApprovals: 2,
+      pendingApprovals: 4,
       thisMonth: 4,
       failed: 1,
       byStatus: {
+        draft: 1,
+        submitted: 1,
+        rejected: 1,
         requested: 1,
         approved: 1,
         in_progress: 1,

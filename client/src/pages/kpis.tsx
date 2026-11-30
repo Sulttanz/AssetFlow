@@ -34,7 +34,7 @@ interface KpiData {
     resolvedInPeriod: number;
     createdInPeriod: number;
     createdPreviousPeriod: number;
-    byPriority: { P1: number; P2: number; P3: number; P4: number };
+    byPriority: { P1: number; P2: number; P3: number; P4: number; Other?: number };
   };
   assets: {
     total: number;
@@ -49,6 +49,7 @@ interface KpiData {
   };
   problems: {
     open: number;
+    unresolved: number;
     investigating: number;
     knownErrors: number;
     avgAgeOpenDays: number | null;
@@ -172,8 +173,8 @@ export default function KpiDashboard() {
   return (
     <div className="flex-1 overflow-y-auto bg-background">
       <Header
-        title="KPI Dashboard"
-        description="Key performance indicators across all ITSM modules"
+        title={t("KPI Dashboard")}
+        description={t("Operational performance at a glance")}
         showAddButton={false}
       >
         <div className="flex min-w-0 flex-col gap-2 text-start">
@@ -206,7 +207,7 @@ export default function KpiDashboard() {
           : "We could not retrieve the current operational snapshot. Try again in a moment.")}</p>}
 
         {/* ── Headline row ───────────────────────────────────────────────── */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4">
           <KpiCard
             icon={Ticket}
              label="Open incidents"
@@ -230,11 +231,11 @@ export default function KpiDashboard() {
           {itsmEnabled && (
             <KpiCard
               icon={AlertTriangle}
-              label="Open Problems"
-              value={kpi?.problems.open ?? null}
+              label="Unresolved problems"
+              value={kpi?.problems.unresolved ?? null}
               accent="bg-orange-50 text-orange-600"
               loading={isLoading}
-              valueClass={kpi?.problems.open ? (kpi.problems.open > 3 ? "text-red-500" : "text-amber-500") : "text-green-600"}
+              valueClass={kpi?.problems.unresolved ? (kpi.problems.unresolved > 3 ? "text-red-500" : "text-amber-500") : "text-green-600"}
                sub="Current total · all dates"
             />
           )}
@@ -333,6 +334,7 @@ export default function KpiDashboard() {
                        { label: "P2", key: "P2", color: "bg-orange-400" },
                        { label: "P3", key: "P3", color: "bg-yellow-400" },
                        { label: "P4", key: "P4", color: "bg-gray-300" },
+                       { label: "Other", key: "Other", color: "bg-slate-400" },
                     ].map(({ label, key, color }) => {
                        const count = kpi?.incidents.byPriority[key as keyof KpiData["incidents"]["byPriority"]] ?? 0;
                        const total = kpi?.incidents.open ?? 0;
@@ -410,7 +412,7 @@ export default function KpiDashboard() {
               accent="bg-red-50 text-red-600"
               valueClass={kpi?.assets.expiringWarranty30 ? "text-red-500" : "text-green-600"}
               loading={isLoading}
-              sub={kpi ? `${kpi.assets.expiringWarranty60} in 60d · ${kpi.assets.expiringWarranty90} in 90d` : undefined}
+              sub={<span>{t("Cumulative warranty expiries")}: {kpi?.assets.expiringWarranty60 ?? "—"} / 60d · {kpi?.assets.expiringWarranty90 ?? "—"} / 90d</span>}
             />
             <KpiCard
               icon={PackageCheck}
@@ -450,9 +452,7 @@ export default function KpiDashboard() {
               )}
             </div>
           </div>
-        </div>
-
-        }
+        </div>}
         {/* ── Problems section ────────────────────────────────────────────── */}
         {itsmEnabled && (
           <div className="rounded-xl border overflow-hidden">
@@ -465,6 +465,7 @@ export default function KpiDashboard() {
                 accent="bg-orange-50 text-orange-600"
                 valueClass={kpi?.problems.open ? (kpi.problems.open > 3 ? "text-red-500" : "text-amber-500") : "text-green-600"}
                 loading={isLoading}
+                sub="Current status: open"
               />
               <KpiCard
                 icon={Zap}
@@ -484,7 +485,7 @@ export default function KpiDashboard() {
               />
               <KpiCard
                 icon={Clock}
-                label="Avg. Age (Open)"
+                label="Avg. Age (Unresolved)"
                 value={kpi?.problems.avgAgeOpenDays !== null && kpi?.problems.avgAgeOpenDays !== undefined ? `${kpi.problems.avgAgeOpenDays}d` : null}
                 accent="bg-amber-50 text-amber-600"
                 valueClass={statusColor(kpi?.problems.avgAgeOpenDays ?? null, { good: 7, warn: 14 }, false)}
@@ -493,12 +494,12 @@ export default function KpiDashboard() {
               />
               <KpiCard
                 icon={Activity}
-                 label="Repeat Problems"
+                 label="Multiple linked records"
                 value={kpi?.problems.repeatProblems ?? null}
                 accent="bg-rose-50 text-rose-600"
                 valueClass={kpi?.problems.repeatProblems ? "text-rose-500" : "text-green-600"}
                 loading={isLoading}
-                 sub="Problems with more than one linked incident"
+                 sub="Problems linked to multiple incidents or tickets"
               />
               <KpiCard
                 icon={CheckCircle2}
@@ -557,12 +558,12 @@ export default function KpiDashboard() {
               />
               <KpiCard
                 icon={Clock}
-                label="Pending Approvals"
+                label="Pending CAB votes"
                 value={kpi?.changes.pendingApprovals ?? null}
                 accent="bg-amber-50 text-amber-600"
                 valueClass={kpi?.changes.pendingApprovals ? "text-amber-500" : "text-green-600"}
                 loading={isLoading}
-                sub={kpi?.changes.pendingApprovals ? "Awaiting decision" : "All resolved ✓"}
+                sub="Active votes on non-terminal changes"
               />
               <KpiCard
                 icon={AlertTriangle}
