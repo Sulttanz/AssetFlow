@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { SearchablePicker } from "@/components/access-governance/searchable-picker";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
@@ -21,6 +22,10 @@ type IncidentOptions = {
   users: { id: string; name: string }[];
   managedAssignmentGroups: { id: number; name: string }[];
   requesterUsers?: { id: string; name: string; email: string }[];
+  requesterEmployees?: {
+    id: string; employeeId: string | null; name: string; email: string | null;
+    department: string | null; position: string; linkedUserId: string | null;
+  }[];
 };
 
 const inputClass = "h-11 rounded-xl border-[#d8e2e2] bg-white/80 px-3.5 text-sm shadow-none placeholder:text-[#829496] focus-visible:ring-[#327a78]";
@@ -58,8 +63,7 @@ export default function NewIncidentPage() {
   const [assetId, setAssetId] = useState("");
   const [attachments, setAttachments] = useState<File[]>([]);
   const [assignmentGroup, setAssignmentGroup] = useState("");
-  const [requestedForId, setRequestedForId] = useState("");
-  const [requestedForSearch, setRequestedForSearch] = useState("");
+  const [requestedForEmployeeId, setRequestedForEmployeeId] = useState("");
   const [validationError, setValidationError] = useState("");
   const options = useQuery<IncidentOptions>({
     queryKey: [staffIntake ? "/api/incidents/options" : "/api/portal/incidents/options", user?.id, projectId, projectScope],
@@ -100,7 +104,7 @@ export default function NewIncidentPage() {
     mutationFn: async (payload: {
       title: string; description: string; priority?: "P1" | "P2" | "P3" | "P4";
       urgency?: string; impact?: string; projectId: string | null; slaPolicyId?: string | null; assignmentGroup?: string | null;
-      requesterId?: string; assigneeId?: string | null; incidentCatalogItemId?: string | null; assetId?: string | null; scope?: "global" | "project";
+      requesterId?: string; requestedForEmployeeId?: string; assigneeId?: string | null; incidentCatalogItemId?: string | null; assetId?: string | null; scope?: "global" | "project";
     }) => (await apiRequest("POST", "/api/incidents", payload)).json(),
     onSuccess: async (incident: { id: string; incidentNumber?: string }) => {
       const uploadErrors: string[] = [];
@@ -157,7 +161,7 @@ export default function NewIncidentPage() {
       incidentCatalogItemId,
       assetId: assetId || null,
       ...(staffIntake ? { priority, urgency, impact, assignmentGroup: assignmentGroup.trim() || null } : {}),
-      ...(staffIntake && requestedForId ? { requesterId: requestedForId } : {}),
+      ...(staffIntake && requestedForEmployeeId ? { requestedForEmployeeId } : {}),
     });
   }
 
@@ -177,12 +181,23 @@ export default function NewIncidentPage() {
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#e5efea] text-[#39736d]"><LifeBuoy className="h-5 w-5" /></span>
             <div><h2 className="font-semibold tracking-[-.02em]">Issue details</h2><p className="mt-1 text-sm text-[#768987]">Include clear symptoms so responders can start with the right context.</p></div>
           </div>
-          {staffIntake && <Field label="Requested for / Affected user" hint="Search by name or email when logging this incident on someone's behalf.">
-            <Input type="search" value={requestedForSearch} onChange={event => setRequestedForSearch(event.target.value)} placeholder="Search users…" className={inputClass} />
-            <SearchableSelect className={selectClass} value={requestedForId} onChange={event => setRequestedForId(event.target.value)}>
-              <option value="">Me ({user?.username ?? "current user"})</option>
-              {(options.data?.requesterUsers ?? []).filter(person => `${person.name} ${person.email}`.toLowerCase().includes(requestedForSearch.toLowerCase())).map(person => <option key={person.id} value={person.id}>{person.name} · {person.email}</option>)}
-            </SearchableSelect>
+          {staffIntake && <Field label="Requested for / Affected user" hint="Choose an active employee, or leave blank to record this incident for yourself.">
+            <SearchablePicker
+              value={requestedForEmployeeId}
+              onChange={setRequestedForEmployeeId}
+              ariaLabel="Requested for / Affected user"
+              placeholder={`Me (${user?.username ?? "current user"}) · Search employees`}
+              searchPlaceholder="Search employees by name, ID, email, or department…"
+              emptyMessage="No active employees match this search."
+              clearable
+              clearLabel="Record for myself"
+              testId="incident-requested-for-picker"
+              options={(options.data?.requesterEmployees ?? []).map(employee => ({
+                value: employee.id,
+                label: employee.name,
+                description: [employee.employeeId, employee.email, employee.department, employee.position].filter(Boolean).join(" · "),
+              }))}
+            />
           </Field>}
           <Field label="Incident type" hint={selectedCatalog?.description ?? "Choose the closest service or issue category."}>
             <SearchableSelect className={selectClass} value={incidentCatalogItemId} onChange={event => setIncidentCatalogItemId(event.target.value)} required>

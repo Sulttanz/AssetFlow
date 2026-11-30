@@ -39,6 +39,7 @@ export const catalogRequestInput = z.object({
   description: z.string().trim().max(10000).optional(),
   title: z.string().trim().min(1).max(200).optional(),
   requesterId: z.string().uuid().optional(),
+  requestedForEmployeeId: z.string().trim().min(1).max(200).optional(),
   projectId: z.string().uuid().nullable().optional(),
   cost: z.number().finite().min(0).optional(),
   requestedQuantity: z.number().int().min(1).max(10000).optional(),

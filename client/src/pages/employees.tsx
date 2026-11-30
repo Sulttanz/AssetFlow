@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import Header from "@/components/layout/header";
 import EmployeeForm from "@/components/employees/employee-form";
 import EmployeeOffboardingDialog from "@/components/employees/employee-offboarding-dialog";
-import { Edit, Eye, KeyRound, Trash2, Upload, UserCheck, UserX, Users } from "lucide-react";
+import { Archive, Edit, Eye, KeyRound, Upload, UserCheck, UserX, Users } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
@@ -31,14 +31,30 @@ import {
 
 const ITEMS_PER_PAGE = 10;
 
-type BulkDeleteResult = {
+type BulkArchiveResult = {
   requested: number;
-  deletedCount: number;
+  archivedCount: number;
   skippedCount: number;
-  deleted: Array<{ id: string; employeeId: string | null; name: string }>;
+  archived: Array<{ id: string; employeeId: string | null; name: string; archivedDate: string }>;
   skipped: Array<{ id: string; employeeId: string | null; name: string; reason: string }>;
   missingCount: number;
 };
+
+function isEmployeeHistory(employee: EmployeeWithDetails) {
+  const status = (employee.status ?? "").trim().toLowerCase();
+  const extra = employee as EmployeeWithDetails & { archivedAt?: string | null; deletedAt?: string | null; isArchived?: boolean; isDeleted?: boolean };
+  return status !== "active" || Boolean(employee.offboardedDate) || Boolean(extra.archivedAt || extra.deletedAt || extra.isArchived || extra.isDeleted);
+}
+
+function employeeStatusLabel(employee: EmployeeWithDetails) {
+  const status = (employee.status ?? "").trim().toLowerCase();
+  if (status === "active" && isEmployeeHistory(employee)) return "Offboarded";
+  if (status === "disabled") return "Disabled";
+  if (status === "archived" || status === "deleted") return "Archived";
+  if (status === "terminated" || status === "offboarded") return "Offboarded";
+  if (status === "inactive") return "Inactive";
+  return status ? status.replace(/[_-]+/g, " ").replace(/\b\w/g, letter => letter.toUpperCase()) : "Inactive";
+}
 
 export default function Employees() {
   const { user } = useAuth();
@@ -59,7 +75,7 @@ export default function Employees() {
   const [employeeView, setEmployeeView] = useState<"active" | "disabled">("active");
   const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<Set<string>>(new Set());
   const [isBulkDeleteConfirmOpen, setIsBulkDeleteConfirmOpen] = useState(false);
-  const [bulkDeleteResult, setBulkDeleteResult] = useState<BulkDeleteResult | null>(null);
+  const [bulkDeleteResult, setBulkDeleteResult] = useState<BulkArchiveResult | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const { toast } = useToast();
 
@@ -90,7 +106,7 @@ export default function Employees() {
   const bulkDeleteMutation = useMutation({
     mutationFn: async (employeeIds: string[]) => {
       const response = await apiRequest("POST", "/api/employees/bulk-delete", { employeeIds });
-      return response.json() as Promise<BulkDeleteResult>;
+      return response.json() as Promise<BulkArchiveResult>;
     },
     onSuccess: result => {
       queryClient.invalidateQueries({ queryKey: ["/api/employees"] });
@@ -99,23 +115,25 @@ export default function Employees() {
       setSelectedEmployeeIds(new Set());
       setIsBulkDeleteConfirmOpen(false);
       setBulkDeleteResult(result);
+      setEmployeeView("disabled");
+      setCurrentPage(1);
       toast({
-        title: `${result.deletedCount} employee${result.deletedCount === 1 ? "" : "s"} deleted`,
+        title: `${result.archivedCount} employee${result.archivedCount === 1 ? "" : "s"} archived`,
         description: result.skippedCount
-          ? `${result.skippedCount} employee${result.skippedCount === 1 ? " was" : "s were"} kept because linked records must be retained.`
-          : "The selected unlinked employee records were removed.",
-        variant: result.deletedCount === 0 && result.skippedCount > 0 ? "destructive" : "default",
+          ? `${result.skippedCount} employee${result.skippedCount === 1 ? " was" : "s were"} already in history or could not be found.`
+          : "Their accounts and historical links remain intact.",
+        variant: result.archivedCount === 0 && result.skippedCount > 0 ? "destructive" : "default",
       });
     },
     onError: (error: Error) => toast({
-      title: "Could not delete employees",
+      title: "Could not archive employees",
       description: error.message,
       variant: "destructive",
     }),
   });
 
   const scopedEmployees = employees?.filter(employee =>
-    employeeView === "disabled" ? employee.status === "disabled" : employee.status !== "disabled",
+    employeeView === "disabled" ? isEmployeeHistory(employee) : !isEmployeeHistory(employee),
   ) ?? [];
   const filteredEmployees = scopedEmployees.filter(employee => {
     const searchLower = searchQuery.toLowerCase();
@@ -244,14 +262,14 @@ export default function Employees() {
             >
               <TabsList className="grid h-auto w-full max-w-xl grid-cols-2 gap-1 p-1">
                 <TabsTrigger value="active" className="h-auto min-h-10 gap-1 whitespace-normal px-2 py-2 text-xs sm:gap-2 sm:text-sm">
-                  Active Employees <Badge variant="secondary">{employees?.filter(employee => employee.status !== "disabled").length ?? 0}</Badge>
+                  Active Employees <Badge variant="secondary">{employees?.filter(employee => !isEmployeeHistory(employee)).length ?? 0}</Badge>
                 </TabsTrigger>
                 <TabsTrigger value="disabled" className="h-auto min-h-10 gap-1 whitespace-normal px-2 py-2 text-xs sm:gap-2 sm:text-sm">
-                  Disabled / Offboarded History <Badge variant="secondary">{employees?.filter(employee => employee.status === "disabled").length ?? 0}</Badge>
+                  Disabled / Offboarding History <Badge variant="secondary">{employees?.filter(isEmployeeHistory).length ?? 0}</Badge>
                 </TabsTrigger>
               </TabsList>
               <TabsContent value={employeeView} className="mt-4">
-            {canDeleteEmployees && selectedEmployeeIds.size > 0 && (
+            {canDeleteEmployees && employeeView === "active" && selectedEmployeeIds.size > 0 && (
               <div className="mb-3 flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="text-sm font-medium">
                   {selectedEmployeeIds.size} employee{selectedEmployeeIds.size === 1 ? "" : "s"} selected
@@ -264,8 +282,8 @@ export default function Employees() {
                   disabled={bulkDeleteMutation.isPending}
                   onClick={() => setIsBulkDeleteConfirmOpen(true)}
                 >
-                  <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  Delete Selected
+                  <Archive className="h-4 w-4" aria-hidden="true" />
+                  Archive Selected
                 </Button>
               </div>
             )}
@@ -329,12 +347,19 @@ export default function Employees() {
                           {employee.departmentDetails?.name || employee.department || "-"}
                         </TableCell>
                         <TableCell className="whitespace-nowrap px-2 py-1.5">
+                          {isEmployeeHistory(employee) ? (
+                            <div className="grid justify-items-start gap-1">
                           <Badge
-                            variant={employee.status === "disabled" ? "secondary" : "default"}
-                            title={employee.status === "disabled" ? `Offboarded ${employee.offboardedDate ? formatDateDisplay(employee.offboardedDate) : ""}${employee.offboardedReason ? ` · ${employee.offboardedReason}` : ""}` : "Active employee"}
+                            variant="secondary"
+                            title={`${employeeStatusLabel(employee)}${employee.offboardedDate ? ` · ${formatDateDisplay(employee.offboardedDate)}` : ""}${employee.offboardedReason ? ` · ${employee.offboardedReason}` : ""}`}
                           >
-                            {employee.status === "disabled" ? "Disabled" : "Active"}
+                            {employeeStatusLabel(employee)}
                           </Badge>
+                              <span className="text-xs text-muted-foreground">
+                                {employee.offboardedDate ? `Since ${formatDateDisplay(employee.offboardedDate)}` : "Date not recorded"}
+                              </span>
+                            </div>
+                          ) : <Badge variant="default">Active</Badge>}
                         </TableCell>
                         <TableCell className="whitespace-nowrap px-2 py-1.5" onClick={event => event.stopPropagation()}>
                           <div className="flex flex-wrap items-center justify-end gap-1">
@@ -372,7 +397,7 @@ export default function Employees() {
                             >
                               <KeyRound className="h-3.5 w-3.5 2xl:mr-1" /><span className="hidden 2xl:inline">Manage Access</span>
                             </Button>}
-                            {employee.status !== "disabled" && canApproveOffboarding && (
+                            {!isEmployeeHistory(employee) && canApproveOffboarding && (
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -385,7 +410,7 @@ export default function Employees() {
                                 <UserX className="h-3.5 w-3.5 2xl:mr-1" /><span className="hidden 2xl:inline">Offboard</span>
                               </Button>
                             )}
-                            {employee.status === "disabled" && canManageEmployees && (
+                            {isEmployeeHistory(employee) && canManageEmployees && (
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -481,7 +506,7 @@ export default function Employees() {
             {viewedEmployee && (
               <dl className="grid min-w-0 grid-cols-1 gap-x-5 gap-y-4 text-sm sm:grid-cols-2">
                 <div className="min-w-0"><dt className="text-xs font-medium text-muted-foreground">Employee ID</dt><dd className="mt-1 break-all font-medium">{viewedEmployee.employeeId || "—"}</dd></div>
-                <div className="min-w-0"><dt className="text-xs font-medium text-muted-foreground">Status</dt><dd className="mt-1"><Badge variant={viewedEmployee.status === "disabled" ? "secondary" : "default"}>{viewedEmployee.status === "disabled" ? "Disabled" : "Active"}</Badge></dd></div>
+                <div className="min-w-0"><dt className="text-xs font-medium text-muted-foreground">Status</dt><dd className="mt-1"><Badge variant={isEmployeeHistory(viewedEmployee) ? "secondary" : "default"}>{employeeStatusLabel(viewedEmployee)}</Badge></dd></div>
                 <div className="min-w-0"><dt className="text-xs font-medium text-muted-foreground">Email</dt><dd className="mt-1 break-words">{viewedEmployee.email || "—"}</dd></div>
                 <div className="min-w-0"><dt className="text-xs font-medium text-muted-foreground">Mobile</dt><dd className="mt-1 break-words">{viewedEmployee.mobile || "—"}</dd></div>
                 <div className="min-w-0"><dt className="text-xs font-medium text-muted-foreground">Phone</dt><dd className="mt-1 break-words">{viewedEmployee.phone || "—"}</dd></div>
@@ -489,7 +514,7 @@ export default function Employees() {
                 <div className="min-w-0"><dt className="text-xs font-medium text-muted-foreground">Job title</dt><dd className="mt-1 break-words">{viewedEmployee.position || "—"}</dd></div>
                 <div className="min-w-0"><dt className="text-xs font-medium text-muted-foreground">Location</dt><dd className="mt-1 break-words">{viewedEmployee.locationDetails?.name || "—"}</dd></div>
                 <div className="min-w-0"><dt className="text-xs font-medium text-muted-foreground">Start date</dt><dd className="mt-1">{viewedEmployee.startDate ? formatDateDisplay(viewedEmployee.startDate) : "—"}</dd></div>
-                {viewedEmployee.status === "disabled" && <div className="min-w-0 sm:col-span-2"><dt className="text-xs font-medium text-muted-foreground">Offboarding details</dt><dd className="mt-1 break-words">{[viewedEmployee.offboardedDate ? formatDateDisplay(viewedEmployee.offboardedDate) : null, viewedEmployee.offboardedReason].filter(Boolean).join(" · ") || "No additional details"}</dd></div>}
+                {isEmployeeHistory(viewedEmployee) && <div className="min-w-0 sm:col-span-2"><dt className="text-xs font-medium text-muted-foreground">Disabled / archive history</dt><dd className="mt-1 break-words">{[viewedEmployee.offboardedDate ? formatDateDisplay(viewedEmployee.offboardedDate) : null, viewedEmployee.offboardedReason].filter(Boolean).join(" · ") || "Date or details not recorded"}</dd></div>}
               </dl>
             )}
             <DialogFooter className="flex-col-reverse gap-2 sm:flex-row">
@@ -579,9 +604,9 @@ export default function Employees() {
         <Dialog open={isBulkDeleteConfirmOpen} onOpenChange={setIsBulkDeleteConfirmOpen}>
           <DialogContent className="w-[calc(100vw-2rem)] max-w-lg">
             <DialogHeader>
-              <DialogTitle>Delete selected employees?</DialogTitle>
+              <DialogTitle>Archive selected employees?</DialogTitle>
               <DialogDescription>
-                Unlinked employee profiles will be permanently deleted. Employees with booking, asset, access, or other protected history will be kept and listed after the check.
+                Employees will leave the active directory and appear in Disabled / Offboarding History. Accounts, custody, tickets, and audit links are preserved. This does not run the formal offboarding checklist.
               </DialogDescription>
             </DialogHeader>
             <div className="max-h-48 overflow-y-auto rounded-md border p-3 text-sm">
@@ -601,12 +626,12 @@ export default function Employees() {
               </Button>
               <Button
                 type="button"
-                variant="destructive"
+                variant="outline"
                 className="w-full sm:w-auto"
                 disabled={bulkDeleteMutation.isPending || selectedEmployeeIds.size === 0}
                 onClick={() => bulkDeleteMutation.mutate(Array.from(selectedEmployeeIds))}
               >
-                {bulkDeleteMutation.isPending ? "Checking and deleting…" : "Confirm Delete"}
+                {bulkDeleteMutation.isPending ? "Archiving employees…" : "Confirm Archive"}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -614,14 +639,25 @@ export default function Employees() {
         <Dialog open={Boolean(bulkDeleteResult)} onOpenChange={open => { if (!open) setBulkDeleteResult(null); }}>
           <DialogContent className="w-[calc(100vw-2rem)] max-w-2xl">
             <DialogHeader>
-              <DialogTitle>Employee deletion results</DialogTitle>
+              <DialogTitle>Employee archive results</DialogTitle>
               <DialogDescription>
-                {bulkDeleteResult?.deletedCount ?? 0} deleted · {bulkDeleteResult?.skippedCount ?? 0} kept because linked records require retention.
+                {bulkDeleteResult?.archivedCount ?? 0} archived · {bulkDeleteResult?.skippedCount ?? 0} already in history or not found.
               </DialogDescription>
             </DialogHeader>
+            {bulkDeleteResult?.archived.length ? (
+              <div className="max-h-[50dvh] space-y-2 overflow-y-auto">
+                <h3 className="text-sm font-semibold">Archived employees</h3>
+                {bulkDeleteResult.archived.map(employee => (
+                  <div key={employee.id} className="rounded-md border p-3 text-sm">
+                    <p className="font-medium">{employee.name}{employee.employeeId ? ` · ${employee.employeeId}` : ""}</p>
+                    <p className="mt-1 text-muted-foreground">Archived {formatDateDisplay(employee.archivedDate)}</p>
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {bulkDeleteResult?.skipped.length ? (
               <div className="max-h-[50dvh] space-y-2 overflow-y-auto">
-                <h3 className="text-sm font-semibold">Employees kept</h3>
+                <h3 className="text-sm font-semibold">Not changed</h3>
                 {bulkDeleteResult.skipped.map(employee => (
                   <div key={employee.id} className="rounded-md border p-3 text-sm">
                     <p className="font-medium">{employee.name}{employee.employeeId ? ` · ${employee.employeeId}` : ""}</p>
@@ -629,7 +665,7 @@ export default function Employees() {
                   </div>
                 ))}
               </div>
-            ) : <p className="text-sm text-muted-foreground">All selected employee profiles had no retained records.</p>}
+            ) : null}
             <DialogFooter>
               <Button type="button" onClick={() => setBulkDeleteResult(null)}>Done</Button>
             </DialogFooter>

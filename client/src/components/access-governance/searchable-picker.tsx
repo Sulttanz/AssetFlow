@@ -63,8 +63,8 @@ export function SearchablePicker({
           className={cn("w-full justify-between font-normal", className)}
           disabled={disabled ?? triggerProps?.disabled}
         >
-          <span className="truncate text-left">{selected?.label ?? placeholder}</span>
-          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+          <span className="min-w-0 truncate text-start">{selected?.label ?? placeholder}</span>
+          <ChevronsUpDown className="ms-2 h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[var(--radix-popover-trigger-width)] min-w-0 max-w-[calc(100vw-2rem)] p-0">
@@ -81,7 +81,7 @@ export function SearchablePicker({
                     setOpen(false);
                   }}
                 >
-                  <Check className="mr-2 h-4 w-4 opacity-0" />
+                  <Check className="me-2 h-4 w-4 opacity-0" />
                   <span className="text-muted-foreground">{clearLabel}</span>
                 </CommandItem>
               )}
@@ -94,7 +94,7 @@ export function SearchablePicker({
                     setOpen(false);
                   }}
                 >
-                  <Check className={cn("mr-2 h-4 w-4", value === option.value ? "opacity-100" : "opacity-0")} />
+                  <Check className={cn("me-2 h-4 w-4", value === option.value ? "opacity-100" : "opacity-0")} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{option.label}</span>
                     {option.description && <span className="block truncate text-xs text-muted-foreground">{option.description}</span>}

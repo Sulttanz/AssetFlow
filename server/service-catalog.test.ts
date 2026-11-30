@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { canManageServiceCatalog, catalogDecisionInput, serviceApprovalRoles, structuredCatalogInput, validateCatalogValues, type CatalogField } from "@shared/service-catalog";
+import { canManageServiceCatalog, catalogDecisionInput, catalogRequestInput, serviceApprovalRoles, structuredCatalogInput, validateCatalogValues, type CatalogField } from "@shared/service-catalog";
 import { isPersonaApiAllowed, isPersonaPageAllowed } from "@shared/personas";
 import { assertAdditiveMigration } from "./startup-migrations";
 
@@ -12,7 +12,7 @@ const mock = vi.hoisted(() => {
   const state = { role: "end_user", employeeId: "employee-1" as string | null, selects: [] as any[][], filters: [] as any[], inserts: [] as any[], updates: [] as any[] };
   const query = (rows: any[]) => {
     const q: any = {
-      from: () => q, innerJoin: () => q, leftJoin: () => q, orderBy: () => q, for: () => q,
+      from: () => q, innerJoin: () => q, leftJoin: () => q, orderBy: () => q, for: () => q, limit: () => q,
       where: (condition: any) => { state.filters.push(condition); return q; },
       returning: () => q, onConflictDoNothing: () => q,
       then: (resolve: any, reject: any) => Promise.resolve(rows).then(resolve, reject),
@@ -35,6 +35,7 @@ const mock = vi.hoisted(() => {
   return { state, db };
 });
 vi.mock("./db", () => ({ db: mock.db }));
+vi.mock("./module-access", () => ({ isFeatureEnabled: async () => true }));
 vi.mock("./storage", () => ({ storage: {
   getUserRoles: async () => [{ name: mock.state.role }],
   getUserPermissions: async () => mock.state.role === "admin" ? ["system_admin"] : [],
@@ -78,6 +79,10 @@ describe("structured catalog policy", () => {
   });
   it("keeps submitted answers typed, allows optional false, and preserves calendar dates", () => {
     expect(validateCatalogValues(fields, answers)).toEqual(answers);
+    expect(catalogRequestInput.parse({
+      fieldValues: answers,
+      requestedForEmployeeId: "11111111-1111-4111-8111-111111111111",
+    }).requestedForEmployeeId).toBe("11111111-1111-4111-8111-111111111111");
   });
   it.each([
     { tier: "Unknown" }, { reason: "" }, { needed: "2026-02-30" }, { needed: "31-12-2026" },
@@ -203,6 +208,23 @@ describe("catalog HTTP workflow", () => {
       title: "Requested software for project team", targetFulfillmentDate: "2027-10-21",
       approvalStatus: "pending", customFieldValues: answers,
     });
+  });
+  it("stores a selected employee reference for catalog requests even when they have no account", async () => {
+    mock.state.role = "it_agent";
+    const requestedForEmployeeId = "33333333-3333-4333-8333-333333333333";
+    mock.state.selects.push([item], [{ fulfillmentTeam: "IT" }], [{ id: requestedForEmployeeId }], []);
+    const response = await request("/api/service-catalog/items/item-1/request", "POST", {
+      fieldValues: answers,
+      requestedForEmployeeId,
+    });
+    expect(response.status).toBe(201);
+    expect((await response.json()).request).toMatchObject({
+      requestedForEmployeeId,
+      requesterId: "viewer",
+      creatorId: "viewer",
+    });
+    expect(mock.state.inserts.find(row => row.table === "service_requests")?.values)
+      .toMatchObject({ requestedForEmployeeId, requesterId: "viewer" });
   });
   it.each(["end_user", "it_agent", "auditor"])("denies %s approval and management APIs", async role => {
     mock.state.role = role;

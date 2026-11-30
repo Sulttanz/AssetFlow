@@ -5,7 +5,7 @@ import { and, asc, eq, getTableColumns, inArray, ne, or, sql } from "drizzle-orm
 import { z } from "zod";
 import {
   auditLogs, catalogItems, consumables, dropdownOptions, projects, projectManagers, projectTeamMembers, projectTasks,
-  serviceCatalogItems, serviceRequestActivities, serviceRequests, serviceRequestsApprovals, users,
+  employees, serviceCatalogItems, serviceRequestActivities, serviceRequests, serviceRequestsApprovals, users,
 } from "@shared/schema";
 import {
   canManageServiceCatalog, catalogDecisionInput, catalogRequestInput, serviceApprovalRoles,
@@ -14,6 +14,7 @@ import {
 import { db } from "./db";
 import { storage } from "./storage";
 import { personaRolesForUser } from "@shared/personas";
+import { isFeatureEnabled } from "./module-access";
 export { catalogMutationError } from "@shared/service-catalog";
 
 type Viewer = { id: string; employeeId: string | null; roles: { name: string }[]; permissions: string[] };
@@ -109,7 +110,21 @@ export const catalogRequestHandler = handle(async (req, res, user) => {
     if (item.projectId && selectedProjectId !== item.projectId)
       throw new CatalogError(400, "This catalog service is scoped to a different project");
     const values = validateCatalogValues(item.customFieldsSchema, input.fieldValues);
-    const requesterId = input.requesterId ?? user.id;
+    let requestedForEmployeeId: string | null = input.requestedForEmployeeId ?? null;
+    let requesterId = input.requesterId ?? user.id;
+    if (requestedForEmployeeId) {
+      if (!await isFeatureEnabled("asset_management"))
+        throw new CatalogError(403, "Employee directory access is not enabled");
+      const canSubmitForEmployee = canManageServiceCatalog(user) ||
+        personaRolesForUser(user).includes("it_agent") || user.permissions.includes("ticket_manage");
+      if (!canSubmitForEmployee) throw new CatalogError(403, "Only IT staff may submit on behalf of an employee");
+      const [employee] = await tx.select({ id: employees.id }).from(employees)
+        .where(and(eq(employees.id, requestedForEmployeeId), eq(employees.status, "active")));
+      if (!employee) throw new CatalogError(400, "Requested-for employee must be active");
+      const [linkedUser] = await tx.select({ id: users.id }).from(users)
+        .where(and(eq(users.employeeId, employee.id), eq(users.isActive, true))).limit(1);
+      requesterId = linkedUser?.id ?? user.id;
+    }
     if (requesterId !== user.id) {
       if (!canManageServiceCatalog(user) && !personaRolesForUser(user).includes("it_agent") && !user.permissions.includes("ticket_manage"))
         throw new CatalogError(403, "Only IT staff may submit on behalf of another employee");
@@ -122,7 +137,7 @@ export const catalogRequestHandler = handle(async (req, res, user) => {
     const [request] = await tx.insert(serviceRequests).values({
       requestNumber: `SR-${randomUUID().slice(0, 8).toUpperCase()}`,
       title: input.title ?? item.title, description: input.description || item.description || `Requested service: ${item.title}`,
-      requesterId, creatorId: user.id, catalogItemId: item.id, serviceCatalogItemId: item.id,
+      requesterId, requestedForEmployeeId, creatorId: user.id, catalogItemId: item.id, serviceCatalogItemId: item.id,
       projectId: selectedProjectId, cost: input.cost ?? 0, requestedQuantity: input.requestedQuantity ?? 1,
       targetFulfillmentDate: input.targetFulfillmentDate ?? null,
       customFieldValues: values, catalogSchemaSnapshot: item.customFieldsSchema,

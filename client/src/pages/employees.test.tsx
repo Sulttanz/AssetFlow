@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Employees from "./employees";
 import { applyMobileTableLayout } from "@/lib/mobile-table-layout";
@@ -90,7 +90,7 @@ describe("Employees page import action", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: previousWidth });
   });
 
-  it("selects all filtered employees and asks for confirmation before bulk delete", () => {
+  it("selects filtered employees and confirms archive instead of deleting history", () => {
     mocks.employees = [
       { id: "employee-1", employeeId: "EMP-1", firstName: "Avery", lastName: "Morgan", email: null, department: "IT", position: "Analyst", status: "active" },
       { id: "employee-2", employeeId: "EMP-2", firstName: "Sam", lastName: "Lee", email: null, department: "IT", position: "Engineer", status: "active" },
@@ -99,11 +99,36 @@ describe("Employees page import action", () => {
     render(<Employees />);
     fireEvent.click(screen.getByRole("checkbox", { name: "Select all filtered employees" }));
     expect(screen.getByText("2 employees selected")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Delete Selected" }));
-    expect(screen.getByRole("heading", { name: "Delete selected employees?" })).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Archive Selected" }));
+    expect(screen.getByRole("heading", { name: "Archive selected employees?" })).not.toBeNull();
+    expect(screen.getByText(/Accounts, custody, tickets, and audit links are preserved/)).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Archive" }));
     expect(mocks.mutations.some(mutation =>
       mutation.mock.calls.some(([ids]) => JSON.stringify(ids) === JSON.stringify(["employee-1", "employee-2"])),
     )).toBe(true);
+  });
+
+  it("keeps legacy inactive, archived, and offboarded employees out of Active and in history", async () => {
+    mocks.employees = [
+      { id: "active", employeeId: "EMP-A", firstName: "Active", lastName: "Person", position: "Analyst", status: "active", offboardedDate: null },
+      { id: "disabled", employeeId: "EMP-D", firstName: "Disabled", lastName: "Person", position: "Analyst", status: "disabled", offboardedDate: "2026-05-01", offboardedReason: "Left company" },
+      { id: "archived", employeeId: "EMP-X", firstName: "Archived", lastName: "Person", position: "Analyst", status: "archived", offboardedDate: "2026-05-02" },
+      { id: "legacy", employeeId: "EMP-I", firstName: "Legacy", lastName: "Inactive", position: "Analyst", status: "inactive" },
+      { id: "dated", employeeId: "EMP-O", firstName: "Date", lastName: "Only", position: "Analyst", status: "active", offboardedDate: "2026-05-03" },
+    ];
+
+    render(<Employees />);
+    expect(screen.getByTestId("employee-row-active")).not.toBeNull();
+    expect(screen.queryByTestId("employee-row-disabled")).toBeNull();
+    const activeTab = screen.getByRole("tab", { name: /Active Employees/ });
+    activeTab.focus();
+    fireEvent.keyDown(activeTab, { key: "ArrowRight", code: "ArrowRight" });
+    await waitFor(() => expect(screen.getByRole("tab", { name: /Disabled \/ Offboarding History/ }).getAttribute("data-state")).toBe("active"));
+    expect(screen.getByTestId("employee-row-disabled")).not.toBeNull();
+    expect(screen.getByTestId("employee-row-archived")).not.toBeNull();
+    expect(screen.getByTestId("employee-row-legacy")).not.toBeNull();
+    expect(screen.getByTestId("employee-row-dated")).not.toBeNull();
+    expect(screen.getByText("Archived")).not.toBeNull();
+    expect(screen.getByText("Since 03-05-2026")).not.toBeNull();
   });
 });

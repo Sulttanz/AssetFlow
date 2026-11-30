@@ -109,6 +109,15 @@ describe("on-prem startup migrations", () => {
     expect(migration).toMatch(/CREATE INDEX IF NOT EXISTS maintenance_records_vendor_idx/i);
   });
 
+  it("accepts the idempotent requested-for employee links for incidents and service requests", async () => {
+    const migration = await readFile("migrations/onprem/20261221_requested_for_employee_references.sql", "utf8");
+    expect(() => assertAdditiveMigration(migration, "20261221_requested_for_employee_references.sql")).not.toThrow();
+    expect(migration).toMatch(/ALTER TABLE incidents\s+ADD COLUMN IF NOT EXISTS requested_for_employee_id varchar\s+REFERENCES employees\(id\) ON DELETE SET NULL/i);
+    expect(migration).toMatch(/ALTER TABLE service_requests\s+ADD COLUMN IF NOT EXISTS requested_for_employee_id varchar\s+REFERENCES employees\(id\) ON DELETE SET NULL/i);
+    expect(migration).toMatch(/CREATE INDEX IF NOT EXISTS incidents_requested_for_employee_idx/i);
+    expect(migration).toMatch(/CREATE INDEX IF NOT EXISTS service_requests_requested_for_employee_idx/i);
+  });
+
   it("reports a blocked migration with a credential-safe startup failure signal", async () => {
     tempDirectory = await mkdtemp(path.join(os.tmpdir(), "onprem-migration-failure-test-"));
     const filename = "20261208_blocked_upgrade.sql";

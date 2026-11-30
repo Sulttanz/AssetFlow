@@ -3,7 +3,7 @@ import express from "express";
 import type { Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as s from "@shared/schema";
 import { db, pool } from "./db";
@@ -165,7 +165,7 @@ describe.runIf(enabled)("UI mutation HTTP and persistence verification", () => {
     expect(invalid.errors).toEqual(expect.arrayContaining([expect.objectContaining({ path: "email" })]));
   });
 
-  it("bulk deletes unlinked employees and reports employees protected by booking history", async () => {
+  it("archives employee profiles without detaching accounts or deleting booking history", async () => {
     const freeEmployee = await request("POST", "/api/employees", {
       firstName: "Unlinked",
       lastName: "Bulk Delete",
@@ -202,19 +202,19 @@ describe.runIf(enabled)("UI mutation HTTP and persistence verification", () => {
     });
     expect(result).toMatchObject({
       requested: 2,
-      deletedCount: 1,
-      skippedCount: 1,
-      deleted: [expect.objectContaining({ id: freeEmployee.id })],
-      skipped: [expect.objectContaining({
-        id: bookedEmployee.id,
-        reason: expect.stringContaining("asset_bookings (1)"),
-      })],
+      archivedCount: 2,
+      skippedCount: 0,
+      archived: [
+        expect.objectContaining({ id: freeEmployee.id }),
+        expect.objectContaining({ id: bookedEmployee.id }),
+      ],
     });
-    expect(await db.select().from(s.employees).where(eq(s.employees.id, freeEmployee.id))).toHaveLength(0);
-    expect(await db.select().from(s.employees).where(eq(s.employees.id, bookedEmployee.id))).toHaveLength(1);
+    const archivedRows = await db.select({ id: s.employees.id, status: s.employees.status, offboardedDate: s.employees.offboardedDate }).from(s.employees).where(inArray(s.employees.id, [freeEmployee.id, bookedEmployee.id]));
+    expect(archivedRows).toHaveLength(2);
+    expect(archivedRows.every(row => row.status === "archived" && row.offboardedDate)).toBe(true);
     expect(await db.select().from(s.assetBookings).where(eq(s.assetBookings.id, booking.id))).toHaveLength(1);
     expect(await db.select({ employeeId: s.users.employeeId }).from(s.users).where(eq(s.users.id, actorId)))
-      .toEqual([{ employeeId: null }]);
+      .toEqual([{ employeeId: freeEmployee.id }]);
   });
 
   it("normalizes legacy blank emails idempotently without changing real addresses", async () => {
@@ -249,12 +249,17 @@ describe.runIf(enabled)("UI mutation HTTP and persistence verification", () => {
     }, 201);
     contractId = contract.id;
 
+    const affectedEmployee = await request("POST", "/api/employees", {
+      firstName: "Affected", lastName: "Employee", position: "Analyst", employeeId: `${suffix}-affected`,
+    }, 201);
+    employeeIds.push(affectedEmployee.id);
     const incident = await request("POST", "/api/incidents", {
       title: `Mutation test incident ${suffix}`, description: "Disposable incident workflow verification.",
       priority: "P2", urgency: "high", impact: "medium", category: "Network", projectId,
+      requestedForEmployeeId: affectedEmployee.id,
     }, 201);
     incidentId = incident.id;
-    expect(incident.status).toBe("New");
+    expect(incident).toMatchObject({ status: "New", requestedForEmployeeId: affectedEmployee.id });
 
     const group = await request("POST", "/api/assignment-groups", {
       name: `Network ${suffix}`, description: "Disposable assignment group.",

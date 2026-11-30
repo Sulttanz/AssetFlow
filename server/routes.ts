@@ -1768,7 +1768,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [projectRows, userRows, employeeRows] = await Promise.all([
         isFeatureEnabled("project_management").then(enabled => enabled ? db.select({ id: projects.id, name: projects.name }).from(projects) : []),
         db.select({ id: users.id, username: users.username, firstName: users.firstName, lastName: users.lastName, email: users.email }).from(users),
-        isFeatureEnabled("asset_management").then(enabled => enabled ? db.select({ email: employees.email, phone: employees.phone, mobile: employees.mobile }).from(employees) : []),
+        isFeatureEnabled("asset_management").then(enabled => enabled ? db.select({
+          id: employees.id, firstName: employees.firstName, lastName: employees.lastName,
+          employeeId: employees.employeeId, email: employees.email, department: employees.department,
+          position: employees.position, phone: employees.phone, mobile: employees.mobile,
+        }).from(employees) : []),
       ]);
       const projectNames = new Map(projectRows.map(project => [project.id, project.name]));
       const userDetails = new Map(userRows.map(user => [user.id, {
@@ -1779,6 +1783,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         phone: employee.phone,
         mobile: employee.mobile,
       }]));
+      const employeeDetails = new Map(employeeRows.map(employee => [employee.id, employee]));
       res.json(visibleRows.map(row => ({
         ...row,
         projectName: row.projectId ? projectNames.get(row.projectId) ?? null : null,
@@ -1786,10 +1791,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         creatorEmail: row.creatorId ? userDetails.get(row.creatorId)?.email ?? null : null,
         creatorPhone: row.creatorId ? employeeContacts.get(userDetails.get(row.creatorId)?.email?.toLowerCase() ?? "")?.phone ?? null : null,
         creatorMobile: row.creatorId ? employeeContacts.get(userDetails.get(row.creatorId)?.email?.toLowerCase() ?? "")?.mobile ?? null : null,
-        requesterName: row.requesterId ? userDetails.get(row.requesterId)?.name ?? null : null,
-        requesterEmail: row.requesterId ? userDetails.get(row.requesterId)?.email ?? null : null,
-        requesterPhone: row.requesterId ? employeeContacts.get(userDetails.get(row.requesterId)?.email?.toLowerCase() ?? "")?.phone ?? null : null,
-        requesterMobile: row.requesterId ? employeeContacts.get(userDetails.get(row.requesterId)?.email?.toLowerCase() ?? "")?.mobile ?? null : null,
+        requestedForEmployee: row.requestedForEmployeeId ? employeeDetails.get(row.requestedForEmployeeId) ?? null : null,
+        requesterName: row.requestedForEmployeeId
+          ? employeeDetails.get(row.requestedForEmployeeId)
+            ? `${employeeDetails.get(row.requestedForEmployeeId)!.firstName} ${employeeDetails.get(row.requestedForEmployeeId)!.lastName}`.trim()
+            : row.requesterId ? userDetails.get(row.requesterId)?.name ?? null : null
+          : row.requesterId ? userDetails.get(row.requesterId)?.name ?? null : null,
+        requesterEmail: row.requestedForEmployeeId
+          ? employeeDetails.get(row.requestedForEmployeeId)?.email ?? null
+          : row.requesterId ? userDetails.get(row.requesterId)?.email ?? null : null,
+        requesterPhone: row.requestedForEmployeeId
+          ? employeeDetails.get(row.requestedForEmployeeId)?.phone ?? null
+          : row.requesterId ? employeeContacts.get(userDetails.get(row.requesterId)?.email?.toLowerCase() ?? "")?.phone ?? null : null,
+        requesterMobile: row.requestedForEmployeeId
+          ? employeeDetails.get(row.requestedForEmployeeId)?.mobile ?? null
+          : row.requesterId ? employeeContacts.get(userDetails.get(row.requesterId)?.email?.toLowerCase() ?? "")?.mobile ?? null : null,
         assigneeName: (row.assigneeId || row.assignedToId) ? userDetails.get(row.assigneeId || row.assignedToId!)?.name ?? null : null,
       })));
     } catch (error) {
@@ -1801,7 +1817,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const canManageTickets = await canManageAllTickets(req.user.id);
       const canViewAll = await canViewAllItsmRecords(req.user.id);
-      const [projectRows, userRows, policyRows, incidentRows, requestRows, requesterRows, managedAssignmentGroups, incidentCatalogRows] = await Promise.all([
+      const [projectRows, userRows, policyRows, incidentRows, requestRows, requesterRows, managedAssignmentGroups, incidentCatalogRows, employeeRows] = await Promise.all([
         canManageTickets
           ? isFeatureEnabled("project_management").then(enabled => enabled ? db.select({ id: projects.id, name: projects.name }).from(projects).where(eq(projects.isActive, true)).orderBy(asc(projects.name)) : [])
           : getProjectsAssignedToUser(req.user.id),
@@ -1810,13 +1826,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         db.select({ id: slaPolicies.id, name: slaPolicies.name, priority: slaPolicies.priority, ticketType: slaPolicies.ticketType }).from(slaPolicies).where(eq(slaPolicies.isActive, true)),
         storage.getIncidents(),
         storage.getServiceRequests(),
-        db.select({ id: users.id, username: users.username, firstName: users.firstName, lastName: users.lastName, email: users.email }).from(users).where(eq(users.isActive, true)),
+        db.select({ id: users.id, username: users.username, firstName: users.firstName, lastName: users.lastName, email: users.email, employeeId: users.employeeId }).from(users).where(eq(users.isActive, true)),
         canManageTickets
           ? db.select({ id: assignmentGroups.id, name: assignmentGroups.name }).from(assignmentGroups)
             .where(eq(assignmentGroups.active, true)).orderBy(asc(assignmentGroups.name))
           : Promise.resolve([]),
         canManageTickets
           ? db.select().from(incidentCatalogItems).where(eq(incidentCatalogItems.isActive, true)).orderBy(asc(incidentCatalogItems.name))
+          : Promise.resolve([]),
+        canManageTickets
+          ? isFeatureEnabled("asset_management").then(enabled => enabled ? db.select({
+            id: employees.id, employeeId: employees.employeeId, firstName: employees.firstName,
+            lastName: employees.lastName, email: employees.email, department: employees.department,
+            position: employees.position,
+          }).from(employees).where(eq(employees.status, "active")).orderBy(asc(employees.lastName), asc(employees.firstName)) : [])
           : Promise.resolve([]),
       ]);
       const staffRoleKeys = new Set(["it_agent", "it_manager", "system_admin"]);
@@ -1826,12 +1849,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
           eligibleUsers.set(user.id, { id: user.id, name: [user.firstName, user.lastName].filter(Boolean).join(" ") || user.username });
         }
       }
+      const linkedUserByEmployeeId = new Map<string, string>();
+      for (const person of requesterRows) {
+        if (person.employeeId) linkedUserByEmployeeId.set(person.employeeId, person.id);
+      }
       res.json({
         projects: projectRows,
         users: canManageTickets ? Array.from(eligibleUsers.values()) : [],
         requesterUsers: canViewAll
           ? requesterRows.map(person => ({ id: person.id, name: [person.firstName, person.lastName].filter(Boolean).join(" ") || person.username, email: person.email }))
           : [],
+        requesterEmployees: canManageTickets ? employeeRows.map(employee => ({
+          ...employee,
+          name: `${employee.firstName} ${employee.lastName}`.trim(),
+          linkedUserId: linkedUserByEmployeeId.get(employee.id) ?? null,
+        })) : [],
         incidentCatalog: incidentCatalogRows,
         assignmentGroups: canManageTickets
           ? Array.from(new Set([...managedAssignmentGroups.map(group => group.name), ...incidentRows, ...requestRows].map(row => typeof row === "string" ? row.trim() : row.assignmentGroup?.trim()).filter((group): group is string => Boolean(group))))
@@ -1916,7 +1948,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const intakePermissions = await storage.getUserPermissions(req.user.id);
       const canManageIntake = intakePermissions.some(permission => ["system_admin", "ticket_manage"].includes(permission));
-      const requesterId = canManageIntake ? req.body.requesterId || req.user.id : req.user.id;
+      const requestedForEmployeeId = typeof req.body.requestedForEmployeeId === "string" && req.body.requestedForEmployeeId
+        ? req.body.requestedForEmployeeId
+        : null;
+      let requesterId = canManageIntake ? req.body.requesterId || req.user.id : req.user.id;
+      if (requestedForEmployeeId) {
+        if (!canManageIntake) return res.status(403).json({ message: "Only IT staff may select an affected employee." });
+        if (!await isFeatureEnabled("asset_management")) return sendFeatureNotEnabled(res, "asset_management");
+        const [employee] = await db.select({ id: employees.id }).from(employees)
+          .where(and(eq(employees.id, requestedForEmployeeId), eq(employees.status, "active")));
+        if (!employee) return res.status(400).json({ message: "The selected affected employee is not active or no longer exists." });
+        const [linkedUser] = await db.select({ id: users.id }).from(users)
+          .where(and(eq(users.employeeId, employee.id), eq(users.isActive, true))).limit(1);
+        requesterId = linkedUser?.id ?? req.user.id;
+      }
       if (!(await storage.getUser(requesterId))) return res.status(400).json({ message: "Requested-for user not found" });
       let projectId = typeof req.body.projectId === "string" && req.body.projectId ? req.body.projectId : null;
       if (!canManageIntake) {
@@ -1979,6 +2024,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         assetId,
         creatorId: req.user.id,
         requesterId,
+        requestedForEmployeeId,
         contractId: null,
         isWarrantyExpired: false,
       });
@@ -2245,9 +2291,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
           row.requesterId === req.user.id || canReviewCatalog);
       const [projectRows, userRows, catalogRows, employeeRows] = await Promise.all([
         isFeatureEnabled("project_management").then(enabled => enabled ? db.select({ id: projects.id, name: projects.name }).from(projects) : []),
-        db.select({ id: users.id, username: users.username, firstName: users.firstName, lastName: users.lastName, email: users.email }).from(users),
+        db.select({ id: users.id, username: users.username, firstName: users.firstName, lastName: users.lastName, email: users.email, employeeId: users.employeeId }).from(users),
         db.select({ id: catalogItems.id, name: catalogItems.name, consumableId: catalogItems.consumableId }).from(catalogItems),
-        isFeatureEnabled("asset_management").then(enabled => enabled ? db.select({ email: employees.email, phone: employees.phone, mobile: employees.mobile }).from(employees) : []),
+        isFeatureEnabled("asset_management").then(enabled => enabled ? db.select({
+          id: employees.id, firstName: employees.firstName, lastName: employees.lastName,
+          employeeId: employees.employeeId, email: employees.email, department: employees.department,
+          position: employees.position, phone: employees.phone, mobile: employees.mobile,
+        }).from(employees) : []),
       ]);
       const projectNames = new Map(projectRows.map(row => [row.id, row.name]));
       const userDetails = new Map(userRows.map(user => [user.id, {
@@ -2258,6 +2308,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         phone: employee.phone,
         mobile: employee.mobile,
       }]));
+      const employeeDetails = new Map(employeeRows.map(employee => [employee.id, employee]));
       const catalogNames = new Map(catalogRows.map(row => [row.id, row.name]));
       const catalogConsumables = new Map(catalogRows.map(row => [row.id, row.consumableId]));
       res.json(visible.map(row => ({
@@ -2266,10 +2317,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         projectName: row.projectId ? projectNames.get(row.projectId) ?? null : null,
         catalogItemName: row.catalogItemId ? catalogNames.get(row.catalogItemId) ?? null : null,
         consumableId: row.catalogItemId ? catalogConsumables.get(row.catalogItemId) ?? null : null,
-        requesterName: userDetails.get(row.requesterId)?.name ?? null,
-        requesterEmail: userDetails.get(row.requesterId)?.email ?? null,
-        requesterPhone: employeeContacts.get(userDetails.get(row.requesterId)?.email?.toLowerCase() ?? "")?.phone ?? null,
-        requesterMobile: employeeContacts.get(userDetails.get(row.requesterId)?.email?.toLowerCase() ?? "")?.mobile ?? null,
+        requestedForEmployee: row.requestedForEmployeeId ? employeeDetails.get(row.requestedForEmployeeId) ?? null : null,
+        requesterName: row.requestedForEmployeeId
+          ? employeeDetails.get(row.requestedForEmployeeId)
+            ? `${employeeDetails.get(row.requestedForEmployeeId)!.firstName} ${employeeDetails.get(row.requestedForEmployeeId)!.lastName}`.trim()
+            : userDetails.get(row.requesterId)?.name ?? null
+          : userDetails.get(row.requesterId)?.name ?? null,
+        requesterEmail: row.requestedForEmployeeId
+          ? employeeDetails.get(row.requestedForEmployeeId)?.email ?? null
+          : userDetails.get(row.requesterId)?.email ?? null,
+        requesterPhone: row.requestedForEmployeeId
+          ? employeeDetails.get(row.requestedForEmployeeId)?.phone ?? null
+          : employeeContacts.get(userDetails.get(row.requesterId)?.email?.toLowerCase() ?? "")?.phone ?? null,
+        requesterMobile: row.requestedForEmployeeId
+          ? employeeDetails.get(row.requestedForEmployeeId)?.mobile ?? null
+          : employeeContacts.get(userDetails.get(row.requesterId)?.email?.toLowerCase() ?? "")?.mobile ?? null,
         assigneeName: (row.assigneeId || row.assignedToId) ? userDetails.get(row.assigneeId || row.assignedToId!)?.name ?? null : null,
       })));
     } catch (error) {
@@ -2370,9 +2432,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Submit this service through the Service Catalog so its form and approval policy are validated" });
       }
       const canCreateForOthers = await canViewAllItsmRecords(req.user.id);
-      const requesterId = canCreateForOthers ? req.body.requesterId || req.user.id : req.user.id;
+      const requestedForEmployeeId = typeof req.body.requestedForEmployeeId === "string" && req.body.requestedForEmployeeId
+        ? req.body.requestedForEmployeeId
+        : null;
+      let requesterId = canCreateForOthers ? req.body.requesterId || req.user.id : req.user.id;
+      if (requestedForEmployeeId) {
+        if (!canCreateForOthers) return res.status(403).json({ message: "Only authorized IT staff may select a requested-for employee." });
+        if (!await isFeatureEnabled("asset_management")) return sendFeatureNotEnabled(res, "asset_management");
+        const [employee] = await db.select({ id: employees.id }).from(employees)
+          .where(and(eq(employees.id, requestedForEmployeeId), eq(employees.status, "active")));
+        if (!employee) return res.status(400).json({ message: "The selected requested-for employee is not active or no longer exists." });
+        const [linkedUser] = await db.select({ id: users.id }).from(users)
+          .where(and(eq(users.employeeId, employee.id), eq(users.isActive, true))).limit(1);
+        requesterId = linkedUser?.id ?? req.user.id;
+      }
       if (!(await storage.getUser(requesterId))) return res.status(400).json({ message: "Requested-for user not found" });
-      const parsed = insertServiceRequestSchema.parse({ ...req.body, serviceCatalogItemId: null, customFieldValues: {}, catalogSchemaSnapshot: [], creatorId: req.user.id, requesterId, fulfillmentStatus: "Submitted", fulfillmentStage: "Submitted" });
+      const parsed = insertServiceRequestSchema.parse({
+        ...req.body, serviceCatalogItemId: null, customFieldValues: {}, catalogSchemaSnapshot: [],
+        creatorId: req.user.id, requesterId, requestedForEmployeeId,
+        fulfillmentStatus: "Submitted", fulfillmentStage: "Submitted",
+      });
       if (!canCreateForOthers) {
         const assignedProjects = await getProjectsAssignedToUser(req.user.id);
         if (parsed.projectId && !assignedProjects.some(project => project.id === parsed.projectId)) {
@@ -5104,7 +5183,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const result = await db.transaction(async tx => {
         const [employee] = await tx.select().from(employees).where(eq(employees.id, req.params.id)).for("update");
         if (!employee) throw Object.assign(new Error("Employee not found"), { status: 404 });
-        if (employee.status !== "disabled") throw Object.assign(new Error("Employee is already active"), { status: 409 });
+        if (employee.status.trim().toLowerCase() === "active") throw Object.assign(new Error("Employee is already active"), { status: 409 });
         const [updated] = await tx.update(employees).set({
           status: "active",
           offboardedDate: null,
@@ -5538,66 +5617,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
           firstName: employees.firstName,
           lastName: employees.lastName,
           employeeId: employees.employeeId,
+          status: employees.status,
+          offboardedDate: employees.offboardedDate,
         }).from(employees).where(inArray(employees.id, parsed.data.employeeIds)).for("update");
         const foundIds = new Set(selectedEmployees.map(employee => employee.id));
-        const deleted: Array<{ id: string; employeeId: string | null; name: string }> = [];
+        const archived: Array<{ id: string; employeeId: string | null; name: string; archivedDate: string }> = [];
         const skipped: Array<{ id: string; employeeId: string | null; name: string; reason: string }> = [];
-
-        const fkResult = await tx.execute(sql`
-          SELECT child_namespace.nspname AS child_schema,
-                 child_table.relname AS child_table,
-                 child_column.attname AS child_column,
-                 constraint_row.confdeltype::text AS delete_action
-          FROM pg_constraint constraint_row
-          JOIN pg_class child_table ON child_table.oid = constraint_row.conrelid
-          JOIN pg_namespace child_namespace ON child_namespace.oid = child_table.relnamespace
-          JOIN LATERAL unnest(constraint_row.conkey, constraint_row.confkey) AS key(child_attnum, parent_attnum) ON true
-          JOIN pg_attribute child_column
-            ON child_column.attrelid = constraint_row.conrelid AND child_column.attnum = key.child_attnum
-          JOIN pg_attribute parent_column
-            ON parent_column.attrelid = constraint_row.confrelid AND parent_column.attnum = key.parent_attnum
-          WHERE constraint_row.contype = 'f'
-            AND constraint_row.confrelid = 'employees'::regclass
-            AND child_namespace.nspname = current_schema()
-            AND parent_column.attname = 'id'
-          ORDER BY child_namespace.nspname, child_table.relname, child_column.attname
-        `);
-        const executionRows = <T,>(result: unknown): T[] => {
-          if (Array.isArray(result)) return result as T[];
-          if (result && typeof result === "object" && "rows" in result && Array.isArray((result as { rows?: unknown }).rows)) {
-            return (result as { rows: T[] }).rows;
-          }
-          return [];
-        };
-        const foreignKeys = executionRows<{ child_schema: string; child_table: string; child_column: string; delete_action: string }>(fkResult);
-        // Only known directory links may be detached. A new foreign key must
-        // protect its history by default, even if it declares SET NULL.
-        const detachableReferences = new Set([
-          "users.employee_id",
-          "employees.manager_id",
-          "departments.manager_id",
-          "locations.manager_id",
-        ]);
-        const quoteIdentifier = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
-        const blockersByEmployee = new Map<string, string[]>();
-        const selectedIdList = sql.join(parsed.data.employeeIds.map(id => sql`${id}`), sql`, `);
-        for (const foreignKey of foreignKeys) {
-          const childTable = quoteIdentifier(foreignKey.child_table);
-          const childColumn = quoteIdentifier(foreignKey.child_column);
-          const qualifiedTable = sql.raw(`${quoteIdentifier(foreignKey.child_schema)}.${childTable}`);
-          const countResult = await tx.execute(sql`
-            SELECT ${sql.raw(childColumn)}::text AS employee_id, count(*)::int AS count
-            FROM ${qualifiedTable}
-            WHERE ${sql.raw(childColumn)} IN (${selectedIdList})
-            GROUP BY ${sql.raw(childColumn)}
-          `);
-          for (const row of executionRows<{ employee_id: string; count: number | string }>(countResult)) {
-            if (Number(row.count) <= 0 || detachableReferences.has(`${foreignKey.child_table}.${foreignKey.child_column}`)) continue;
-            const references = blockersByEmployee.get(row.employee_id) ?? [];
-            references.push(`${foreignKey.child_table} (${Number(row.count)})`);
-            blockersByEmployee.set(row.employee_id, references);
-          }
-        }
+        const archivedDate = new Date().toISOString().slice(0, 10);
 
         for (const id of parsed.data.employeeIds) {
           const employee = selectedEmployees.find(candidate => candidate.id === id);
@@ -5606,45 +5632,42 @@ export async function registerRoutes(app: Express): Promise<Server> {
             skipped.push({ id, employeeId: null, name, reason: "Employee was not found." });
             continue;
           }
-
-          const references = blockersByEmployee.get(employee.id) ?? [];
-
-          if (references.length) {
+          if (employee.status.trim().toLowerCase() !== "active") {
             skipped.push({
               id: employee.id,
               employeeId: employee.employeeId,
               name,
-              reason: `Linked records must be retained: ${references.join(", ")}.`,
+              reason: "Employee is already in the disabled or archived history.",
             });
             continue;
           }
 
-          // Clear legacy manager references that predate database foreign keys.
-          await tx.update(employees).set({ managerId: null }).where(eq(employees.managerId, employee.id));
-          await tx.update(departments).set({ managerId: null }).where(eq(departments.managerId, employee.id));
-          await tx.update(locations).set({ managerId: null }).where(eq(locations.managerId, employee.id));
-          // Preserve login accounts while detaching their optional employee profile.
-          await tx.update(users).set({ employeeId: null }).where(eq(users.employeeId, employee.id));
-          await tx.delete(employees).where(eq(employees.id, employee.id));
+          // Archive instead of deleting: all employee links, user accounts, and
+          // historical custody/ticket/audit references remain attached.
+          const [updated] = await tx.update(employees).set({
+            status: "archived",
+            offboardedDate: archivedDate,
+            offboardedReason: "Archived from the employee directory by an administrator; the offboarding checklist was not run.",
+          }).where(eq(employees.id, employee.id)).returning();
           await tx.insert(auditLogs).values({
             userId: req.user?.id ?? null,
-            action: "DELETE",
+            action: "ARCHIVE",
             tableName: "employees",
             recordId: employee.id,
             recordName: name,
-            oldValues: JSON.stringify({ employeeId: employee.employeeId, firstName: employee.firstName, lastName: employee.lastName }),
-            newValues: null,
+            oldValues: JSON.stringify(employee),
+            newValues: JSON.stringify(updated),
             timestamp: new Date(),
             ipAddress: req.ip || null,
             userAgent: req.get("user-agent") || null,
           });
-          deleted.push({ id: employee.id, employeeId: employee.employeeId, name });
+          archived.push({ id: employee.id, employeeId: employee.employeeId, name, archivedDate });
         }
         return {
           requested: parsed.data.employeeIds.length,
-          deletedCount: deleted.length,
+          archivedCount: archived.length,
           skippedCount: skipped.length,
-          deleted,
+          archived,
           skipped,
           missingCount: parsed.data.employeeIds.filter(id => !foundIds.has(id)).length,
         };

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { SearchableSelect } from "@/components/ui/searchable-select";
+import { SearchablePicker } from "@/components/access-governance/searchable-picker";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
 import { ArrowLeft, Check, FilePlus2, Paperclip, RefreshCw, Wrench, X } from "lucide-react";
@@ -29,7 +30,13 @@ type CatalogItem = {
   projectName?: string | null;
   status?: string;
 };
-type RequestOptions = { projects: { id: string; name: string }[]; requesterUsers?: { id: string; name: string; email: string }[] };
+type RequestOptions = {
+  projects: { id: string; name: string }[];
+  requesterEmployees?: {
+    id: string; employeeId: string | null; name: string; email: string | null;
+    department: string | null; position: string; linkedUserId: string | null;
+  }[];
+};
 type CreatedRequest = { id: string; [key: string]: unknown };
 type RequestPayload = {
   title: string;
@@ -40,6 +47,7 @@ type RequestPayload = {
   cost: number;
   requestedQuantity: number;
   requesterId?: string;
+  requestedForEmployeeId?: string;
   fieldValues?: Record<string, string | number | boolean>;
 };
 
@@ -75,8 +83,7 @@ export default function NewServiceRequestPage() {
   const [cost, setCost] = useState("0");
   const [requestedQuantity, setRequestedQuantity] = useState("1");
   const [files, setFiles] = useState<File[]>([]);
-  const [requestedForId, setRequestedForId] = useState("");
-  const [requestedForSearch, setRequestedForSearch] = useState("");
+  const [requestedForEmployeeId, setRequestedForEmployeeId] = useState("");
   const [partialFailure, setPartialFailure] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const catalogQuery = useQuery<CatalogItem[]>({
@@ -99,7 +106,7 @@ export default function NewServiceRequestPage() {
     },
   });
   const optionsQuery = useQuery<RequestOptions>({
-    queryKey: [isEndUser ? "/api/portal/incidents/options" : "/api/incidents/options"],
+    queryKey: [staffIntake || !isEndUser ? "/api/incidents/options" : "/api/portal/incidents/options"],
     queryFn: getQueryFn({ on401: "throw" }),
   });
   const assignedProjects = optionsQuery.data?.projects ?? [];
@@ -219,7 +226,7 @@ export default function NewServiceRequestPage() {
       targetFulfillmentDate: targetDate || null,
       cost: numericCost,
       requestedQuantity: selectedItem?.consumableId ? Math.max(1, Math.floor(Number(requestedQuantity))) : 1,
-      ...(staffIntake && requestedForId ? { requesterId: requestedForId } : {}),
+      ...(staffIntake && requestedForEmployeeId ? { requestedForEmployeeId } : {}),
       ...(catalogItemId ? { fieldValues: submittedValues } : {}),
     });
   }
@@ -244,12 +251,23 @@ export default function NewServiceRequestPage() {
         <Card className="rounded-[22px] border-[#d8e4df] bg-[#fffdfa] shadow-[0_12px_35px_rgba(35,73,70,.05)]">
           <CardContent className="grid gap-5 p-5 sm:p-7">
             <div className="border-b border-[#e5ece8] pb-4"><h2 className="font-semibold tracking-[-.02em]">Request details</h2><p className="mt-1 text-sm text-[#768987]">Tell us what you need and how it will be used.</p></div>
-            {staffIntake && <Field label="Requested for / Affected user" hint="Search by name or email when recording a request on someone's behalf.">
-              <Input type="search" value={requestedForSearch} onChange={event => setRequestedForSearch(event.target.value)} placeholder="Search users…" className={inputClass} />
-              <SearchableSelect className={selectClass} value={requestedForId} onChange={event => setRequestedForId(event.target.value)}>
-                <option value="">Me ({user?.username ?? "current user"})</option>
-                {(optionsQuery.data?.requesterUsers ?? []).filter(person => `${person.name} ${person.email}`.toLowerCase().includes(requestedForSearch.toLowerCase())).map(person => <option key={person.id} value={person.id}>{person.name} · {person.email}</option>)}
-              </SearchableSelect>
+            {staffIntake && <Field label="Requested for / Affected user" hint="Choose an active employee, or leave blank to record this request for yourself.">
+              <SearchablePicker
+                value={requestedForEmployeeId}
+                onChange={setRequestedForEmployeeId}
+                ariaLabel="Requested for / Affected user"
+                placeholder={`Me (${user?.username ?? "current user"}) · Search employees`}
+                searchPlaceholder="Search employees by name, ID, email, or department…"
+                emptyMessage="No active employees match this search."
+                clearable
+                clearLabel="Record for myself"
+                testId="service-request-requested-for-picker"
+                options={(optionsQuery.data?.requesterEmployees ?? []).map(employee => ({
+                  value: employee.id,
+                  label: employee.name,
+                  description: [employee.employeeId, employee.email, employee.department, employee.position].filter(Boolean).join(" · "),
+                }))}
+              />
             </Field>}
             <Field label="Service or catalog item" hint="Choose a service, or leave this as a general request.">
               <SearchableSelect className={selectClass} value={catalogItemId} onChange={event => {
