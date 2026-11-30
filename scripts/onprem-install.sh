@@ -117,6 +117,97 @@ else
 fi
 install -d -o assetflow -g assetflow -m 0750 /var/lib/assetflow
 
+# BEGIN installer update helpers (also exercised with disposable Git repositories).
+update_assetflow_checkout() {
+  LOCAL_CHANGES_STATUS="No local changes or untracked uploads needed stashing."
+  LOCAL_STASH_OID=""
+  local changes exclude_file
+  # Never put the protected environment file (or temporary copies) into Git.
+  if [[ -n "$(git -C "$APP_DIR" ls-files -- '.env' '.env.*')" ]]; then
+    echo "Refusing to stash tracked .env files; remove secrets from Git tracking before updating." >&2
+    return 1
+  fi
+  exclude_file="$(git -C "$APP_DIR" rev-parse --absolute-git-dir)/info/exclude"
+  mkdir -p -- "$(dirname -- "$exclude_file")"
+  # Local-only exclusions also protect installations predating .gitignore.
+  for pattern in '/.env' '/.env.*'; do
+    if ! grep -Fxq -- "$pattern" "$exclude_file" 2>/dev/null; then
+      printf '\n%s\n' "$pattern" >> "$exclude_file"
+    fi
+  done
+  changes="$(git -C "$APP_DIR" status --porcelain --untracked-files=all)"
+  if [[ -n "$changes" ]]; then
+    # Fresh root accounts often have no Git identity; scope this identity to
+    # the stash command instead of changing the operator's Git configuration.
+    git -C "$APP_DIR" -c user.name="AssetFlow installer" -c user.email="installer@localhost" stash push --include-untracked \
+      -m "onprem-install-auto-$(date +%s)"
+    LOCAL_STASH_OID="$(git -C "$APP_DIR" rev-parse refs/stash)"
+    LOCAL_CHANGES_STATUS="Local changes/uploads saved in stash ${LOCAL_STASH_OID}."
+    echo "$LOCAL_CHANGES_STATUS"
+  fi
+  if ! {
+    git -C "$APP_DIR" fetch origin main &&
+    git -C "$APP_DIR" checkout main &&
+    git -C "$APP_DIR" pull --ff-only origin main
+  }; then
+    echo "Git update failed; stopping before rebuilding. ${LOCAL_CHANGES_STATUS}" >&2
+    echo "No local commits were discarded. Resolve the Git/network issue before retrying." >&2
+    return 1
+  fi
+  if [[ -n "$LOCAL_STASH_OID" ]]; then
+    # Do not pop somebody else's stash if another operator changed the stack.
+    if [[ "$(git -C "$APP_DIR" rev-parse refs/stash)" != "$LOCAL_STASH_OID" ]]; then
+      LOCAL_CHANGES_STATUS="WARNING: stash stack changed; local changes/uploads remain saved in ${LOCAL_STASH_OID}; restore manually."
+    elif git -C "$APP_DIR" stash pop --index 'stash@{0}'; then
+      LOCAL_CHANGES_STATUS="Local changes/uploads stashed and restored successfully (including staged changes)."
+    else
+      # pop retains the stash on failure. Remove only the tracked merge result,
+      # not untracked/ignored uploads or .env; all pre-update work stays saved.
+      git -C "$APP_DIR" reset --hard HEAD
+      LOCAL_CHANGES_STATUS="WARNING: local changes/uploads could not be fully restored; saved stash ${LOCAL_STASH_OID} retained. Continuing with clean upstream tracked code."
+    fi
+    echo "$LOCAL_CHANGES_STATUS" >&2
+    if [[ "$LOCAL_CHANGES_STATUS" == WARNING:* ]]; then
+      echo "Inspect: git -C \"$APP_DIR\" stash show --stat \"$LOCAL_STASH_OID\"" >&2
+      echo "Recover manually after review: git -C \"$APP_DIR\" stash apply --index \"$LOCAL_STASH_OID\"" >&2
+    fi
+  fi
+}
+
+print_assetflow_install_summary() {
+  echo
+  echo "============================================================"
+  echo "AssetFlow installation/update completed — health check passed."
+  echo "Target:   ${TLS_SERVER_NAME:-$PRIMARY_IPV4}"
+  echo "Open:     ${OPEN_URL}"
+  echo "Health:   healthy (${HEALTH_URL})"
+  if [[ -n "$ADMIN_PASSWORD" ]]; then
+    echo "Mode:     Fresh administrator setup"
+    echo "Username: admin"
+    echo "Password: ${ADMIN_PASSWORD}"
+    echo "Save this password now; it is not stored in plaintext."
+  else
+    echo "Mode:     Existing installation / update"
+    echo "Admin:    Existing admin password kept unchanged; no password generated or overwritten."
+  fi
+  echo "Service:  systemctl status assetflow"
+  echo "Secrets:  ${ENV_FILE} (root:root, mode 0600)"
+  echo "Database: ${APP_DB_NAME}; user ${APP_DB_USER}; host 127.0.0.1; port 5432"
+  if [[ "$GENERATED_DB_PASSWORD" == true ]]; then
+    echo "DB credentials: newly generated and saved only in the protected .env."
+  else
+    echo "DB credentials: existing .env / database credentials kept unchanged; reused, not regenerated."
+  fi
+  echo ".env: existing secrets/operator settings preserved; managed runtime settings normalized."
+  echo "Git:      ${LOCAL_CHANGES_STATUS}"
+  echo "TLS:      ${TLS_INSTALL_STATUS}"
+  echo "Reminder: hard-refresh your browser after updating."
+  echo "============================================================"
+}
+# END installer update helpers.
+
+LOCAL_CHANGES_STATUS="Fresh checkout; no pre-existing local changes/uploads to stash."
+TLS_INSTALL_STATUS="Not configured by this run (HTTP mode); existing TLS files untouched."
 if [[ -d "$APP_DIR/.git" ]]; then
   CURRENT_ORIGIN="$(git -C "$APP_DIR" remote get-url origin)"
   case "$CURRENT_ORIGIN" in
@@ -128,22 +219,7 @@ if [[ -d "$APP_DIR/.git" ]]; then
       ;;
   esac
 
-  LOCAL_CHANGES="$(git -C "$APP_DIR" status --porcelain --untracked-files=all \
-    | awk '$2 != ".env" && $2 !~ /^\.env\./ { print }')"
-  if [[ -n "$LOCAL_CHANGES" ]]; then
-    echo "Refusing to pull over local changes in $APP_DIR. Save or remove them first." >&2
-    exit 1
-  fi
-  git -C "$APP_DIR" fetch --tags origin
-  git -C "$APP_DIR" remote set-head origin --auto >/dev/null 2>&1 || true
-  DEFAULT_BRANCH="$(git -C "$APP_DIR" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##' || true)"
-  DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
-  if git -C "$APP_DIR" show-ref --verify --quiet "refs/heads/$DEFAULT_BRANCH"; then
-    git -C "$APP_DIR" checkout "$DEFAULT_BRANCH"
-  else
-    git -C "$APP_DIR" checkout --track -b "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
-  fi
-  git -C "$APP_DIR" pull --ff-only origin "$DEFAULT_BRANCH"
+  update_assetflow_checkout
 elif [[ -e "$APP_DIR" && -n "$(find "$APP_DIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
   echo "$APP_DIR exists but is not an AssetFlow Git checkout; refusing to overwrite it." >&2
   exit 1
@@ -394,6 +470,15 @@ PRIMARY_IPV4="${PRIMARY_IPV4:-127.0.0.1}"
 OPEN_URL="http://${PRIMARY_IPV4}:${APP_PORT}"
 if [[ "$ENABLE_HTTPS" == "true" ]]; then
   TLS_SERVER_NAME="${TLS_SERVER_NAME:-$PRIMARY_IPV4}"
+  if [[ -n "${TLS_CERT_FILE:-}" || -n "${TLS_KEY_FILE:-}" ]]; then
+    TLS_INSTALL_STATUS="Operator-supplied certificate/key installed and validated."
+  elif [[ "${TLS_REGENERATE:-false}" == "true" ]]; then
+    TLS_INSTALL_STATUS="Self-signed certificate/key explicitly regenerated."
+  elif [[ -f /etc/assetflow/tls/server.crt && -f /etc/assetflow/tls/server.key ]]; then
+    TLS_INSTALL_STATUS="Existing certificate/key reused unchanged."
+  else
+    TLS_INSTALL_STATUS="Self-signed certificate/key automatically generated; configure client trust."
+  fi
   TLS_SERVER_NAME="$TLS_SERVER_NAME" APP_PORT="$APP_PORT" \
     TLS_CERT_FILE="${TLS_CERT_FILE:-}" TLS_KEY_FILE="${TLS_KEY_FILE:-}" \
     TLS_REGENERATE="${TLS_REGENERATE:-false}" \
@@ -425,17 +510,4 @@ else
   echo "An account already exists; preserving current user accounts and passwords."
 fi
 
-echo
-echo "============================================================"
-echo "AssetFlow installation is healthy."
-echo "Open:     ${OPEN_URL}"
-echo "Username: admin"
-if [[ -n "$ADMIN_PASSWORD" ]]; then
-  echo "Password: ${ADMIN_PASSWORD}"
-  echo "Save this password now; it is not stored in plaintext."
-else
-  echo "Password: unchanged (this was not a fresh database install)."
-fi
-echo "Service:  systemctl status assetflow"
-echo "Secrets:  ${ENV_FILE} (root-only, mode 600)"
-echo "============================================================"
+print_assetflow_install_summary

@@ -24,7 +24,7 @@ curl --fail --silent --show-error --location \
 ```
 
 The installer is idempotent for an existing checkout and database: it refuses to overwrite
-an unrelated directory or pull over local Git changes, keeps the database and session
+an unrelated directory, automatically stashes local Git changes before updating `origin/main`, keeps the database and session
 secrets already in `/opt/assetflow/.env`, and preserves existing users and passwords. It
 creates a dedicated PostgreSQL role/database, installs dependencies, builds the app,
 configures and starts `assetflow.service` **once**, and waits for `/api/health`.
@@ -84,6 +84,44 @@ consistent systemd-compatible format; session secrets are quoted safely. Malform
 credentials fail with a diagnostic instead of being silently replaced. Existing role
 credentials cannot be regenerated if their managed password has been lost: restore the
 root-only environment file before retrying.
+
+### Local changes, uploads, and the completion summary
+
+On an existing Git checkout, the installer saves modified, staged, and untracked
+files (including untracked `server/uploads/` files) in an
+`onprem-install-auto-<timestamp>` stash before fetching and fast-forwarding `main`.
+The root `.env` and `.env.*` files are excluded from the stash. Git-ignored files
+are left in place, not added to Git. After updating, the installer attempts to
+restore the stash, including the staged index.
+
+If restoration conflicts, the saved stash is retained and its commit reference is
+printed both in the warning and final summary. The installer discards the
+conflicting tracked merge result and builds clean upstream tracked code; it does
+not run `git clean` or delete untracked/ignored uploads. Uploads whose paths now
+collide with upstream files may remain only in the retained stash until manually
+recovered. Review the stash and restore individual files as appropriate:
+
+```bash
+sudo git -C /opt/assetflow stash list
+sudo git -C /opt/assetflow stash show --stat <printed-stash-reference>
+# After reviewing the changes; this can require manual conflict resolution:
+sudo git -C /opt/assetflow stash apply --index <printed-stash-reference>
+```
+
+Fetch/network errors or diverged local commits still stop safely rather than
+discarding commits or pretending that an update succeeded. Any automatically
+created stash remains available at the printed reference.
+
+After successful health checks and administrator setup, every run prints the
+target URL/host, health status, service-status command, protected `.env` path,
+database name/user/host/port (never the database password), local-change restore
+status, TLS reuse/generation status, and a browser hard-refresh reminder.
+Fresh administrator setup prints the new one-time password and a save-now reminder.
+Existing installations explicitly report that the administrator password and
+existing database credentials were reused unchanged. Existing `.env` secrets and
+unmanaged settings are preserved; installer-managed runtime values are still
+normalized as described above, so this does not promise byte-for-byte `.env` identity
+or prevent intentional configuration changes.
 
 `APP_DIR` defaults to `/opt/assetflow`. Custom paths must be a dedicated directory below
 `/opt/` or `/srv/`; the installer canonicalizes and validates the path before ownership or
