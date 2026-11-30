@@ -13,28 +13,39 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import { Link } from "wouter";
+import { useState } from "react";
+import { useLanguage } from "@/hooks/use-language";
+import { apiRequest } from "@/lib/queryClient";
+import { Button } from "@/components/ui/button";
+import { ServiceRequestMetricsPanel } from "@/components/dashboard/service-request-metrics";
+import type { ServiceRequestMetrics } from "@shared/dashboard-metrics";
 
 interface KpiData {
-  tickets: {
+  presence: { activeUsersNow: number; available?: boolean };
+  serviceRequests: ServiceRequestMetrics;
+  incidents: {
     open: number;
     overdue: number;
+    dueSoon: number;
     avgResolutionHours: number | null;
-    fcrRate: number | null;
     slaCompliance: number | null;
-    totalResolved: number;
-    thisWeek: number;
-    lastWeek: number;
-    byPriority: { critical: number; high: number; medium: number; low: number };
+    slaEligible: number;
+    slaMet: number;
+    resolvedInPeriod: number;
+    createdInPeriod: number;
+    createdPreviousPeriod: number;
+    byPriority: { P1: number; P2: number; P3: number; P4: number };
   };
   assets: {
     total: number;
     utilization: number;
+    utilizationDenominator: number;
     inMaintenance: number;
     retired: number;
     expiringWarranty30: number;
     expiringWarranty60: number;
     expiringWarranty90: number;
-    byStatus: { assigned: number; available: number; maintenance: number; retired: number };
+    byStatus: Record<string, number>;
   };
   problems: {
     open: number;
@@ -52,7 +63,7 @@ interface KpiData {
     pendingApprovals: number;
     thisMonth: number;
     failed: number;
-    byStatus: { requested: number; approved: number; in_progress: number; completed: number; failed: number; cancelled: number };
+    byStatus: Record<string, number>;
   };
   generatedAt: string;
 }
@@ -102,10 +113,11 @@ function KpiCard({
   accent?: string;
   loading?: boolean;
 }) {
+  const { t } = useLanguage();
   return (
     <div className="rounded-xl border bg-card p-4 flex flex-col gap-2">
       <div className="flex items-center justify-between">
-        <p className="text-xs font-medium text-muted-foreground">{label}</p>
+        <p className="text-xs font-medium text-muted-foreground">{t(label)}</p>
         <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${accent}`}>
           <Icon className="w-4 h-4" />
         </div>
@@ -117,7 +129,7 @@ function KpiCard({
           {value === null ? "—" : value}
         </p>
       )}
-      {!loading && sub && <div className="text-xs text-muted-foreground">{sub}</div>}
+      {!loading && sub && <div className="text-xs text-muted-foreground">{typeof sub === "string" ? t(sub) : sub}</div>}
     </div>
   );
 }
@@ -125,14 +137,15 @@ function KpiCard({
 function SectionHeader({ icon: Icon, title, color, href }: {
   icon: React.ElementType; title: string; color: string; href: string;
 }) {
+  const { t } = useLanguage();
   return (
     <div className={`flex items-center justify-between px-4 py-3 rounded-t-xl ${color}`}>
       <div className="flex items-center gap-2">
         <Icon className="w-4 h-4" />
-        <span className="font-semibold text-sm">{title}</span>
+        <span className="font-semibold text-sm">{t(title)}</span>
       </div>
       <Link href={href} className="text-xs underline underline-offset-2 opacity-75 hover:opacity-100">
-        View →
+        {t("View")} <span aria-hidden="true" className="inline-block rtl:rotate-180">→</span>
       </Link>
     </div>
   );
@@ -140,15 +153,21 @@ function SectionHeader({ icon: Icon, title, color, href }: {
 
 // ── Main Component ─────────────────────────────────────────────────────────
 export default function KpiDashboard() {
+  const { t } = useLanguage();
   const { isModuleEnabled } = useModules();
   const itsmEnabled = isModuleEnabled("itsm");
+  const assetEnabled = isModuleEnabled("asset_management");
+  const [timeframe, setTimeframe] = useState<7 | 30 | 90>(30);
+  const [hideZeroRows, setHideZeroRows] = useState(false);
 
-  const { data: kpi, isLoading, dataUpdatedAt, refetch, isFetching } = useQuery<KpiData>({
-    queryKey: ["/api/kpis"],
+  const { data: kpi, isLoading, isError, dataUpdatedAt, refetch, isFetching } = useQuery<KpiData>({
+    queryKey: ["/api/kpis", { days: timeframe }],
+    queryFn: () => apiRequest("GET", `/api/kpis?days=${timeframe}`).then(response => response.json()),
     refetchInterval: 60000,
+    enabled: itsmEnabled,
   });
 
-  const weekTrend = kpi ? trend(kpi.tickets.thisWeek, kpi.tickets.lastWeek) : null;
+  const periodTrend = kpi ? trend(kpi.incidents.createdInPeriod, kpi.incidents.createdPreviousPeriod) : null;
 
   return (
     <div className="flex-1 overflow-y-auto bg-background">
@@ -157,44 +176,57 @@ export default function KpiDashboard() {
         description="Key performance indicators across all ITSM modules"
         showAddButton={false}
       >
+        <div className="flex min-w-0 flex-col gap-2 text-start">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-muted-foreground">{t("Timeframe")}</span>
+          {([7, 30, 90] as const).map(days => <Button key={days} type="button" size="sm"
+            variant={days === timeframe ? "default" : "outline"} aria-pressed={days === timeframe}
+            onClick={() => setTimeframe(days)}>{days}d</Button>)}
+          <label className="flex min-h-11 items-center gap-2 text-xs">
+            <input type="checkbox" checked={hideZeroRows} onChange={event => setHideZeroRows(event.target.checked)} />
+            {t("Hide zero rows")}
+          </label>
         <button
           onClick={() => refetch()}
           disabled={isFetching}
           className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? "animate-spin" : ""}`} />
-          {dataUpdatedAt ? `Updated ${format(new Date(dataUpdatedAt), "h:mm a")}` : "Refresh"}
+          {dataUpdatedAt ? `${t("Updated")} ${format(new Date(dataUpdatedAt), "h:mm a")}` : t("Refresh")}
         </button>
+        </div>
+        <p className="text-xs text-muted-foreground">{t("Timeframe applies to incident resolutions and request completions; live totals and open queues are current.")}</p>
+        <p className="text-xs text-muted-foreground">{t("Hide zero rows affects breakdowns only, not totals or percentages.")}</p>
+        </div>
       </Header>
 
-      <main className="p-6 space-y-8">
+      <main className="p-3 space-y-4 sm:p-6 sm:space-y-6 text-start">
+        {isError && <p role="status" className="rounded-lg border border-amber-500/30 p-3 text-sm">{t(kpi
+          ? "Showing the last loaded snapshot. Refresh failed; retrying automatically."
+          : "We could not retrieve the current operational snapshot. Try again in a moment.")}</p>}
 
         {/* ── Headline row ───────────────────────────────────────────────── */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <KpiCard
             icon={Ticket}
-            label="Open Tickets"
-            value={kpi?.tickets.open ?? null}
+             label="Open incidents"
+             value={kpi?.incidents.open ?? null}
             accent="bg-blue-50 text-blue-600"
             loading={isLoading}
-            sub={
-              weekTrend !== null ? (
-                <span className={weekTrend > 0 ? "text-red-500" : "text-green-600"}>
-                  {weekTrend > 0 ? <ArrowUp className="inline w-3 h-3" /> : <ArrowDown className="inline w-3 h-3" />}
-                  {" "}{Math.abs(weekTrend)}% vs last week
-                </span>
-              ) : "vs last week —"
-            }
+             sub="Current backlog · all creation dates"
           />
-          <KpiCard
+           <KpiCard icon={Activity} label="Users active now" value={kpi?.presence?.activeUsersNow ?? null}
+             loading={isLoading} sub={kpi?.presence?.available === false ? "Session count temporarily unavailable."
+               : "Unique signed-in users with an unexpired session; separate from Active employees."} />
+           {assetEnabled && <KpiCard
             icon={Server}
             label="Asset Utilization"
             value={kpi ? `${kpi.assets.utilization}%` : null}
             accent="bg-green-50 text-green-600"
             loading={isLoading}
             valueClass={statusColor(kpi?.assets.utilization ?? null, { good: 60, warn: 40 })}
-            sub={kpi ? `${kpi.assets.byStatus.assigned} of ${kpi.assets.total} assigned` : undefined}
-          />
+             sub={kpi ? `${kpi.assets.byStatus.assigned} / ${kpi.assets.utilizationDenominator} · ${t("In-service assets assigned")}` : undefined}
+           />}
           {itsmEnabled && (
             <KpiCard
               icon={AlertTriangle}
@@ -203,7 +235,7 @@ export default function KpiDashboard() {
               accent="bg-orange-50 text-orange-600"
               loading={isLoading}
               valueClass={kpi?.problems.open ? (kpi.problems.open > 3 ? "text-red-500" : "text-amber-500") : "text-green-600"}
-              sub={kpi?.problems.knownErrors ? `${kpi.problems.knownErrors} known error(s)` : "No known errors"}
+               sub="Current total · all dates"
             />
           )}
           {itsmEnabled && (
@@ -214,10 +246,10 @@ export default function KpiDashboard() {
               accent="bg-purple-50 text-purple-600"
               loading={isLoading}
               valueClass={statusColor(kpi?.changes.successRate ?? null, { good: 90, warn: 75 })}
-              sub={kpi ? `${kpi.changes.thisMonth} changes this month` : undefined}
+               sub="Completed / completed plus failed · all time"
             />
           )}
-          {!itsmEnabled && (
+           {!itsmEnabled && assetEnabled && (
             <KpiCard
               icon={Wrench}
               label="In Maintenance"
@@ -227,7 +259,7 @@ export default function KpiDashboard() {
               sub="Assets currently in maintenance"
             />
           )}
-          {!itsmEnabled && (
+           {!itsmEnabled && assetEnabled && (
             <KpiCard
               icon={AlertCircle}
               label="Warranty Expiring (90d)"
@@ -243,72 +275,72 @@ export default function KpiDashboard() {
         {/* ── Tickets section ────────────────────────────────────────────── */}
         {itsmEnabled && (
           <div className="rounded-xl border overflow-hidden">
-            <SectionHeader icon={Ticket} title="Ticket KPIs" color="bg-blue-50 text-blue-800 border-b" href="/tickets" />
+             <SectionHeader icon={Ticket} title="Incident KPIs" color="bg-blue-50 text-blue-800 border-b" href="/incidents/tracker" />
             <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
               <KpiCard
                 icon={Activity}
-                label="Open / In Progress"
-                value={kpi?.tickets.open ?? null}
+                 label="Open incidents"
+                 value={kpi?.incidents.open ?? null}
                 accent="bg-blue-50 text-blue-600"
                 loading={isLoading}
               />
               <KpiCard
                 icon={AlertCircle}
                 label="Overdue"
-                value={kpi?.tickets.overdue ?? null}
+                 value={kpi?.incidents.overdue ?? null}
                 accent="bg-red-50 text-red-600"
-                valueClass={kpi?.tickets.overdue ? "text-red-500" : "text-green-600"}
+                 valueClass={kpi?.incidents.overdue ? "text-red-500" : "text-green-600"}
                 loading={isLoading}
-                sub={kpi?.tickets.overdue ? "Requires immediate action" : "All on time ✓"}
+                 sub="Open incidents past resolution due time"
               />
               <KpiCard
                 icon={Clock}
                 label="Avg. Resolution Time"
                 value={
-                  kpi?.tickets.avgResolutionHours === null || kpi?.tickets.avgResolutionHours === undefined
+                   kpi?.incidents.avgResolutionHours === null || kpi?.incidents.avgResolutionHours === undefined
                     ? null
-                    : kpi.tickets.avgResolutionHours < 24
-                    ? `${kpi.tickets.avgResolutionHours.toFixed(1)}h`
-                    : `${(kpi.tickets.avgResolutionHours / 24).toFixed(1)}d`
+                     : kpi.incidents.avgResolutionHours < 24
+                     ? `${kpi.incidents.avgResolutionHours.toFixed(1)}h`
+                     : `${(kpi.incidents.avgResolutionHours / 24).toFixed(1)}d`
                 }
                 accent="bg-indigo-50 text-indigo-600"
                 loading={isLoading}
-                sub={`From ${kpi?.tickets.totalResolved ?? 0} resolved tickets`}
+                 sub={<span>{t("Resolved in period")}: {kpi?.incidents.resolvedInPeriod ?? 0}</span>}
               />
               <KpiCard
                 icon={CheckCircle2}
-                label="FCR Rate"
-                value={kpi?.tickets.fcrRate !== null && kpi?.tickets.fcrRate !== undefined ? `${kpi.tickets.fcrRate}%` : null}
+                 label="SLA due soon"
+                 value={kpi?.incidents.dueSoon ?? null}
                 accent="bg-teal-50 text-teal-600"
-                valueClass={statusColor(kpi?.tickets.fcrRate ?? null, { good: 70, warn: 50 })}
                 loading={isLoading}
-                sub="First-contact resolution"
+                 sub="Open incidents due in the next 4 hours"
               />
               <KpiCard
                 icon={ShieldCheck}
                 label="SLA Compliance"
-                value={kpi?.tickets.slaCompliance !== null && kpi?.tickets.slaCompliance !== undefined ? `${kpi.tickets.slaCompliance}%` : null}
+                 value={kpi?.incidents.slaCompliance !== null && kpi?.incidents.slaCompliance !== undefined ? `${kpi.incidents.slaCompliance}%` : null}
                 accent="bg-green-50 text-green-600"
-                valueClass={statusColor(kpi?.tickets.slaCompliance ?? null, { good: 90, warn: 75 })}
+                 valueClass={statusColor(kpi?.incidents.slaCompliance ?? null, { good: 90, warn: 75 })}
                 loading={isLoading}
-                sub="Resolved within SLA target"
+                 sub={<span>{t("Resolved within SLA target")}: {kpi?.incidents.slaMet ?? 0} / {kpi?.incidents.slaEligible ?? 0}</span>}
               />
               <div className="rounded-xl border bg-card p-4 flex flex-col gap-2">
-                <p className="text-xs font-medium text-muted-foreground">By Priority</p>
+                 <p className="text-xs font-medium text-muted-foreground">{t("Open incidents by priority")}</p>
                 {isLoading ? <Skeleton className="h-20 w-full" /> : (
                   <div className="space-y-1.5 mt-1">
                     {[
-                      { label: "Critical", key: "critical", color: "bg-red-500" },
-                      { label: "High", key: "high", color: "bg-orange-400" },
-                      { label: "Medium", key: "medium", color: "bg-yellow-400" },
-                      { label: "Low", key: "low", color: "bg-gray-300" },
+                       { label: "P1", key: "P1", color: "bg-red-500" },
+                       { label: "P2", key: "P2", color: "bg-orange-400" },
+                       { label: "P3", key: "P3", color: "bg-yellow-400" },
+                       { label: "P4", key: "P4", color: "bg-gray-300" },
                     ].map(({ label, key, color }) => {
-                      const count = kpi?.tickets.byPriority[key as keyof typeof kpi.tickets.byPriority] ?? 0;
-                      const total = kpi ? Object.values(kpi.tickets.byPriority).reduce((a, b) => a + b, 0) : 1;
+                       const count = kpi?.incidents.byPriority[key as keyof KpiData["incidents"]["byPriority"]] ?? 0;
+                       const total = kpi?.incidents.open ?? 0;
+                       if (hideZeroRows && count === 0) return null;
                       return (
                         <div key={key}>
                           <div className="flex justify-between text-xs">
-                            <span className="text-muted-foreground">{label}</span>
+                             <span className="text-muted-foreground">{t(label)}</span>
                             <span className="font-semibold">{count}</span>
                           </div>
                           <ProgressBar value={count} max={total} color={color} />
@@ -321,9 +353,16 @@ export default function KpiDashboard() {
             </div>
           </div>
         )}
+        {itsmEnabled && <p className="text-xs text-muted-foreground">
+          {t("Incidents created in period")}: {kpi?.incidents.createdInPeriod ?? "—"}
+          {" · "}{t("Previous equal period")}: {kpi?.incidents.createdPreviousPeriod ?? "—"}
+          {" · "}{periodTrend == null ? "—" : `${periodTrend > 0 ? "+" : ""}${periodTrend}%`}
+        </p>}
+        {itsmEnabled && <ServiceRequestMetricsPanel metrics={kpi?.serviceRequests} hideZeroRows={hideZeroRows}
+          href="/service-requests/tracker" loading={isLoading || !kpi} />}
 
         {/* ── Assets section ─────────────────────────────────────────────── */}
-        <div className="rounded-xl border overflow-hidden">
+         {assetEnabled && <div className="rounded-xl border overflow-hidden">
           <SectionHeader icon={Server} title="Asset KPIs" color="bg-green-50 text-green-800 border-b" href="/assets" />
           <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
             <KpiCard
@@ -382,7 +421,7 @@ export default function KpiDashboard() {
               sub="Ready for assignment"
             />
             <div className="rounded-xl border bg-card p-4 flex flex-col gap-2">
-              <p className="text-xs font-medium text-muted-foreground">By Status</p>
+               <p className="text-xs font-medium text-muted-foreground">{t("By Status")}</p>
               {isLoading ? <Skeleton className="h-20 w-full" /> : (
                 <div className="space-y-1.5 mt-1">
                   {[
@@ -390,13 +429,17 @@ export default function KpiDashboard() {
                     { label: "Available", key: "available", color: "bg-green-500" },
                     { label: "Maintenance", key: "maintenance", color: "bg-amber-400" },
                     { label: "Retired", key: "retired", color: "bg-gray-400" },
+                     { label: "Disposed", key: "disposed", color: "bg-gray-400" },
+                     { label: "Lost", key: "lost", color: "bg-gray-400" },
+                     { label: "Other", key: "other", color: "bg-gray-400" },
                   ].map(({ label, key, color }) => {
                     const count = kpi?.assets.byStatus[key as keyof typeof kpi.assets.byStatus] ?? 0;
                     const total = kpi?.assets.total || 1;
+                    if (hideZeroRows && count === 0) return null;
                     return (
                       <div key={key}>
                         <div className="flex justify-between text-xs">
-                          <span className="text-muted-foreground">{label}</span>
+                           <span className="text-muted-foreground">{t(label)}</span>
                           <span className="font-semibold">{count}</span>
                         </div>
                         <ProgressBar value={count} max={total} color={color} />
@@ -409,6 +452,7 @@ export default function KpiDashboard() {
           </div>
         </div>
 
+        }
         {/* ── Problems section ────────────────────────────────────────────── */}
         {itsmEnabled && (
           <div className="rounded-xl border overflow-hidden">
@@ -436,7 +480,7 @@ export default function KpiDashboard() {
                 accent="bg-red-50 text-red-600"
                 valueClass={kpi?.problems.knownErrors ? "text-red-500" : "text-green-600"}
                 loading={isLoading}
-                sub="Documented but unresolved"
+                 sub="Documented known errors · all statuses"
               />
               <KpiCard
                 icon={Clock}
@@ -449,12 +493,12 @@ export default function KpiDashboard() {
               />
               <KpiCard
                 icon={Activity}
-                label="Repeat Incidents"
+                 label="Repeat Problems"
                 value={kpi?.problems.repeatProblems ?? null}
                 accent="bg-rose-50 text-rose-600"
                 valueClass={kpi?.problems.repeatProblems ? "text-rose-500" : "text-green-600"}
                 loading={isLoading}
-                sub="Problems with >1 linked incident"
+                 sub="Problems with more than one linked incident"
               />
               <KpiCard
                 icon={CheckCircle2}
@@ -463,7 +507,7 @@ export default function KpiDashboard() {
                 accent="bg-green-50 text-green-600"
                 valueClass="text-green-600"
                 loading={isLoading}
-                sub={`Of ${kpi?.problems.total ?? 0} total problems`}
+                 sub="Calendar month · by resolution date"
               />
             </div>
           </div>
@@ -480,7 +524,7 @@ export default function KpiDashboard() {
                 value={kpi?.changes.total ?? null}
                 accent="bg-purple-50 text-purple-600"
                 loading={isLoading}
-                sub={`${kpi?.changes.thisMonth ?? 0} this month`}
+                 sub={<span>{t("Created this calendar month")}: {kpi?.changes.thisMonth ?? 0}</span>}
               />
               <KpiCard
                 icon={CheckCircle2}
@@ -497,6 +541,7 @@ export default function KpiDashboard() {
                         max={100}
                         color={(kpi.changes.successRate ?? 0) >= 90 ? "bg-green-500" : (kpi.changes.successRate ?? 0) >= 75 ? "bg-amber-400" : "bg-red-500"}
                       />
+                       <p className="mt-1">{t("Completed / completed plus failed · all time")}</p>
                     </div>
                   ) : undefined
                 }
@@ -528,21 +573,27 @@ export default function KpiDashboard() {
                 loading={isLoading}
               />
               <div className="rounded-xl border bg-card p-4 flex flex-col gap-2">
-                <p className="text-xs font-medium text-muted-foreground">By Status</p>
+                 <p className="text-xs font-medium text-muted-foreground">{t("By Status")}</p>
                 {isLoading ? <Skeleton className="h-20 w-full" /> : (
                   <div className="space-y-1.5 mt-1">
                     {[
+                       { label: "Draft", key: "draft", color: "bg-gray-400" },
+                       { label: "Submitted", key: "submitted", color: "bg-blue-400" },
+                       { label: "Rejected", key: "rejected", color: "bg-rose-400" },
                       { label: "Requested", key: "requested", color: "bg-blue-400" },
                       { label: "Approved", key: "approved", color: "bg-teal-500" },
                       { label: "In Progress", key: "in_progress", color: "bg-purple-500" },
                       { label: "Completed", key: "completed", color: "bg-green-500" },
+                       { label: "Failed", key: "failed", color: "bg-rose-500" },
+                       { label: "Cancelled", key: "cancelled", color: "bg-gray-400" },
                     ].map(({ label, key, color }) => {
                       const count = kpi?.changes.byStatus[key as keyof typeof kpi.changes.byStatus] ?? 0;
                       const total = kpi?.changes.total || 1;
+                       if (hideZeroRows && count === 0) return null;
                       return (
                         <div key={key}>
                           <div className="flex justify-between text-xs">
-                            <span className="text-muted-foreground">{label}</span>
+                             <span className="text-muted-foreground">{t(label)}</span>
                             <span className="font-semibold">{count}</span>
                           </div>
                           <ProgressBar value={count} max={total} color={color} />

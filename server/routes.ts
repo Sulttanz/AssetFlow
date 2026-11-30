@@ -82,6 +82,8 @@ import { registerRiskManagementRoutes } from "./risk-management";
 import { registerSystemUpdateCheckRoute } from "./system-update-check-route";
 import { registerSystemUpdateExecutionRoutes } from "./system-update-execution-route";
 import { registerProfileRoutes } from "./profile-routes";
+import { getServiceRequestMetrics } from "./dashboard-service-requests";
+import { getSignedInPresence } from "./dashboard-presence";
 
 // Column order is part of the import format; both template and export use it.
 const assetSpreadsheetColumns = [
@@ -279,34 +281,6 @@ function isDatabaseConstraintError(error: unknown, code: string): boolean {
   if (typeof error !== "object" || error === null) return false;
   const databaseError = error as { code?: unknown; cause?: { code?: unknown } };
   return databaseError.code === code || databaseError.cause?.code === code;
-}
-
-async function getActiveSignedInUserCount(now: Date): Promise<number> {
-  try {
-    const result = await pool.query<{ activeUsersNow: number }>(`
-      WITH session_users AS (
-        SELECT CASE jsonb_typeof(s.sess::jsonb #> '{passport,user}')
-          WHEN 'string' THEN s.sess::jsonb #>> '{passport,user}'
-          WHEN 'object' THEN COALESCE(
-            s.sess::jsonb #>> '{passport,user,id}',
-            s.sess::jsonb #>> '{passport,user,_id}'
-          )
-          ELSE NULL
-        END AS user_id
-        FROM "sessions" s
-        WHERE s."expire" > $1
-      )
-      SELECT COUNT(DISTINCT u."id")::int AS "activeUsersNow"
-      FROM session_users s
-      INNER JOIN "users" u ON u."id" = s.user_id
-      WHERE u."is_active" = TRUE
-        AND NULLIF(s.user_id, '') IS NOT NULL
-    `, [now]);
-    return Number(result.rows[0]?.activeUsersNow) || 0;
-  } catch (error) {
-    console.error("Failed to calculate active dashboard user count:", error);
-    return 0;
-  }
 }
 
 // Audit logging helper function
@@ -5920,7 +5894,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         pendingApprovals,
         expiredAccessItems,
         projectCounts,
-        activeUsersNow,
+        presence,
       ] = await Promise.all([
         assetEnabled ? db.select({
           activeEmployees: sql<number>`count(*) FILTER (WHERE lower(${employees.status}) = 'active')::int`,
@@ -5943,29 +5917,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           P3: sql<number>`count(*) FILTER (WHERE ${incidents.priority} = 'P3' AND lower(${incidents.status}) NOT IN ('resolved', 'closed', 'cancelled'))::int`,
           P4: sql<number>`count(*) FILTER (WHERE ${incidents.priority} = 'P4' AND lower(${incidents.status}) NOT IN ('resolved', 'closed', 'cancelled'))::int`,
         }).from(incidents) : [],
-        itsmEnabled ? (() => {
-          const stage = sql`lower(coalesce(nullif(btrim(${serviceRequests.fulfillmentStage}), ''), ${serviceRequests.fulfillmentStatus}))`;
-          const open = and(
-            isNull(serviceRequests.completedAt),
-            sql`${stage} NOT IN ('completed', 'cancelled', 'rejected')`,
-          );
-          const completedInWindow = and(
-            isNotNull(serviceRequests.completedAt),
-            lte(serviceRequests.completedAt, now),
-            reportingFrom ? gte(serviceRequests.completedAt, reportingFrom) : undefined,
-          );
-          return db.select({
-            open: sql<number>`count(*) FILTER (WHERE ${open})::int`,
-            pending: sql<number>`count(*) FILTER (WHERE ${open} AND ${stage} IN ('submitted', 'pending approval', 'approved'))::int`,
-            inProgress: sql<number>`count(*) FILTER (WHERE ${open} AND ${stage} IN ('in procurement', 'ready for delivery', 'fulfilling', 'in progress'))::int`,
-            overdue: sql<number>`count(*) FILTER (WHERE ${open} AND ${serviceRequests.fulfillmentDueAt} IS NOT NULL AND ${serviceRequests.fulfillmentDueAt} < ${now})::int`,
-            completedTotal: sql<number>`count(*) FILTER (WHERE ${stage} = 'completed' OR ${serviceRequests.completedAt} IS NOT NULL)::int`,
-            completedInPeriod: sql<number>`count(*) FILTER (WHERE ${completedInWindow})::int`,
-            slaEligible: sql<number>`count(*) FILTER (WHERE ${completedInWindow} AND ${serviceRequests.fulfillmentDueAt} IS NOT NULL)::int`,
-            slaWithin: sql<number>`count(*) FILTER (WHERE ${completedInWindow} AND ${serviceRequests.fulfillmentDueAt} IS NOT NULL AND ${serviceRequests.completedAt} <= ${serviceRequests.fulfillmentDueAt})::int`,
-            slaBreached: sql<number>`count(*) FILTER (WHERE ${completedInWindow} AND ${serviceRequests.fulfillmentDueAt} IS NOT NULL AND ${serviceRequests.completedAt} > ${serviceRequests.fulfillmentDueAt})::int`,
-          }).from(serviceRequests);
-        })() : [],
+        itsmEnabled ? getServiceRequestMetrics(now, reportingFrom) : null,
         itsmEnabled ? db.select({
           withinSla: sql<number>`count(*) FILTER (WHERE ${incidents.resolvedAt} <= ${incidents.resolveDueAt})::int`,
           breached: sql<number>`count(*) FILTER (WHERE ${incidents.resolvedAt} > ${incidents.resolveDueAt})::int`,
@@ -6045,7 +5997,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           ),
         )).orderBy(asc(employeeAccessRights.expiresAt)).limit(8) : [],
         projectsEnabled ? db.select({ total: sql<number>`count(*)::int` }).from(projects) : [],
-        getActiveSignedInUserCount(now),
+        getSignedInPresence(now),
       ]);
 
       const [contractCount] = assetEnabled ? await db.select({ total: sql<number>`count(*)::int` })
@@ -6078,7 +6030,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({
         reportingWindow: { days, from: reportingFrom?.toISOString() ?? null, through: now.toISOString() },
-        presence: { activeUsersNow },
+        presence,
         projects: { totalProjects: projectCounts[0]?.total ?? 0 },
         identity: {
           activeEmployees: identityCounts[0]?.activeEmployees ?? 0,
@@ -6101,10 +6053,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           slaBreachedCount: slaBreachedCount[0]?.total ?? 0,
           resolutionSla: resolutionSla[0] ?? { withinSla: 0, breached: 0 },
         },
-        serviceRequests: serviceRequestCounts[0] ?? {
-          open: 0, pending: 0, inProgress: 0, overdue: 0,
-          completedTotal: 0, completedInPeriod: 0, slaEligible: 0, slaWithin: 0, slaBreached: 0,
-        },
+        serviceRequests: serviceRequestCounts,
         itam: {
           hardwareAssetValuation: seats.hardwareAssetValuation,
           softwareSeatUtilization: seats.totalSeats > 0 ? Math.min(100, Math.round((seats.usedSeats / seats.totalSeats) * 100)) : 0,
@@ -12605,7 +12554,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const in60 = new Date(now.getTime() + 60 * 86400000);
       const in90 = new Date(now.getTime() + 90 * 86400000);
 
-      const [incidentResult, serviceRequestResult, activeUsersNow, assets, problems, changeSummary] = await Promise.all([
+      const [incidentResult, serviceRequestResult, presence, assets, problems, changeSummary] = await Promise.all([
         pool.query<Record<string, unknown>>(`
           SELECT
             count(*) FILTER (WHERE lower(status) NOT IN ('resolved', 'closed', 'cancelled'))::int AS "open",
@@ -12625,42 +12574,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
             count(*) FILTER (WHERE upper(priority) IN ('P4', 'LOW') AND lower(status) NOT IN ('resolved', 'closed', 'cancelled'))::int AS "priorityP4"
           FROM incidents
         `, [now, new Date(now.getTime() + 4 * 60 * 60 * 1000), reportingFrom, previousFrom]),
-        pool.query<Record<string, unknown>>(`
-          WITH request_rows AS (
-            SELECT *,
-              lower(coalesce(nullif(btrim(fulfillment_stage), ''), fulfillment_status)) AS stage
-            FROM service_requests
-          )
-          SELECT
-            count(*) FILTER (WHERE completed_at IS NULL AND stage NOT IN ('completed', 'cancelled', 'rejected'))::int AS "open",
-            count(*) FILTER (WHERE completed_at IS NULL AND stage IN ('submitted', 'pending approval', 'approved'))::int AS "pending",
-            count(*) FILTER (WHERE completed_at IS NULL AND stage IN ('in procurement', 'ready for delivery', 'fulfilling', 'in progress'))::int AS "inProgress",
-            count(*) FILTER (WHERE completed_at IS NULL AND stage NOT IN ('completed', 'cancelled', 'rejected') AND fulfillment_due_at IS NOT NULL AND fulfillment_due_at < $1)::int AS "overdue",
-            count(*) FILTER (WHERE stage = 'completed' OR completed_at IS NOT NULL)::int AS "completedTotal",
-            count(*) FILTER (WHERE completed_at >= $3 AND completed_at <= $1)::int AS "completedInPeriod",
-            count(*) FILTER (WHERE completed_at >= $3 AND completed_at <= $1 AND fulfillment_due_at IS NOT NULL)::int AS "slaEligible",
-            count(*) FILTER (WHERE completed_at >= $3 AND completed_at <= $1 AND fulfillment_due_at IS NOT NULL AND completed_at <= fulfillment_due_at)::int AS "slaWithin",
-            count(*) FILTER (WHERE completed_at >= $3 AND completed_at <= $1 AND fulfillment_due_at IS NOT NULL AND completed_at > fulfillment_due_at)::int AS "slaBreached",
-            count(*) FILTER (WHERE created_at >= $3 AND created_at <= $1)::int AS "createdInPeriod",
-            count(*) FILTER (WHERE created_at >= $4 AND created_at < $3)::int AS "createdPreviousPeriod",
-            count(*) FILTER (WHERE stage = 'submitted')::int AS "statusSubmitted",
-            count(*) FILTER (WHERE stage = 'pending approval')::int AS "statusPendingApproval",
-            count(*) FILTER (WHERE stage = 'approved')::int AS "statusApproved",
-            count(*) FILTER (WHERE stage IN ('in procurement', 'fulfilling'))::int AS "statusInProcurement",
-            count(*) FILTER (WHERE stage = 'ready for delivery')::int AS "statusReadyForDelivery",
-            count(*) FILTER (WHERE stage = 'completed' OR completed_at IS NOT NULL)::int AS "statusCompleted",
-            count(*) FILTER (WHERE stage = 'rejected')::int AS "statusRejected",
-            count(*) FILTER (WHERE stage = 'cancelled')::int AS "statusCancelled",
-            count(*) FILTER (WHERE stage NOT IN ('submitted', 'pending approval', 'approved', 'in procurement', 'fulfilling', 'ready for delivery', 'completed', 'rejected', 'cancelled'))::int AS "statusOther"
-          FROM request_rows
-        `, [now, new Date(now.getTime() + 4 * 60 * 60 * 1000), reportingFrom, previousFrom]),
-        getActiveSignedInUserCount(now),
+        getServiceRequestMetrics(now, reportingFrom, previousFrom),
+        getSignedInPresence(now),
         assetEnabled ? storage.getAssets() : Promise.resolve([]),
         storage.getProblems(),
         storage.getChangeReportSummary(startOfMonth),
       ]);
       const incidentMetrics = incidentResult.rows[0] ?? {};
-      const requestMetrics = serviceRequestResult.rows[0] ?? {};
       const countValue = (value: unknown) => {
         const parsed = Number(value ?? 0);
         return Number.isFinite(parsed) ? parsed : 0;
@@ -12714,7 +12634,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({
         reportingWindow: { days, from: reportingFrom.toISOString(), through: now.toISOString() },
-        presence: { activeUsersNow },
+        presence,
         incidents: {
           open: countValue(incidentMetrics.open),
           overdue: countValue(incidentMetrics.overdue),
@@ -12734,31 +12654,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             P4: countValue(incidentMetrics.priorityP4),
           },
         },
-        serviceRequests: {
-          open: countValue(requestMetrics.open),
-          pending: countValue(requestMetrics.pending),
-          inProgress: countValue(requestMetrics.inProgress),
-          overdue: countValue(requestMetrics.overdue),
-          completedTotal: countValue(requestMetrics.completedTotal),
-          completedInPeriod: countValue(requestMetrics.completedInPeriod),
-          createdInPeriod: countValue(requestMetrics.createdInPeriod),
-          createdPreviousPeriod: countValue(requestMetrics.createdPreviousPeriod),
-          slaEligible: countValue(requestMetrics.slaEligible),
-          slaMet: countValue(requestMetrics.slaWithin),
-          slaBreached: countValue(requestMetrics.slaBreached),
-          slaCompliance: percentValue(countValue(requestMetrics.slaWithin), countValue(requestMetrics.slaEligible)),
-          byStatus: {
-            submitted: countValue(requestMetrics.statusSubmitted),
-            pendingApproval: countValue(requestMetrics.statusPendingApproval),
-            approved: countValue(requestMetrics.statusApproved),
-            inProcurement: countValue(requestMetrics.statusInProcurement),
-            readyForDelivery: countValue(requestMetrics.statusReadyForDelivery),
-            completed: countValue(requestMetrics.statusCompleted),
-            rejected: countValue(requestMetrics.statusRejected),
-            cancelled: countValue(requestMetrics.statusCancelled),
-            other: countValue(requestMetrics.statusOther),
-          },
-        },
+        serviceRequests: serviceRequestResult,
         assets: {
           total: totalA,
           utilization,

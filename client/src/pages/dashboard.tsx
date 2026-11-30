@@ -16,11 +16,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { PersonaDashboard } from "@/components/dashboard/persona-dashboard";
 import { useLanguage } from "@/hooks/use-language";
 import { apiRequest } from "@/lib/queryClient";
+import { ServiceRequestMetricsPanel } from "@/components/dashboard/service-request-metrics";
+import type { ServiceRequestMetrics } from "@shared/dashboard-metrics";
 
 type PriorityCounts = { P1: number; P2: number; P3: number; P4: number };
 
 interface ExecutiveDashboard {
-  presence?: { activeUsersNow: number };
+  presence?: { activeUsersNow: number; available?: boolean };
+  serviceRequests?: ServiceRequestMetrics;
   projects?: { totalProjects: number };
   reportingWindow?: { days: 7 | 30 | 90 | null; from: string | null; through: string | null };
   identity: {
@@ -40,7 +43,8 @@ interface ExecutiveDashboard {
   serviceDesk: {
     openIncidentsByPriority: PriorityCounts;
     pendingCabApprovals: number;
-    slaBreachRiskCount: number;
+    slaDueSoonCount: number;
+    slaBreachedCount: number;
     resolutionSla: { withinSla: number; breached: number };
   };
   itam: {
@@ -212,7 +216,8 @@ export default function Dashboard() {
       "Total Projects": ["/projects", "project_management", undefined],
       "Open incidents": ["/incidents/tracker", "itsm", undefined],
       "CAB approvals": ["/changes", "itsm", undefined],
-      "SLA breach risk": ["/incidents/tracker", "itsm", undefined],
+       "SLA due soon": ["/incidents/tracker", "itsm", undefined],
+       "SLA breached": ["/incidents/tracker", "itsm", undefined],
       "Hardware valuation": ["/assets", "asset_management", undefined],
       "Software seats": ["/assets", "asset_management", undefined],
       "Renewals due": ["/finance/contracts", "asset_management", undefined],
@@ -225,7 +230,7 @@ export default function Dashboard() {
     const href = metricLink(props.label);
     return href ? <Link key={props.label} href={href} className="block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{metric}</Link> : <div key={props.label}>{metric}</div>;
   };
-  const snapshotCard = (label: string, value: number, href?: string, detail = "Live database count · outside SLA timeframe") => {
+  const snapshotCard = (label: string, value: number, href?: string, detail = "Current total · all dates") => {
     const safeValue = safeNumber(value);
     const content = <><p className="text-xs font-semibold text-muted-foreground">{t(label)}</p><p className="mt-1 font-mono text-2xl font-semibold text-foreground">{numberFormat.format(safeValue)}</p><p title={t(detail)} className="mt-0.5 text-[10px] leading-snug text-muted-foreground">{t(detail)}</p></>;
     return href
@@ -258,7 +263,8 @@ export default function Dashboard() {
               {t("Hide zero rows")}
             </label>
           </div>
-          <p className="text-start text-[11px] text-muted-foreground lg:text-end">{t("Timeframe applies to SLA resolutions; inventory and open queues show current totals.")}</p>
+          <p className="text-start text-[11px] text-muted-foreground lg:text-end">{t("Timeframe applies to incident resolutions and request completions; live totals and open queues are current.")}</p>
+          <p className="text-start text-[11px] text-muted-foreground lg:text-end">{t("Hide zero rows affects breakdowns only, not totals or percentages.")}</p>
         </div>
       </Header>
 
@@ -299,7 +305,8 @@ export default function Dashboard() {
               "Users active now",
               safeNumber(data.presence?.activeUsersNow),
               userManagementHref,
-              "Unique signed-in users with an unexpired session; separate from Active employees.",
+              data.presence?.available === false ? "Session count temporarily unavailable."
+                : "Unique signed-in users with an unexpired session; separate from Active employees.",
             )}
             {assetEnabled && snapshotCard("Active employees", safeNumber(data.identity?.activeEmployees), metricLink("Active employees"))}
             {itsmEnabled && snapshotCard("Open incidents", Object.values(data.serviceDesk?.openIncidentsByPriority ?? {}).reduce((sum, n) => sum + safeNumber(n), 0), metricLink("Open incidents"))}
@@ -357,16 +364,21 @@ export default function Dashboard() {
                         <p className="mt-1 font-mono text-2xl font-semibold text-slate-900">{numberFormat.format(safeNumber(data.serviceDesk.pendingCabApprovals))}</p>
                         <p className="text-[11px] text-slate-500">{t("awaiting decision")}</p>
                       </DashboardLink>
-                      <DashboardLink href={metricLink("SLA breach risk")} className="dashboard-tint-amber block rounded-lg bg-amber-50 p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                        <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-amber-700">{t("SLA breach risk")}</p>
-                        <p className="mt-1 font-mono text-2xl font-semibold text-amber-800">{numberFormat.format(safeNumber(data.serviceDesk.slaBreachRiskCount))}</p>
-                        <p className="text-[11px] text-amber-700/70">{t("at-risk incidents")}</p>
+                       <DashboardLink href={metricLink("SLA due soon")} className="dashboard-tint-amber block rounded-lg bg-amber-50 p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                         <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-amber-700">{t("SLA due soon")}</p>
+                         <p className="mt-1 font-mono text-2xl font-semibold text-amber-800">{numberFormat.format(safeNumber(data.serviceDesk.slaDueSoonCount))}</p>
+                         <p className="text-[11px] text-amber-700/70">{t("Open incidents due in the next 4 hours")}</p>
                       </DashboardLink>
+                       <DashboardLink href={metricLink("SLA breached")} className="dashboard-tint-amber block rounded-lg bg-amber-50 p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                         <p className="text-[10px] font-semibold uppercase tracking-[0.12em]">{t("SLA breached")}</p>
+                         <p className="mt-1 font-mono text-2xl font-semibold">{numberFormat.format(safeNumber(data.serviceDesk.slaBreachedCount))}</p>
+                         <p className="text-[11px]">{t("Open incidents past resolution due time")}</p>
+                       </DashboardLink>
                     </div>
                     <div className="rounded-lg border border-border p-2.5">
                       <div className="mb-2 flex items-center justify-between">
-                        <p className="text-xs font-semibold text-muted-foreground">{t("Resolution SLA")}</p>
-                        <span className="font-mono text-sm font-semibold text-foreground">{percent(safeNumber(data.serviceDesk.resolutionSla?.withinSla), safeNumber(data.serviceDesk.resolutionSla?.withinSla) + safeNumber(data.serviceDesk.resolutionSla?.breached))}% {t("within SLA")}</span>
+                         <p className="text-xs font-semibold text-muted-foreground">{t("Resolution SLA")}</p>
+                         <span className="font-mono text-sm font-semibold text-foreground">{safeNumber(data.serviceDesk.resolutionSla?.withinSla) + safeNumber(data.serviceDesk.resolutionSla?.breached) > 0 ? `${percent(safeNumber(data.serviceDesk.resolutionSla?.withinSla), safeNumber(data.serviceDesk.resolutionSla?.withinSla) + safeNumber(data.serviceDesk.resolutionSla?.breached))}% ${t("within SLA")}` : "—"}</span>
                       </div>
                       <div className="flex h-2 overflow-hidden rounded-full bg-rose-100">
                         <div className="bg-emerald-600 transition-[width] duration-500" style={{ width: `${percent(safeNumber(data.serviceDesk.resolutionSla?.withinSla), safeNumber(data.serviceDesk.resolutionSla?.withinSla) + safeNumber(data.serviceDesk.resolutionSla?.breached))}%` }} />
@@ -417,6 +429,9 @@ export default function Dashboard() {
               </CardContent>
             </Card>}
           </div>}
+
+          {itsmEnabled && <ServiceRequestMetricsPanel metrics={data.serviceRequests} hideZeroRows={hideZeroRows}
+            href={canNavigate("/service-requests/tracker", "itsm") ? "/service-requests/tracker" : undefined} />}
 
           {(cmdbEnabled || assetEnabled) && <section className={`grid gap-3 xl:gap-3.5 ${cmdbEnabled && assetEnabled ? "xl:grid-cols-[0.9fr_1.1fr]" : ""}`}>
             {cmdbEnabled && <Card className="border-border bg-card shadow-sm">
