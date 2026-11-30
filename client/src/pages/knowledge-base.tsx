@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertCircle, BookOpen, BookMarked, FileCheck2, FileText, LifeBuoy, Plus, RefreshCw, Search, ShieldCheck, Siren } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -51,6 +51,7 @@ export default function KnowledgeBase() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<KnowledgeArticle | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const requestedArticleId = new URLSearchParams(window.location.search).get("articleId");
   const { data: options, isError: optionsError, error: optionsFailure } = useQuery<KnowledgeOptions>({
     queryKey: ["/api/kb/options", user?.id],
     queryFn: async () => (await apiRequest("GET", "/api/kb/options")).json(),
@@ -62,6 +63,11 @@ export default function KnowledgeBase() {
     enabled: Boolean(user?.id),
   });
   const allArticles = articles ?? [];
+  useEffect(() => {
+    if (requestedArticleId && allArticles.some(article => article.id === requestedArticleId)) {
+      setDetailId(requestedArticleId);
+    }
+  }, [allArticles, requestedArticleId]);
   const categories = useMemo(() => {
     const known = options?.categories?.length ? options.categories : fallbackCategories;
     const values = new Map(known.map(category => [category.value, category]));

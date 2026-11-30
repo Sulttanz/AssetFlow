@@ -81,7 +81,7 @@ export function IncidentsPage() {
   const queryClient = useQueryClient();
   const [queueScope, setQueueScope] = useState<QueueScope>("mine");
   const [lifecycleFilter, setLifecycleFilter] = useState<LifecycleFilter>("all");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [assigneeFilter, setAssigneeFilter] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [resolutionCategory, setResolutionCategory] = useState("");
@@ -306,7 +306,7 @@ export function ServiceRequestsPage() {
   const queryClient = useQueryClient();
   const [queueScope, setQueueScope] = useState<QueueScope>("mine");
   const [lifecycleFilter, setLifecycleFilter] = useState<LifecycleFilter>("all");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [assigneeFilter, setAssigneeFilter] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [assignmentGroup, setAssignmentGroup] = useState("");

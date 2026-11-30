@@ -68,6 +68,7 @@ import { registerAssetHandoverRoutes } from "./asset-handovers";
 import { registerNetworkTopologyRoutes } from "./network-topology";
 import { registerBackupGovernanceRoutes } from "./backup-governance";
 import { registerItComponentsComplianceRoutes } from "./it-components-compliance-report";
+import { registerComplianceControlCoverageReportRoute } from "./compliance-control-coverage-report";
 import { registerDataMigrationRoutes } from "./data-migration-center";
 import { registerProjectManagementRoutes } from "./project-management";
 import { IncidentTransitionError, transitionIncident } from "./incident-lifecycle";
@@ -10874,6 +10875,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     requireAnyPermission("asset_view", "asset_update", "cmdb_view", "compliance_view", "audit_view", "system_admin"),
     requirePermission("asset_update"),
   );
+  registerComplianceControlCoverageReportRoute(app);
   registerBackupGovernanceRoutes(app, requireAuth, requireModule("cmdb"));
   registerDataMigrationRoutes(app, requireAuth);
   registerServiceCatalogRoutes(app, requireAuth);

@@ -74,10 +74,11 @@ describe("Reports dashboard module visibility", () => {
     const assetCategory = screen.getByRole("button", { name: /^IT Asset Management/ });
     const projectCategory = screen.getByRole("button", { name: /Project Management & Governance/ });
     const itsmCategory = screen.getByRole("button", { name: /ITSM Service Desk/ });
+    const grcCategory = screen.getByRole("button", { name: /GRC & Compliance/ });
     expect(assetCategory.getAttribute("aria-expanded")).toBe("false");
     expect(projectCategory.getAttribute("aria-expanded")).toBe("false");
     expect(itsmCategory.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("button", { name: /GRC & Compliance/ })).toBeNull();
+    expect(grcCategory.getAttribute("aria-expanded")).toBe("false");
 
     fireEvent.click(projectCategory);
     expect(screen.getByText("Schedule & Budget Variance")).toBeTruthy();
@@ -90,6 +91,8 @@ describe("Reports dashboard module visibility", () => {
 
     fireEvent.click(itsmCategory);
     expect(screen.getByRole("link", { name: /Service Catalog Fulfillment & SLA/ }).getAttribute("href")).toBe("/reports/service-catalog-fulfillment");
+    fireEvent.click(grcCategory);
+    expect(screen.getByRole("link", { name: /Audit Evidence Coverage by Control/ }).getAttribute("href")).toBe("/reports/compliance-control-coverage");
   });
 
   it("hides module categories when the user has no matching permissions", () => {

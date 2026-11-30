@@ -88,6 +88,17 @@ const reportCategories: ReportCategory[] = [
       { title: "Audit Activity & Change Evidence", description: "Filter and export state transitions and assignment actions with actor and timestamp.", href: "/reports/enterprise-operations", permissions: ["audit_view", "system_admin"] },
     ],
   },
+  {
+    key: "grc",
+    label: "GRC & Compliance",
+    description: "Control coverage, mapped evidence, and open review oversight.",
+    icon: ShieldCheck,
+    moduleKey: "risk_management",
+    permissions: ["audit_view", "compliance_view", "system_admin"],
+    items: [
+      { title: "Audit Evidence Coverage by Control", description: "Review framework coverage, evidence gaps, and open control reviews.", href: "/reports/compliance-control-coverage", permissions: ["audit_view", "compliance_view", "system_admin"] },
+    ],
+  },
 ];
 
 function hasAnyPermission(permissions: string[], required?: string[]) {
