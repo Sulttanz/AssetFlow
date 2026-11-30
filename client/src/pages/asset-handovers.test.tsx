@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { formatDateDisplay, formatDateTimeMinute } from "@/lib/date-utils";
+import { LanguageProvider } from "@/hooks/use-language";
 import { ReceiptPaper } from "./asset-handovers";
 
 const receipt = {
@@ -31,6 +32,8 @@ const receipt = {
 };
 
 describe("printable asset handover receipt", () => {
+  afterEach(() => localStorage.removeItem("assetflow-language"));
+
   it("renders the complete custody and acknowledgement details", () => {
     render(<ReceiptPaper receipt={receipt} />);
 
@@ -60,5 +63,39 @@ describe("printable asset handover receipt", () => {
     expect(source).toContain(".receipt-print, .receipt-print * { visibility: visible !important; }");
     expect(source).toContain("Print / save PDF</Button>");
     expect(source).toContain("disabled={!detailQuery.data || detailQuery.isLoading || detailQuery.isError}");
+  });
+
+  it("shows administrator on-behalf verification and note in English", () => {
+    render(<ReceiptPaper receipt={{
+      ...receipt,
+      acknowledged: true,
+      acknowledgementMethod: "admin_on_behalf",
+      verifiedOnBehalf: true,
+      verifiedByName: "Sam Admin",
+      verifiedByUserId: "admin-user",
+      onBehalfOfEmployeeId: receipt.employeeId,
+      verificationNote: "Physical receipt signed",
+    }} />);
+
+    expect(screen.getByText(/Verified by Sam Admin on behalf of Alex Morgan/)).toBeTruthy();
+    expect(screen.getByText("Physical receipt signed")).toBeTruthy();
+    expect(screen.getAllByText(formatDateTimeMinute(receipt.acknowledgedAt))).toHaveLength(2);
+  });
+
+  it("renders the on-behalf verification indicator in Arabic RTL", () => {
+    localStorage.setItem("assetflow-language", "ar");
+    render(<LanguageProvider><ReceiptPaper receipt={{
+      ...receipt,
+      acknowledged: true,
+      acknowledgementMethod: "admin_on_behalf",
+      verifiedOnBehalf: true,
+      verifiedByName: "Sam Admin",
+      verifiedByUserId: "admin-user",
+      onBehalfOfEmployeeId: receipt.employeeId,
+      verificationNote: "Physical receipt signed",
+    }} /></LanguageProvider>);
+
+    expect(screen.getByText(/تم التحقق بواسطة Sam Admin نيابةً عن Alex Morgan/)).toBeTruthy();
+    expect(document.querySelector(".receipt-print[dir='rtl']")).toBeTruthy();
   });
 });

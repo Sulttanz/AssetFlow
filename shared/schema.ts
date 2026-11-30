@@ -546,6 +546,11 @@ export const assetHandovers = pgTable("asset_handovers", {
   acknowledged: boolean("acknowledged").notNull().default(false),
   acknowledgedAt: timestamp("acknowledged_at"),
   signatureData: text("signature_data"),
+  acknowledgementMethod: text("acknowledgement_method").notNull().default("employee_self"),
+  verifiedByUserId: varchar("verified_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  verifiedByName: text("verified_by_name"),
+  onBehalfOfEmployeeId: varchar("on_behalf_of_employee_id").references(() => employees.id, { onDelete: "restrict" }),
+  verificationNote: text("verification_note"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, table => [
   check("asset_handovers_type_check", sql`${table.type} IN ('Issue / Assignment', 'Return / Offboarding', 'Replacement / Swap')`),

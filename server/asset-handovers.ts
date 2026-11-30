@@ -215,6 +215,13 @@ export function registerAssetHandoverRoutes(app: Express) {
           notes: assetHandovers.notes,
           acknowledged: assetHandovers.acknowledged,
           acknowledgedAt: assetHandovers.acknowledgedAt,
+          acknowledgementMethod: assetHandovers.acknowledgementMethod,
+          verifiedByUserId: assetHandovers.verifiedByUserId,
+          verifiedByName: assetHandovers.verifiedByName,
+          onBehalfOfEmployeeId: assetHandovers.onBehalfOfEmployeeId,
+          verificationNote: assetHandovers.verificationNote,
+          selfAcknowledged: sql<boolean>`${assetHandovers.acknowledged} = true AND ${assetHandovers.acknowledgementMethod} = 'employee_self'`.as("selfAcknowledged"),
+          verifiedOnBehalf: sql<boolean>`${assetHandovers.acknowledged} = true AND ${assetHandovers.acknowledgementMethod} = 'admin_on_behalf'`.as("verifiedOnBehalf"),
           signatureData: assetHandovers.signatureData,
           createdAt: assetHandovers.createdAt,
           issuedByUserId: assetHandovers.issuedByUserId,
@@ -256,6 +263,13 @@ export function registerAssetHandoverRoutes(app: Express) {
         notes: assetHandovers.notes,
         acknowledged: assetHandovers.acknowledged,
         acknowledgedAt: assetHandovers.acknowledgedAt,
+        acknowledgementMethod: assetHandovers.acknowledgementMethod,
+        verifiedByUserId: assetHandovers.verifiedByUserId,
+        verifiedByName: assetHandovers.verifiedByName,
+        onBehalfOfEmployeeId: assetHandovers.onBehalfOfEmployeeId,
+        verificationNote: assetHandovers.verificationNote,
+        selfAcknowledged: sql<boolean>`${assetHandovers.acknowledged} = true AND ${assetHandovers.acknowledgementMethod} = 'employee_self'`.as("selfAcknowledged"),
+        verifiedOnBehalf: sql<boolean>`${assetHandovers.acknowledged} = true AND ${assetHandovers.acknowledgementMethod} = 'admin_on_behalf'`.as("verifiedOnBehalf"),
         signatureData: assetHandovers.signatureData,
         issuedByName: sql<string | null>`concat_ws(' ', ${users.firstName}, ${users.lastName})`,
         assignmentReturnedDate: assignments.returnedDate,
@@ -473,6 +487,13 @@ export function registerAssetHandoverRoutes(app: Express) {
         notes: assetHandovers.notes,
         acknowledged: assetHandovers.acknowledged,
         acknowledgedAt: assetHandovers.acknowledgedAt,
+        acknowledgementMethod: assetHandovers.acknowledgementMethod,
+        verifiedByUserId: assetHandovers.verifiedByUserId,
+        verifiedByName: assetHandovers.verifiedByName,
+        onBehalfOfEmployeeId: assetHandovers.onBehalfOfEmployeeId,
+        verificationNote: assetHandovers.verificationNote,
+        selfAcknowledged: sql<boolean>`${assetHandovers.acknowledged} = true AND ${assetHandovers.acknowledgementMethod} = 'employee_self'`.as("selfAcknowledged"),
+        verifiedOnBehalf: sql<boolean>`${assetHandovers.acknowledged} = true AND ${assetHandovers.acknowledgementMethod} = 'admin_on_behalf'`.as("verifiedOnBehalf"),
         signatureData: assetHandovers.signatureData,
         createdAt: assetHandovers.createdAt,
         assetId: assets.id,
@@ -545,6 +566,11 @@ export function registerAssetHandoverRoutes(app: Express) {
           acknowledged: true,
           acknowledgedAt,
           signatureData,
+          acknowledgementMethod: "employee_self",
+          verifiedByUserId: null,
+          verifiedByName: null,
+          onBehalfOfEmployeeId: null,
+          verificationNote: null,
         }).where(and(eq(assetHandovers.id, handover.id), eq(assetHandovers.acknowledged, false))).returning();
         if (!updated) throw Object.assign(new Error("This receipt has already been acknowledged"), { status: 409 });
         await tx.insert(auditLogs).values(auditEntry(
@@ -553,9 +579,16 @@ export function registerAssetHandoverRoutes(app: Express) {
           "ACKNOWLEDGE",
           updated.id,
           updated.handoverNumber,
-          { acknowledged: true, acknowledgedAt, signer: employeeName(employee) },
+          { acknowledged: true, acknowledgedAt, signer: employeeName(employee), acknowledgementMethod: "employee_self", selfAcknowledged: true, verifiedOnBehalf: false },
         ));
-        return { id: updated.id, acknowledged: updated.acknowledged, acknowledgedAt: updated.acknowledgedAt };
+        return {
+          id: updated.id,
+          acknowledged: updated.acknowledged,
+          acknowledgedAt: updated.acknowledgedAt,
+          acknowledgementMethod: "employee_self",
+          selfAcknowledged: true,
+          verifiedOnBehalf: false,
+        };
       });
       res.json(result);
     } catch (error) {
@@ -564,4 +597,106 @@ export function registerAssetHandoverRoutes(app: Express) {
       respondWithApiError(res, error, "Failed to acknowledge handover receipt");
     }
   });
+
+  app.post(
+    "/api/asset-handovers/:id/verify-on-behalf",
+    requireAuth,
+    requirePermission("system_admin"),
+    async (req: any, res) => {
+      try {
+        const parsed = z.object({
+          confirmed: z.literal(true),
+          note: z.string().trim().max(500).optional(),
+        }).safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({ message: "Confirm the physical receipt before verifying on behalf", errors: parsed.error.issues });
+        }
+        const actorId = String(req.user?.id ?? "");
+        if (!actorId) return res.status(401).json({ message: "Authentication required" });
+        const adminName = [req.user.firstName, req.user.lastName].filter(Boolean).join(" ").trim() ||
+          req.user.username || req.user.email || "System Administrator";
+        const result = await db.transaction(async tx => {
+          const [handover] = await tx.select().from(assetHandovers)
+            .where(eq(assetHandovers.id, req.params.id))
+            .for("update")
+            .limit(1);
+          if (!handover) throw Object.assign(new Error("Handover receipt not found"), { status: 404 });
+          if (!isIssueType(handover.type)) {
+            throw Object.assign(new Error("Only an issued custody receipt can be verified on behalf"), { status: 400 });
+          }
+          if (handover.acknowledged) throw Object.assign(new Error("This receipt has already been acknowledged"), { status: 409 });
+          const [employee] = await tx.select({
+            id: employees.id,
+            firstName: employees.firstName,
+            lastName: employees.lastName,
+          }).from(employees)
+            .where(eq(employees.id, handover.employeeId))
+            .limit(1);
+          if (!employee) throw Object.assign(new Error("The assigned employee no longer exists"), { status: 409 });
+          const [activeAssignment] = await tx.select({ id: assignments.id })
+            .from(assignments)
+            .where(and(eq(assignments.id, handover.assignmentId), isNull(assignments.returnedDate)))
+            .for("update")
+            .limit(1);
+          if (!activeAssignment) throw Object.assign(new Error("This asset has already been returned"), { status: 409 });
+
+          const acknowledgedAt = new Date();
+          const note = parsed.data.note?.trim() || null;
+          const [updated] = await tx.update(assetHandovers).set({
+            acknowledged: true,
+            acknowledgedAt,
+            acknowledgementMethod: "admin_on_behalf",
+            verifiedByUserId: actorId,
+            verifiedByName: adminName,
+            onBehalfOfEmployeeId: employee.id,
+            verificationNote: note,
+            signatureData: JSON.stringify({
+              kind: "admin_on_behalf_verification",
+              signer: adminName,
+              verifiedByUserId: actorId,
+              onBehalfOfEmployeeId: employee.id,
+              employeeName: employeeName(employee),
+              note,
+              acknowledgedAt: acknowledgedAt.toISOString(),
+            }),
+          }).where(and(eq(assetHandovers.id, handover.id), eq(assetHandovers.acknowledged, false))).returning();
+          if (!updated) throw Object.assign(new Error("This receipt has already been acknowledged"), { status: 409 });
+          await tx.insert(auditLogs).values(auditEntry(
+            req,
+            actorId,
+            "VERIFY_ON_BEHALF",
+            updated.id,
+            updated.handoverNumber,
+            {
+              acknowledged: true,
+              acknowledgementMethod: "admin_on_behalf",
+              verifiedByUserId: actorId,
+              verifiedByName: adminName,
+              onBehalfOfEmployeeId: employee.id,
+              employeeName: employeeName(employee),
+              acknowledgedAt,
+              note,
+            },
+          ));
+          return {
+            id: updated.id,
+            acknowledged: true,
+            acknowledgedAt,
+            acknowledgementMethod: "admin_on_behalf",
+            verifiedByUserId: actorId,
+            verifiedByName: adminName,
+            onBehalfOfEmployeeId: employee.id,
+            verificationNote: note,
+            selfAcknowledged: false,
+            verifiedOnBehalf: true,
+          };
+        });
+        res.json(result);
+      } catch (error) {
+        if (errorStatus(error)) return res.status(errorStatus(error)!).json({ message: (error as Error).message });
+        console.error("Failed to verify asset handover on behalf:", error);
+        respondWithApiError(res, error, "Failed to verify handover receipt");
+      }
+    },
+  );
 }

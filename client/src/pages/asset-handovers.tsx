@@ -15,6 +15,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { SearchablePicker } from "@/components/access-governance/searchable-picker";
 import { Check, ChevronRight, ClipboardCheck, FilePlus2, FileText, Printer, Search, ShieldCheck, X } from "lucide-react";
+import { isSystemAdministrator } from "@shared/personas";
+import { useLanguage } from "@/hooks/use-language";
 
 type Receipt = {
   id: string; handoverNumber: string; type: HandoverType; employeeId: string;
@@ -23,6 +25,13 @@ type Receipt = {
   assetType: string; serialNumber: string; assignmentId: string; handoverDate: string;
   condition: Condition; includedAccessories: string[]; notes: string; acknowledged: boolean;
   acknowledgedAt: string | null; signatureData: string | null; createdAt: string; issuedByName: string;
+  acknowledgementMethod?: "employee_self" | "admin_on_behalf";
+  verifiedByUserId?: string | null;
+  verifiedByName?: string | null;
+  onBehalfOfEmployeeId?: string | null;
+  verificationNote?: string | null;
+  selfAcknowledged?: boolean;
+  verifiedOnBehalf?: boolean;
   assignmentReturnedDate: string | null;
 };
 type HandoverType = "Issue / Assignment" | "Return / Offboarding" | "Replacement / Swap";
@@ -47,7 +56,10 @@ function dateToISO(display: string) {
 }
 
 export function ReceiptPaper({ receipt }: { receipt: Receipt }) {
-  return <article className="receipt-print mx-auto max-w-2xl rounded-2xl border border-[#d8e3de] bg-[#fffefa] p-6 text-[#244343] sm:p-9">
+  const { language, t } = useLanguage();
+  const verifiedOnBehalf = receipt.verifiedOnBehalf || receipt.acknowledgementMethod === "admin_on_behalf";
+  const verificationActor = receipt.verifiedByName || t("System Administrator");
+  return <article dir={language === "ar" ? "rtl" : "ltr"} className="receipt-print mx-auto max-w-2xl rounded-2xl border border-[#d8e3de] bg-[#fffefa] p-6 text-[#244343] sm:p-9">
     <div className="flex items-start justify-between gap-4 border-b border-[#dce7e1] pb-5">
       <div className="flex items-center gap-3">
         <span className="grid h-11 w-11 place-items-center rounded-xl bg-[#255e5c] text-white"><ClipboardCheck className="h-5 w-5" /></span>
@@ -71,12 +83,17 @@ export function ReceiptPaper({ receipt }: { receipt: Receipt }) {
     </div>
     <div className="mt-5 border-t border-[#e4ebe7] pt-5"><p className="text-[11px] font-semibold uppercase tracking-[.13em] text-[#81948e]">Notes</p><p className="mt-2 whitespace-pre-wrap text-sm leading-6">{receipt.notes || "No additional notes."}</p></div>
     <div className="mt-7 rounded-xl bg-[#f1f6f2] p-4">
-      <p className="text-[11px] font-semibold uppercase tracking-[.13em] text-[#6c827c]">Employee acknowledgement</p>
-      <p className="mt-2 text-sm font-medium">{receipt.acknowledged ? `Acknowledged by ${receipt.employeeName}` : "Awaiting employee acknowledgement"}</p>
-      <p className="mt-1 text-xs text-[#748b84]">{receipt.acknowledgedAt ? formatDateTimeMinute(receipt.acknowledgedAt) : "Not yet acknowledged"}</p>
+      <p className="text-[11px] font-semibold uppercase tracking-[.13em] text-[#6c827c]">{t("Employee acknowledgement")}</p>
+      <p className="mt-2 text-sm font-medium">
+        {verifiedOnBehalf
+          ? <span dir={language === "ar" ? "rtl" : "ltr"}>{t("Verified by")} {verificationActor} {t("on behalf of")} {receipt.employeeName}</span>
+          : receipt.acknowledged ? `${t("Acknowledged by")} ${receipt.employeeName}` : t("Awaiting employee acknowledgement")}
+      </p>
+      <p className="mt-1 text-xs text-[#748b84]">{receipt.acknowledgedAt ? formatDateTimeMinute(receipt.acknowledgedAt) : t("Not yet acknowledged")}</p>
+      {verifiedOnBehalf && receipt.verificationNote && <p className="mt-2 text-xs text-[#526e67]"><span className="font-semibold">{t("Verification note")}:</span> {receipt.verificationNote}</p>}
     </div>
     <div className="mt-9 grid gap-8 sm:grid-cols-2">
-      <div className="border-t border-[#9aaba4] pt-2"><p className="text-xs text-[#718780]">Employee signature</p><p className="mt-3 font-serif italic">{receipt.acknowledged ? receipt.employeeName : ""}</p></div>
+      <div className="border-t border-[#9aaba4] pt-2"><p className="text-xs text-[#718780]">Employee signature</p><p className="mt-3 text-sm">{verifiedOnBehalf ? t("Verified on behalf; no employee signature recorded") : receipt.acknowledged ? <span className="font-serif italic">{receipt.employeeName}</span> : ""}</p></div>
       <div className="border-t border-[#9aaba4] pt-2"><p className="text-xs text-[#718780]">Issued by</p><p className="mt-3 text-sm font-medium">{receipt.issuedByName || "IT Asset Manager"}</p></div>
     </div>
   </article>;
@@ -87,12 +104,16 @@ function ReceiptField({ label, value, mono = false }: { label: string; value: st
 
 export default function AssetHandovers() {
   const { user } = useAuth();
+  const { language, t } = useLanguage();
   const { toast } = useToast();
   const canCreate = ["assignment_create", "assignment_return", "system_admin"].some(permission => user?.permissions?.includes(permission));
+  const canVerifyOnBehalf = isSystemAdministrator(user);
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [creating, setCreating] = useState(false);
   const [viewReceipt, setViewReceipt] = useState<Receipt | null>(null);
+  const [receiptToVerify, setReceiptToVerify] = useState<Receipt | null>(null);
+  const [verificationNote, setVerificationNote] = useState("");
   const [form, setForm] = useState({ type: HANDOVER_TYPES[0] as HandoverType, employeeId: "", assetId: "", date: "", condition: "Excellent" as Condition, accessories: [] as string[], notes: "" });
   const searchTerm = search.trim();
   const receiptsQuery = useQuery<Receipt[]>({
@@ -133,6 +154,22 @@ export default function AssetHandovers() {
       toast({ title: "Receipt created", description: "The custody receipt is ready to review and print." });
     },
     onError: () => toast({ title: "Could not create receipt", description: "Check the details and try again.", variant: "destructive" }),
+  });
+  const verifyOnBehalfMutation = useMutation({
+    mutationFn: async (receipt: Receipt) => (await apiRequest("POST", `/api/asset-handovers/${receipt.id}/verify-on-behalf`, {
+      confirmed: true,
+      note: verificationNote.trim() || undefined,
+    })).json(),
+    onSuccess: async (_result, receipt) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/asset-handovers"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/asset-handovers", receipt.id] }),
+      ]);
+      setReceiptToVerify(null);
+      setVerificationNote("");
+      toast({ title: t("Handover verified"), description: t("The receipt was verified on behalf of the employee.") });
+    },
+    onError: (error: Error) => toast({ title: t("Could not verify handover"), description: error.message || t("The awaiting receipt could not be verified."), variant: "destructive" }),
   });
   const receipts = receiptsQuery.data ?? [];
   const unacknowledgedCount = useMemo(() => receipts.filter(item => !item.acknowledged).length, [receipts]);
@@ -195,8 +232,8 @@ export default function AssetHandovers() {
                   <TableCell className="min-w-[190px]"><p className="font-medium">{receipt.assetName}</p><p className="mt-1 font-mono text-[11px] text-[#7a9089]">{receipt.assetTag} <span className="font-sans">· {receipt.assetType}</span></p></TableCell>
                   <TableCell className="min-w-[170px]"><p className="font-medium">{receipt.employeeName}</p><p className="mt-1 text-xs text-[#82938d]">{receipt.employeeNumber || receipt.employeeEmail}</p></TableCell>
                   <TableCell><Badge variant="outline" className="whitespace-nowrap rounded-full border-[#dce7e1] bg-[#f7faf7] px-2.5 py-1 text-[11px] font-medium text-[#56736d]">{receipt.type}</Badge></TableCell>
-                  <TableCell><span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium ${receipt.acknowledged ? "text-[#47785f]" : "text-[#9a7840]"}`}><span className={`h-1.5 w-1.5 rounded-full ${receipt.acknowledged ? "bg-[#659476]" : "bg-[#c39b52]"}`} />{receipt.acknowledged ? "Acknowledged" : "Awaiting"}</span>{receipt.acknowledgedAt && <p className="mt-1 text-[10px] text-[#8a9b95]">{formatDateTimeMinute(receipt.acknowledgedAt)}</p>}</TableCell>
-                  <TableCell className="pr-6 text-right"><Button variant="ghost" size="sm" onClick={() => setViewReceipt(receipt)} className="rounded-lg text-[#326c66] hover:bg-[#edf4ef] hover:text-[#225751]">View <ChevronRight className="ml-1 h-3.5 w-3.5" /></Button></TableCell>
+                  <TableCell><span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium ${receipt.acknowledged ? "text-[#47785f]" : "text-[#9a7840]"}`}><span className={`h-1.5 w-1.5 rounded-full ${receipt.acknowledged ? "bg-[#659476]" : "bg-[#c39b52]"}`} />{receipt.acknowledged ? t("Acknowledged") : t("Awaiting")}</span>{receipt.acknowledgedAt && <p className="mt-1 text-[10px] text-[#8a9b95]">{formatDateTimeMinute(receipt.acknowledgedAt)}</p>}{(receipt.verifiedOnBehalf || receipt.acknowledgementMethod === "admin_on_behalf") && <p className="mt-1 max-w-[240px] text-xs text-[#526e67]" dir={language === "ar" ? "rtl" : "ltr"}>{t("Verified by")} {receipt.verifiedByName || t("System Administrator")} {t("on behalf of")} {receipt.employeeName}</p>}{receipt.verifiedOnBehalf && receipt.verificationNote && <p className="mt-1 text-[10px] text-[#7c9089]">{t("Verification note")}: {receipt.verificationNote}</p>}</TableCell>
+                  <TableCell className="pr-6 text-right"><div className="flex flex-wrap justify-end gap-1"><Button variant="ghost" size="sm" onClick={() => setViewReceipt(receipt)} className="rounded-lg text-[#326c66] hover:bg-[#edf4ef] hover:text-[#225751]">{t("View")} <ChevronRight className="ml-1 h-3.5 w-3.5" /></Button>{canVerifyOnBehalf && !receipt.acknowledged && <Button variant="outline" size="sm" onClick={() => { setReceiptToVerify(receipt); setVerificationNote(""); }} className="whitespace-nowrap rounded-lg border-[#c9d9d1] text-[#326c66] hover:bg-[#edf4ef]"><ShieldCheck className="mr-1.5 h-3.5 w-3.5" />{t("Verify on Behalf")}</Button>}</div></TableCell>
                 </TableRow>)}</TableBody>
               </Table></div>}
         <footer className="border-t border-[#e8eeeb] bg-[#fbfcfa] px-5 py-3 text-xs text-[#899a95] sm:px-6">{receipts.length} receipt{receipts.length === 1 ? "" : "s"} in this view</footer>
@@ -243,6 +280,25 @@ export default function AssetHandovers() {
         </div>
         {(optionsQuery.isError || returnAssetsQuery.isError) && <p className="text-sm text-[#a15e49]">Employee and equipment choices could not load. Close and reopen to retry.</p>}
         <div className="flex flex-col-reverse gap-2 border-t border-[#e5ece8] pt-4 sm:flex-row sm:justify-end"><Button variant="outline" onClick={() => setCreating(false)} className="rounded-xl border-[#d5e1db]">Cancel</Button><Button disabled={!form.employeeId || !form.assetId || !dateToISO(form.date) || createMutation.isPending} onClick={() => createMutation.mutate()} className="rounded-xl bg-[#255e5c] hover:bg-[#1e514f]">{createMutation.isPending ? "Creating receipt…" : "Create receipt"}</Button></div>
+      </DialogContent>
+    </Dialog>
+    <Dialog open={Boolean(receiptToVerify)} onOpenChange={open => { if (!open && !verifyOnBehalfMutation.isPending) setReceiptToVerify(null); }}>
+      <DialogContent aria-describedby={undefined} dir={language === "ar" ? "rtl" : "ltr"} className="max-w-lg rounded-2xl border-[#d9e4df] bg-[#fffefa]">
+        <DialogHeader><p className="text-[11px] font-bold uppercase tracking-[.14em] text-[#6e8982]">{t("Verify on Behalf")}</p><DialogTitle className="text-xl tracking-[-.03em] text-[#234343]">{t("Verify handover on behalf")}</DialogTitle></DialogHeader>
+        {receiptToVerify && <div className="space-y-4">
+          <p className="text-sm leading-6 text-[#607a74]">{t("Confirm the physical receipt for this employee and asset.")}</p>
+          <div className="grid gap-3 rounded-xl border border-[#e1eae5] bg-[#f8fbf8] p-4">
+            <ReceiptField label={t("Employee")} value={receiptToVerify.employeeName} />
+            <ReceiptField label={t("Asset")} value={`${receiptToVerify.assetName} · ${receiptToVerify.assetTag}`} />
+          </div>
+          <label className="flex flex-col gap-2 text-xs font-semibold text-[#607a74]">{t("Optional note")}
+            <Textarea value={verificationNote} onChange={event => setVerificationNote(event.target.value)} maxLength={500} placeholder={t("Example: Physical receipt signed")} className="min-h-20 rounded-xl border-[#d8e4df]" />
+          </label>
+        </div>}
+        <div className="flex flex-col-reverse gap-2 border-t border-[#e5ece8] pt-4 sm:flex-row sm:justify-end">
+          <Button variant="outline" disabled={verifyOnBehalfMutation.isPending} onClick={() => setReceiptToVerify(null)} className="rounded-xl border-[#d5e1db]">{t("Cancel")}</Button>
+          <Button disabled={!receiptToVerify || verifyOnBehalfMutation.isPending} onClick={() => receiptToVerify && verifyOnBehalfMutation.mutate(receiptToVerify)} className="rounded-xl bg-[#255e5c] hover:bg-[#1e514f]">{verifyOnBehalfMutation.isPending ? t("Verifying…") : t("Confirm verification")}</Button>
+        </div>
       </DialogContent>
     </Dialog>
     <Dialog open={Boolean(viewReceipt)} onOpenChange={open => { if (!open) setViewReceipt(null); }}>

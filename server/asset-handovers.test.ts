@@ -13,7 +13,7 @@ const mock = vi.hoisted(() => {
     updates: [] as Array<{ table: string; values: any }>,
     execute: [] as unknown[],
     authenticated: true,
-    user: { id: "user-1", email: "alex@example.test" },
+    user: { id: "user-1", email: "alex@example.test" } as any,
   };
   const query = (rows: any[] = []) => {
     const q: any = {
@@ -48,7 +48,10 @@ vi.mock("./auth", () => ({
   requireAuth: (req: any, res: any, next: any) => mock.state.authenticated
     ? next()
     : res.status(401).json({ message: "Authentication required" }),
-  requirePermission: () => mock.next,
+  requirePermission: (permission: string) => (req: any, res: any, next: any) =>
+    permission === "system_admin" && !req.user?.permissions?.includes("system_admin")
+      ? res.status(403).json({ message: "Insufficient permissions" })
+      : mock.next(req, res, next),
   requireAnyPermission: () => mock.next,
 }));
 vi.mock("./storage", () => ({
@@ -149,6 +152,12 @@ describe("asset handover contracts and access policy", () => {
     expect(source).toContain("asset_handovers_acknowledgement_check");
     expect(source).toContain("'handover_type'");
     expect(source).toContain("'asset_condition'");
+    const verificationMigration = await readFile("migrations/onprem/20261222_asset_handover_on_behalf_verification.sql", "utf8");
+    expect(() => assertAdditiveMigration(verificationMigration, "20261222_asset_handover_on_behalf_verification.sql")).not.toThrow();
+    expect(verificationMigration).toContain("acknowledgement_method");
+    expect(verificationMigration).toContain("verified_by_user_id");
+    expect(verificationMigration).toContain("on_behalf_of_employee_id");
+    expect(verificationMigration).toContain("verification_note");
   });
 });
 
@@ -338,6 +347,8 @@ describe("custody receipt lifecycle API", () => {
     expect(await response.json()).toMatchObject({ id: "handover-id", acknowledged: true });
     const saved = mock.state.updates.find(row => row.table === "asset_handovers")?.values;
     expect(saved?.acknowledged).toBe(true);
+    expect(saved?.acknowledgementMethod).toBe("employee_self");
+    expect(saved?.verifiedByUserId).toBeNull();
     expect(saved?.acknowledgedAt).toBeInstanceOf(Date);
     expect(JSON.parse(saved?.signatureData)).toMatchObject({ userId: "employee-user", employeeId, signer: "Alex Morgan" });
     expect(mock.state.inserts.find(row => row.table === "audit_logs")?.values.action).toBe("ACKNOWLEDGE");
@@ -352,5 +363,87 @@ describe("custody receipt lifecycle API", () => {
     const response = await request("/api/my/asset-handovers/handover-id/acknowledge", "POST", { confirmed: true });
     expect(response.status).toBe(404);
     expect(mock.state.updates).toHaveLength(0);
+  });
+
+  it("blocks non-administrators from verifying another employee's awaiting handover", async () => {
+    mock.state.user = { id: "it-agent", email: "agent@example.test", permissions: ["assignment_create"] };
+    const response = await request("/api/asset-handovers/handover-id/verify-on-behalf", "POST", {
+      confirmed: true,
+      note: "Physical receipt signed",
+    });
+    expect(response.status).toBe(403);
+    expect(mock.db.transaction).not.toHaveBeenCalled();
+    expect(mock.state.updates).toHaveLength(0);
+  });
+
+  it("lets only a System Administrator verify an awaiting handover on behalf and records the full audit metadata", async () => {
+    mock.state.user = {
+      id: "admin-user",
+      email: "admin@example.test",
+      firstName: "Sam",
+      lastName: "Admin",
+      permissions: ["system_admin"],
+    };
+    vi.mocked(storage.getUserPermissions).mockResolvedValue(["system_admin"]);
+    const issue = {
+      id: "handover-id",
+      handoverNumber: "HO-2026-0001",
+      type: "Issue / Assignment",
+      employeeId,
+      assignmentId: "assignment-1",
+      acknowledged: false,
+    };
+    mock.state.selects.push(
+      [issue],
+      [{ id: employeeId, firstName: "Alex", lastName: "Morgan" }],
+      [{ id: "assignment-1" }],
+    );
+
+    const response = await request("/api/asset-handovers/handover-id/verify-on-behalf", "POST", {
+      confirmed: true,
+      note: "Physical receipt signed",
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      id: "handover-id",
+      acknowledged: true,
+      acknowledgementMethod: "admin_on_behalf",
+      verifiedByUserId: "admin-user",
+      verifiedByName: "Sam Admin",
+      onBehalfOfEmployeeId: employeeId,
+      verificationNote: "Physical receipt signed",
+      selfAcknowledged: false,
+      verifiedOnBehalf: true,
+    });
+    const saved = mock.state.updates.find(row => row.table === "asset_handovers")?.values;
+    expect(saved).toMatchObject({
+      acknowledged: true,
+      acknowledgementMethod: "admin_on_behalf",
+      verifiedByUserId: "admin-user",
+      verifiedByName: "Sam Admin",
+      onBehalfOfEmployeeId: employeeId,
+      verificationNote: "Physical receipt signed",
+    });
+    expect(JSON.parse(saved?.signatureData)).toMatchObject({
+      kind: "admin_on_behalf_verification",
+      verifiedByUserId: "admin-user",
+      onBehalfOfEmployeeId: employeeId,
+      employeeName: "Alex Morgan",
+      note: "Physical receipt signed",
+    });
+    const audit = mock.state.inserts.find(row => row.table === "audit_logs")?.values;
+    expect(audit).toMatchObject({
+      action: "VERIFY_ON_BEHALF",
+      userId: "admin-user",
+      recordId: "handover-id",
+      recordName: "HO-2026-0001",
+    });
+    expect(JSON.parse(audit.newValues)).toMatchObject({
+      acknowledgementMethod: "admin_on_behalf",
+      verifiedByUserId: "admin-user",
+      onBehalfOfEmployeeId: employeeId,
+      employeeName: "Alex Morgan",
+      note: "Physical receipt signed",
+    });
   });
 });
