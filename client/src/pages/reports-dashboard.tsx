@@ -66,13 +66,14 @@ const reportCategories: ReportCategory[] = [
   {
     key: "itsm",
     label: "ITSM Service Desk",
-    description: "Incident performance, SLA objectives, and change governance.",
+    description: "Incident and service catalog performance, SLA objectives, and change governance.",
     icon: Wrench,
     moduleKey: "itsm",
     permissions: ["ticket_view_all", "change_view", "system_admin"],
     items: [
       { title: "Incident MTTR & P1-P4 Breakdown", description: "Review incident priorities and resolution duration.", href: "/reports/itsm-mttr", permissions: ["ticket_view_all", "system_admin"] },
       { title: "SLA Breach & Escalation Metrics", description: "Monitor incident SLA compliance, backlog age, and overdue exposure.", href: "/reports/itsm-sla", permissions: ["ticket_view_all", "system_admin"] },
+      { title: "Service Catalog Fulfillment & SLA", description: "Compare catalog request volumes, approval outcomes, fulfillment time, and SLA compliance.", href: "/reports/service-catalog-fulfillment", permissions: ["ticket_view_all", "system_admin"] },
       { title: "Assignment Group Queue & Workload", description: "Compare open queues and overdue tickets across support teams.", href: "/reports/enterprise-operations", permissions: ["ticket_view_all", "system_admin"] },
       { title: "Change Enablement (CAB) Success Rates", description: "Review change outcomes, CAB decisions, and approval history.", href: "/reports/itsm-cab", permissions: ["ticket_view_all", "change_view", "system_admin"] },
     ],

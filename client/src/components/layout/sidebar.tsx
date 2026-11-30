@@ -152,6 +152,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
       items: [
         { name: "Incident MTTR & P1-P4 Breakdown", href: "/reports/itsm-mttr", moduleKey: "itsm", permission: ["ticket_view_all", "system_admin"] },
         { name: "SLA Breach & Escalation Metrics", href: "/reports/itsm-sla", moduleKey: "itsm", permission: ["ticket_view_all", "system_admin"] },
+        { name: "Service Catalog Fulfillment & SLA", href: "/reports/service-catalog-fulfillment", moduleKey: "itsm", permission: ["ticket_view_all", "system_admin"] },
         { name: "Assignment Group Queue & Workload", href: "/reports/enterprise-operations", moduleKey: "itsm", permission: ["ticket_view_all", "system_admin"] },
         { name: "Change Enablement (CAB) Success Rates", href: "/reports/itsm-cab", moduleKey: "itsm", permission: ["ticket_view_all", "change_view", "system_admin"] },
       ],

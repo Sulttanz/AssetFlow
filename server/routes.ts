@@ -74,6 +74,7 @@ import { IncidentTransitionError, transitionIncident } from "./incident-lifecycl
 import { registerPersonnelReportRoute } from "./personnel-report";
 import { resolveIncidentContractContext } from "./incident-contract-resolution";
 import { registerEnterpriseReportingRoutes } from "./enterprise-reporting";
+import { registerServiceCatalogFulfillmentReportRoute } from "./service-catalog-fulfillment-report";
 import { receivePurchaseOrderInventory } from "./procurement-inventory";
 import { reserveFinancialDocumentNumber } from "./finance-document-numbering";
 import { respondWithApiError } from "./api-error-handler";
@@ -642,6 +643,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   setupAuth(app);
   registerPersonnelReportRoute(app);
   registerEnterpriseReportingRoutes(app);
+  registerServiceCatalogFulfillmentReportRoute(app);
 
   await ensureItsmPermissions();
   await ensurePersonaRoles();

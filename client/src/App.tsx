@@ -57,6 +57,7 @@ const ConsumablesStockReport = lazy(() => import("@/pages/reports/consumables-st
 const ProjectGovernanceReport = lazy(() => import("@/pages/reports/project-governance"));
 const EnterpriseOperationsReport = lazy(() => import("@/pages/reports/enterprise-operations"));
 const TicketReport = lazy(() => import("@/pages/reports/tickets"));
+const ServiceCatalogFulfillmentReport = lazy(() => import("@/pages/reports/service-catalog-fulfillment"));
 const AssetSummaryReport = lazy(() => import("@/pages/reports/asset-summary"));
 const LifecycleReport = lazy(() => import("@/pages/reports/lifecycle"));
 const HardwareInventoryReport = lazy(() => import("@/pages/reports/hardware-inventory"));
@@ -187,6 +188,7 @@ function Router() {
                   <ProtectedRoute path="/reports/itsm-mttr" component={EnterpriseOperationsReport} requiredModule="itsm" requiredAnyPermission={["ticket_view_all", "system_admin"]} />
                   <ProtectedRoute path="/reports/itsm-sla" component={EnterpriseOperationsReport} requiredModule="itsm" requiredAnyPermission={["ticket_view_all", "system_admin"]} />
                   <ProtectedRoute path="/reports/itsm-cab" component={ChangesReport} requiredModule="itsm" requiredAnyPermission={["ticket_view_all", "change_view", "system_admin"]} />
+                  <ProtectedRoute path="/reports/service-catalog-fulfillment" component={ServiceCatalogFulfillmentReport} requiredModule="itsm" requiredAnyPermission={["ticket_view_all", "system_admin"]} />
                   <ProtectedRoute path="/reports/asset-summary" component={AssetSummaryReport} requiredModule="asset_management" />
                   <ProtectedRoute path="/reports/lifecycle" component={LifecycleReport} requiredModule="asset_management" />
                   <ProtectedRoute path="/reports/hardware-inventory" component={HardwareInventoryReport} requiredModule="asset_management" />

@@ -53,6 +53,7 @@ describe("Reports dashboard module visibility", () => {
     expect(employeeCategory.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("button", { name: /IT Asset Management/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /ITSM Service Desk/ })).toBeNull();
+    expect(screen.queryByText("Service Catalog Fulfillment & SLA")).toBeNull();
     expect(screen.queryByRole("button", { name: /Project Management & Governance/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /GRC & Compliance/ })).toBeNull();
 
@@ -86,6 +87,9 @@ describe("Reports dashboard module visibility", () => {
     expect(screen.getByRole("link", { name: /Schedule & Budget Variance/ }).getAttribute("href")).toBe("/reports/project-variance");
     expect(screen.getByRole("link", { name: /Task & Milestone Velocity/ }).getAttribute("href")).toBe("/reports/project-velocity");
     expect(screen.getByRole("link", { name: /PMI RMP Risk Heatmap/ }).getAttribute("href")).toBe("/reports/risk-heatmap");
+
+    fireEvent.click(itsmCategory);
+    expect(screen.getByRole("link", { name: /Service Catalog Fulfillment & SLA/ }).getAttribute("href")).toBe("/reports/service-catalog-fulfillment");
   });
 
   it("hides module categories when the user has no matching permissions", () => {
