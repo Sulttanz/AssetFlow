@@ -358,6 +358,63 @@ export async function assertCabStreamLeasesTable(client: {
       "Required CAB event lease table cab_stream_leases is missing after startup migrations.",
     );
   }
+
+  const requiredColumns = ["id", "user_id", "session_id", "expires_at"];
+  const { rows: columnRows = [] } = await client.query(
+    `SELECT attname AS column_name
+     FROM pg_attribute
+     WHERE attrelid = to_regclass('cab_stream_leases')
+       AND attnum > 0
+       AND NOT attisdropped
+       AND attname = ANY($1::text[])`,
+    [requiredColumns],
+  );
+  const availableColumns = new Set(columnRows.map((row) => row.column_name));
+  const missingColumns = requiredColumns.filter((column) => !availableColumns.has(column));
+  if (missingColumns.length > 0) {
+    throw new Error(
+      `Required CAB event lease table cab_stream_leases is missing columns: ${missingColumns.join(", ")}.`,
+    );
+  }
+
+  const requiredIndexes: Array<[string, string[]]> = [
+    ["cab_stream_leases_user_expiry_idx", ["user_id", "expires_at"]],
+    ["cab_stream_leases_expiry_idx", ["expires_at"]],
+  ];
+  const { rows: indexRows = [] } = await client.query(
+    `SELECT index_class.relname AS index_name,
+        ARRAY(
+          SELECT attribute.attname
+          FROM unnest(index_row.indkey) WITH ORDINALITY AS key_column(attnum, position)
+          JOIN pg_attribute AS attribute
+            ON attribute.attrelid = index_row.indrelid
+           AND attribute.attnum = key_column.attnum
+          WHERE key_column.position <= index_row.indnkeyatts
+          ORDER BY key_column.position
+        ) AS indexed_columns
+     FROM pg_index AS index_row
+     JOIN pg_class AS index_class ON index_class.oid = index_row.indexrelid
+     WHERE index_row.indrelid = to_regclass('cab_stream_leases')
+       AND index_class.relname = ANY($1::text[])
+       AND index_row.indisvalid
+       AND index_row.indisready`,
+    [requiredIndexes.map(([name]) => name)],
+  );
+  const availableIndexes = new Map(
+    indexRows.map((row) => [row.index_name, row.indexed_columns]),
+  );
+  const invalidIndexes = requiredIndexes.filter(([name, columns]) => {
+    const actualColumns = availableIndexes.get(name);
+    return !Array.isArray(actualColumns)
+      || actualColumns.length !== columns.length
+      || actualColumns.some((column, index) => column !== columns[index]);
+  });
+  if (invalidIndexes.length > 0) {
+    const descriptions = invalidIndexes.map(([name, columns]) => `${name} (${columns.join(", ")})`);
+    throw new Error(
+      `Required CAB event lease table cab_stream_leases is missing or has invalid lookup indexes: ${descriptions.join("; ")}.`,
+    );
+  }
 }
 
 export function compareAppVersions(left: string, right: string): number {

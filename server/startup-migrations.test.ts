@@ -1,8 +1,10 @@
 // @vitest-environment node
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { Pool } from "pg";
 import {
   applyStartupMigrations,
   assertCabStreamLeasesTable,
@@ -42,6 +44,35 @@ afterEach(async () => {
   if (tempDirectory) await rm(tempDirectory, { recursive: true, force: true });
   tempDirectory = undefined;
 });
+
+const cabLeaseTestDatabaseUrl = process.env.VITEST_TEST_DATABASE_URL;
+const cabLeaseDatabaseIntegrationEnabled =
+  process.env.RUN_DATABASE_INTEGRATION_TESTS === "1"
+  && process.env.VITEST_NATIVE_PG === "1"
+  && Boolean(cabLeaseTestDatabaseUrl);
+
+async function withIsolatedCabLeaseSchema(
+  run: (client: Pool) => Promise<void>,
+): Promise<void> {
+  if (!cabLeaseTestDatabaseUrl) {
+    throw new Error("VITEST_TEST_DATABASE_URL is required for CAB lease schema verification tests.");
+  }
+
+  const schema = `cab_lease_verify_${randomUUID().replace(/-/g, "")}`;
+  const adminPool = new Pool({ connectionString: cabLeaseTestDatabaseUrl });
+  let isolatedPool: Pool | undefined;
+  try {
+    await adminPool.query(`CREATE SCHEMA "${schema}"`);
+    const isolatedUrl = new URL(cabLeaseTestDatabaseUrl);
+    isolatedUrl.searchParams.set("options", `-c search_path=${schema}`);
+    isolatedPool = new Pool({ connectionString: isolatedUrl.toString() });
+    await run(isolatedPool);
+  } finally {
+    await isolatedPool?.end();
+    await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await adminPool.end();
+  }
+}
 
 describe("on-prem startup migrations", () => {
   it("formats plain objects and nested aggregate connection failures readably", () => {
@@ -288,12 +319,67 @@ describe("on-prem startup migrations", () => {
     expect(client.executedSql[0]).toContain("CREATE INDEX IF NOT EXISTS cab_stream_leases_user_expiry_idx");
     expect(client.executedSql[0]).toContain("CREATE INDEX IF NOT EXISTS cab_stream_leases_expiry_idx");
 
-    await expect(assertCabStreamLeasesTable({
-      query: async () => ({ rows: [{ table_name: "cab_stream_leases" }] }),
-    })).resolves.toBeUndefined();
+    const completeTableClient = {
+      query: async (query: string) => {
+        if (query.includes("FROM pg_attribute")) {
+          return { rows: ["id", "user_id", "session_id", "expires_at"].map((column_name) => ({ column_name })) };
+        }
+        if (query.includes("FROM pg_index")) {
+          return {
+            rows: [
+              { index_name: "cab_stream_leases_user_expiry_idx", indexed_columns: ["user_id", "expires_at"] },
+              { index_name: "cab_stream_leases_expiry_idx", indexed_columns: ["expires_at"] },
+            ],
+          };
+        }
+        return { rows: [{ table_name: "cab_stream_leases" }] };
+      },
+    };
+    await expect(assertCabStreamLeasesTable(completeTableClient)).resolves.toBeUndefined();
     await expect(assertCabStreamLeasesTable({
       query: async () => ({ rows: [{ table_name: null }] }),
     })).rejects.toThrow(/required CAB event lease table cab_stream_leases is missing/i);
+  });
+
+  describe.skipIf(!cabLeaseDatabaseIntegrationEnabled)("CAB lease schema verification against PostgreSQL", () => {
+    it("stops startup verification when a required lease column is missing", async () => {
+      await withIsolatedCabLeaseSchema(async (client) => {
+        await client.query(`
+          CREATE TABLE cab_stream_leases (
+            id varchar(36) PRIMARY KEY,
+            user_id varchar NOT NULL,
+            expires_at timestamptz NOT NULL
+          );
+          CREATE INDEX cab_stream_leases_user_expiry_idx
+            ON cab_stream_leases (user_id, expires_at);
+          CREATE INDEX cab_stream_leases_expiry_idx
+            ON cab_stream_leases (expires_at);
+        `);
+
+        await expect(assertCabStreamLeasesTable(client)).rejects.toThrow(
+          /missing columns: session_id/i,
+        );
+      });
+    });
+
+    it("stops startup verification when a required lease lookup index is missing", async () => {
+      await withIsolatedCabLeaseSchema(async (client) => {
+        await client.query(`
+          CREATE TABLE cab_stream_leases (
+            id varchar(36) PRIMARY KEY,
+            user_id varchar NOT NULL,
+            session_id text NOT NULL,
+            expires_at timestamptz NOT NULL
+          );
+          CREATE INDEX cab_stream_leases_expiry_idx
+            ON cab_stream_leases (expires_at);
+        `);
+
+        await expect(assertCabStreamLeasesTable(client)).rejects.toThrow(
+          /cab_stream_leases_user_expiry_idx \(user_id, expires_at\)/i,
+        );
+      });
+    });
   });
 
   it("compares configured release versions numerically", () => {
