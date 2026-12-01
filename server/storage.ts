@@ -1542,7 +1542,7 @@ export class MemStorage implements IStorage {
       ...item, 
       id,
       assetId: item.assetId ?? null,
-      assetType: item.assetType ?? null,
+      assetType: item.assetType === undefined ? "other" : item.assetType,
       itemType: item.itemType ?? "asset",
       consumableId: item.consumableId ?? null,
       consumableCategory: item.consumableCategory ?? null,

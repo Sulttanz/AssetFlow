@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getTableColumns, SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import {
-  assets, purchaseOrders, tickets, changes, dropdownOptions,
+  assets, purchaseOrders, purchaseOrderItems, tickets, changes, dropdownOptions,
   insertAssetSchema, insertPurchaseOrderSchema, insertTicketSchema,
   insertChangeSchema, insertDropdownOptionSchema, TICKET_SLA_HOURS,
 } from "@shared/schema";
@@ -23,6 +23,17 @@ const cases = [
     name: "purchase orders", table: purchaseOrders,
     input: { poNumber: "PO-1", orderDate: "2026-11-15", totalAmount: "0.00" },
     create: (s: MemStorage, input: unknown) => s.createPurchaseOrder(insertPurchaseOrderSchema.parse(input)),
+  },
+  {
+    name: "purchase order items", table: purchaseOrderItems,
+    input: {
+      purchaseOrderId: "po-1", description: "Laptop", unitPrice: "0.00", totalPrice: "0.00",
+    },
+    // The API insert schema deliberately requires itemType and quantity; call
+    // storage directly here to compare its constructor with database defaults.
+    create: (s: MemStorage, input: unknown) => s.createPurchaseOrderItem(
+      input as Parameters<MemStorage["createPurchaseOrderItem"]>[0],
+    ),
   },
   {
     name: "tickets", table: tickets,
@@ -144,6 +155,22 @@ describe("explicit insert values and normalization", () => {
       documentDiscountType: "percentage", documentDiscountValue: "10.00",
       expectedDelivery: null, actualDelivery: null, departmentId: null,
       notes: null, assetsCreated: false, totalAmount: "0.00",
+    });
+  });
+
+  it("retains purchase order item zeroes and explicit tax-inclusive values", async () => {
+    const item = await new MemStorage().createPurchaseOrderItem({
+      purchaseOrderId: "po-3", description: "Consumable", itemType: "consumable",
+      consumableId: null, assetId: null, warehouseLocationId: null,
+      quantity: 0, unitPrice: "0.00", totalPrice: "0.00",
+      discountType: "percentage", discountValue: "0.00", discountAmount: "0.00",
+      taxRate: "0.0000", taxInclusive: true,
+    });
+    expect(item).toMatchObject({
+      itemType: "consumable", consumableId: null, assetId: null, warehouseLocationId: null,
+      quantity: 0, unitPrice: "0.00", totalPrice: "0.00",
+      discountType: "percentage", discountValue: "0.00", discountAmount: "0.00",
+      taxRate: "0.0000", taxInclusive: true,
     });
   });
 
