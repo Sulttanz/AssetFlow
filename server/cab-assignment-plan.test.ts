@@ -29,31 +29,46 @@ describe("CAB assignment history lookup index", () => {
     const isolatedUrl = new URL(databaseUrl);
     isolatedUrl.searchParams.set("options", `-c search_path=${schema}`);
     plannerPool = new Pool({ connectionString: isolatedUrl.toString() });
-    await plannerPool.query(`
-      CREATE TABLE change_approvals (
-        id varchar PRIMARY KEY,
-        change_id varchar NOT NULL,
-        original_approver_id varchar NOT NULL,
-        removed_at timestamp
+    const plannerClient = await plannerPool.connect();
+    try {
+      const schemaResult = await plannerClient.query<{ active_schema: string | null }>(
+        "SELECT current_schema() AS active_schema",
       );
-      INSERT INTO change_approvals (id, change_id, original_approver_id, removed_at)
-      SELECT
-        'approval-' || approval_no,
-        'change-1',
-        'approver-' || approval_no,
-        CASE WHEN approval_no % 19 = 0 THEN now() ELSE NULL END
-      FROM generate_series(1, 60000) AS approval_rows(approval_no);
-      -- Historical duplicate assignments must remain legal and searchable.
-      INSERT INTO change_approvals (id, change_id, original_approver_id, removed_at)
-      VALUES ('historical-duplicate', 'change-1', 'approver-59999', now());
-    `);
+      const activeSchema = schemaResult.rows[0]?.active_schema;
+      if (activeSchema !== schema) {
+        throw new Error(
+          `CAB assignment planner test expected schema "${schema}", but the connection uses "${activeSchema ?? "NULL"}"`,
+        );
+      }
 
-    const migration = await readFile(
-      new URL("../migrations/onprem/20261110_cab_assignment_history_lookup_idx.sql", import.meta.url),
-      "utf8",
-    );
-    await plannerPool.query(migration);
-    await plannerPool.query("ANALYZE change_approvals");
+      await plannerClient.query(`
+        CREATE TABLE change_approvals (
+          id varchar PRIMARY KEY,
+          change_id varchar NOT NULL,
+          original_approver_id varchar NOT NULL,
+          removed_at timestamp
+        );
+        INSERT INTO change_approvals (id, change_id, original_approver_id, removed_at)
+        SELECT
+          'approval-' || approval_no,
+          'change-1',
+          'approver-' || approval_no,
+          CASE WHEN approval_no % 19 = 0 THEN now() ELSE NULL END
+        FROM generate_series(1, 60000) AS approval_rows(approval_no);
+        -- Historical duplicate assignments must remain legal and searchable.
+        INSERT INTO change_approvals (id, change_id, original_approver_id, removed_at)
+        VALUES ('historical-duplicate', 'change-1', 'approver-59999', now());
+      `);
+
+      const migration = await readFile(
+        new URL("../migrations/onprem/20261110_cab_assignment_history_lookup_idx.sql", import.meta.url),
+        "utf8",
+      );
+      await plannerClient.query(migration);
+      await plannerClient.query("ANALYZE change_approvals");
+    } finally {
+      plannerClient.release();
+    }
   });
 
   afterAll(async () => {
