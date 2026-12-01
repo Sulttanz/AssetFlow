@@ -147,15 +147,53 @@ describe.runIf(enabled)("IT risk API in isolated PostgreSQL", () => {
     expect(created.status).toBe(201);
     expect(created.body).toMatchObject({ changeId: change.id, ownerId: engineer });
     const path = `/api/risks/${created.body.id}`;
+    const persistedRisk = async () => {
+      // Read through a separate connection, not the API's returned update row.
+      const result = await pool.query(
+        `SELECT title, change_id AS "changeId", owner_id AS "ownerId"
+         FROM "${schema}".risk_register WHERE id = $1`,
+        [created.body.id],
+      );
+      expect(result.rows).toHaveLength(1);
+      return result.rows[0];
+    };
+    expect(await persistedRisk()).toEqual({
+      title: payload.title, changeId: change.id, ownerId: engineer,
+    });
+    const loaded = await request(path);
+    expect(loaded.status).toBe(200);
+    expect(loaded.body).toMatchObject({
+      changeId: change.id, ownerId: engineer,
+      change: { id: change.id, changeNumber: change.changeNumber, title: change.title },
+      owner: { id: engineer, username: "engineer" },
+    });
     const updated = await request(path, "PUT", { changeId: change.id, ownerId: manager });
     expect(updated.status).toBe(200);
     expect(updated.body).toMatchObject({ changeId: change.id, ownerId: manager });
     const preserved = await request(path, "PUT", { title: "Updated linked risk" });
     expect(preserved.status).toBe(200);
     expect(preserved.body).toMatchObject({ changeId: change.id, ownerId: manager });
+    expect(await persistedRisk()).toEqual({
+      title: "Updated linked risk", changeId: change.id, ownerId: manager,
+    });
+    const reloaded = await request(path);
+    expect(reloaded.status).toBe(200);
+    expect(reloaded.body).toMatchObject({
+      title: "Updated linked risk", changeId: change.id, ownerId: manager,
+      change: { id: change.id, changeNumber: change.changeNumber, title: change.title },
+      owner: { id: manager, username: "risk-manager" },
+    });
     const cleared = await request(path, "PUT", { changeId: null, ownerId: null });
     expect(cleared.status).toBe(200);
     expect((await request(path)).body).toMatchObject({ changeId: null, ownerId: null });
+  });
+  it.each(["change_id", "owner_id"])("enforces the real %s foreign key", async column => {
+    const before = await db.select().from(s.risks).where(eq(s.risks.id, riskId));
+    await expect(pool.query(
+      `UPDATE "${schema}".risk_register SET "${column}" = $1 WHERE id = $2`,
+      [randomUUID(), riskId],
+    )).rejects.toMatchObject({ code: "23503" });
+    expect(await db.select().from(s.risks).where(eq(s.risks.id, riskId))).toEqual(before);
   });
   it("enforces acceptance at the configured threshold and records actor/timestamp", async () => {
     const invalid = await request(`/api/risks/${riskId}`, "PUT", { treatmentStrategy: "Accept", residualImpact: 4, residualLikelihood: 3 });
