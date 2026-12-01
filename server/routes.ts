@@ -11492,11 +11492,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const from = fromResult.data;
       const to = toResult.data;
-      const fromTime = new Date(`${from}T00:00:00.000Z`);
-      const toExclusive = new Date(new Date(`${to}T00:00:00.000Z`).getTime() + 86400000);
-      if ((toExclusive.getTime() - fromTime.getTime()) / 86400000 > 62) {
+      const rangeStartTime = new Date(`${from}T00:00:00.000Z`);
+      const rangeEndExclusive = new Date(new Date(`${to}T00:00:00.000Z`).getTime() + 86400000);
+      if ((rangeEndExclusive.getTime() - rangeStartTime.getTime()) / 86400000 > 62) {
         return res.status(400).json({ message: "Calendar range cannot exceed 62 days" });
       }
+      // Client days are local to each viewer, so include adjacent UTC dates to
+      // avoid dropping a timed change that crosses a local/UTC date boundary.
+      const changeRangeStart = new Date(rangeStartTime.getTime() - 86400000);
+      const changeRangeEndExclusive = new Date(rangeEndExclusive.getTime() + 86400000);
       const [plannedChanges, blackoutRows] = await Promise.all([
         db.select({
           id: changes.id,
@@ -11511,8 +11515,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           inArray(changes.status, ["submitted", "approved", "in_progress"]),
           isNotNull(changes.scheduledStart),
           isNotNull(changes.scheduledEnd),
-          lt(changes.scheduledStart, toExclusive),
-          gte(changes.scheduledEnd, fromTime),
+          lt(changes.scheduledStart, changeRangeEndExclusive),
+          gte(changes.scheduledEnd, changeRangeStart),
         )).orderBy(asc(changes.scheduledStart), asc(changes.changeNumber)),
         db.select({
           id: changeBlackouts.id,

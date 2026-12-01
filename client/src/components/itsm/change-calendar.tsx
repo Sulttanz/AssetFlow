@@ -2,7 +2,6 @@ import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { apiRequest } from "@/lib/queryClient";
-import { getBlackoutOverlapDates } from "@shared/change-blackout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -69,7 +68,30 @@ const localDate = (value: string) => {
   const [year, month, day] = value.slice(0, 10).split("-").map(Number);
   return new Date(year, month - 1, day);
 };
-const dateOnly = (value: string) => value.slice(0, 10);
+const localCalendarDate = (value: string, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone) => {
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(instant);
+  const values = Object.fromEntries(parts.map(({ type, value: part }) => [type, part]));
+  return `${values.year}-${values.month}-${values.day}`;
+};
+export function changeCalendarDateRange(
+  change: Pick<CalendarChange, "scheduledStart" | "scheduledEnd">,
+  timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
+) {
+  const start = new Date(change.scheduledStart);
+  const end = new Date(change.scheduledEnd);
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) return null;
+  const lastIncludedInstant = new Date(end.getTime() - 1);
+  const startDate = localCalendarDate(change.scheduledStart, timeZone);
+  const endDate = localCalendarDate(lastIncludedInstant.toISOString(), timeZone);
+  return startDate && endDate ? { startDate, endDate } : null;
+}
 export function changeWindowsOverlap(
   left: Pick<CalendarChange, "scheduledStart" | "scheduledEnd">,
   right: Pick<CalendarChange, "scheduledStart" | "scheduledEnd">,
@@ -85,8 +107,22 @@ export function changeWindowsOverlap(
 export function blackoutOverlapsChange(
   change: Pick<CalendarChange, "scheduledStart" | "scheduledEnd">,
   blackout: Pick<Blackout, "startDate" | "endDate">,
+  timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
 ) {
-  return getBlackoutOverlapDates(change.scheduledStart, change.scheduledEnd, blackout) !== null;
+  const range = changeCalendarDateRange(change, timeZone);
+  return range !== null && range.startDate <= blackout.endDate && range.endDate >= blackout.startDate;
+}
+export function getCalendarCollisionIds(
+  dayChanges: CalendarChange[],
+  dayBlackouts: Blackout[],
+  timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
+) {
+  return new Set(dayChanges
+    .filter((change) =>
+      dayBlackouts.some((blackout) => blackoutOverlapsChange(change, blackout, timeZone)) ||
+      dayChanges.some((other) => other.id !== change.id && changeWindowsOverlap(change, other)),
+    )
+    .map((change) => change.id));
 }
 const monthTitle = (date: Date) =>
   new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(date);
@@ -205,24 +241,17 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
   const changes = data?.changes ?? [];
   const blackouts = data?.blackouts ?? [];
   const monthChanges = changes.filter((change) => {
-    const start = dateOnly(change.scheduledStart);
-    const end = dateOnly(change.scheduledEnd || change.scheduledStart);
-    return start <= to && end >= from;
+    const range = changeCalendarDateRange(change);
+    return range !== null && range.startDate <= to && range.endDate >= from;
   });
   const dayRecords = (day: Date) => {
     const key = isoDate(day);
     const dayChanges = monthChanges.filter((change) => {
-      const start = dateOnly(change.scheduledStart);
-      const end = dateOnly(change.scheduledEnd || change.scheduledStart);
-      return start <= key && end >= key;
+      const range = changeCalendarDateRange(change);
+      return range !== null && range.startDate <= key && range.endDate >= key;
     });
     const dayBlackouts = blackouts.filter((blackout) => blackout.startDate <= key && blackout.endDate >= key);
-    const collisions = new Set(dayChanges
-      .filter((change) =>
-        dayBlackouts.some((blackout) => blackoutOverlapsChange(change, blackout)) ||
-        dayChanges.some((other) => other.id !== change.id && changeWindowsOverlap(change, other)),
-      )
-      .map((change) => change.id));
+    const collisions = getCalendarCollisionIds(dayChanges, dayBlackouts);
     return { dayChanges, dayBlackouts, collisions };
   };
 

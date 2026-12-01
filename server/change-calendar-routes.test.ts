@@ -197,6 +197,44 @@ describe("change calendar routes", () => {
     expect(state.selectReads[1].params).toEqual(expect.arrayContaining(["2026-11-01", "2026-11-30"]));
   });
 
+  it("includes UTC-adjacent scheduled windows for local calendar edges", async () => {
+    state.plannedChanges = [{
+      id: "change-boundary",
+      changeNumber: "CHG-2027-001",
+      title: "Year boundary maintenance",
+      status: "approved",
+      type: "normal",
+      scheduledStart: new Date("2026-12-31T23:30:00.000Z"),
+      scheduledEnd: new Date("2027-01-01T00:30:00.000Z"),
+      risk: "medium",
+    }];
+    state.blackouts = [{
+      id: "blackout-new-year",
+      title: "New Year freeze",
+      reason: null,
+      startDate: "2027-01-01",
+      endDate: "2027-01-01",
+      createdAt: new Date("2026-12-01T00:00:00.000Z"),
+    }];
+
+    const response = await request("GET", "/api/changes/calendar?from=2027-01-01&to=2027-01-01");
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      changes: [{
+        id: "change-boundary",
+        scheduledStart: "2026-12-31T23:30:00.000Z",
+        scheduledEnd: "2027-01-01T00:30:00.000Z",
+      }],
+      blackouts: [{ id: "blackout-new-year", startDate: "2027-01-01", endDate: "2027-01-01" }],
+    });
+    expect(state.selectReads[0].params).toEqual(expect.arrayContaining([
+      "2027-01-03T00:00:00.000Z",
+      "2026-12-31T00:00:00.000Z",
+    ]));
+    expect(state.selectReads[1].params).toEqual(expect.arrayContaining(["2027-01-01"]));
+  });
+
   it.each([
     ["invalid date", "/api/changes/calendar?from=2026-02-30&to=2026-03-01"],
     ["reversed range", "/api/changes/calendar?from=2026-11-30&to=2026-11-01"],

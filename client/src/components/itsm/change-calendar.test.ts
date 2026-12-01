@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { blackoutOverlapsChange, changeWindowsOverlap } from "./change-calendar";
+import {
+  blackoutOverlapsChange,
+  changeCalendarDateRange,
+  changeWindowsOverlap,
+  getCalendarCollisionIds,
+} from "./change-calendar";
 import { getBlackoutOverlapDates } from "@shared/change-blackout";
+
+const change = (id: string, scheduledStart: string, scheduledEnd: string) => ({
+  id,
+  changeNumber: id,
+  title: id,
+  status: "approved",
+  type: "normal",
+  scheduledStart,
+  scheduledEnd,
+  risk: null,
+});
 
 describe("change calendar conflict detection", () => {
   it("flags intersecting timed change windows, including windows crossing midnight", () => {
@@ -38,4 +54,65 @@ describe("change calendar conflict detection", () => {
       { startDate: "2026-11-13", endDate: "2026-11-14" },
     )).toEqual({ overlapStartDate: "2026-11-13", overlapEndDate: "2026-11-14" });
   });
+
+  it.each([
+    ["UTC", "2026-12-31", "2027-01-01"],
+    ["America/Los_Angeles", "2026-12-31", "2026-12-31"],
+    ["Pacific/Kiritimati", "2027-01-01", "2027-01-01"],
+  ])("assigns a UTC year-boundary change to local calendar dates in %s", (timeZone, startDate, endDate) => {
+    expect(changeCalendarDateRange(
+      change("CHG-1", "2026-12-31T23:30:00.000Z", "2027-01-01T00:30:00.000Z"),
+      timeZone,
+    )).toEqual({ startDate, endDate });
+  });
+
+  it("keeps local-midnight entries on both viewer days when their UTC dates differ", () => {
+    const crossingLocalMidnight = change(
+      "CHG-MIDNIGHT",
+      "2027-01-01T07:30:00.000Z",
+      "2027-01-01T08:30:00.000Z",
+    );
+
+    expect(changeCalendarDateRange(crossingLocalMidnight, "America/Los_Angeles")).toEqual({
+      startDate: "2026-12-31",
+      endDate: "2027-01-01",
+    });
+  });
+
+  it.each([
+    ["America/Los_Angeles", "2027-01-01", false],
+    ["Pacific/Kiritimati", "2027-01-01", true],
+  ])("compares an all-day blackout with the viewer's calendar date in %s", (timeZone, blackoutDate, overlaps) => {
+    const scheduledChange = change(
+      "CHG-BOUNDARY",
+      "2026-12-31T23:30:00.000Z",
+      "2027-01-01T00:30:00.000Z",
+    );
+
+    expect(blackoutOverlapsChange(
+      scheduledChange,
+      { startDate: blackoutDate, endDate: blackoutDate },
+      timeZone,
+    )).toBe(overlaps);
+  });
+
+  it.each(["America/Los_Angeles", "Pacific/Kiritimati"])(
+    "keeps timed collision markers consistent in %s",
+    (timeZone) => {
+      const first = change("CHG-1", "2026-12-31T23:30:00.000Z", "2027-01-01T00:30:00.000Z");
+      const second = change("CHG-2", "2027-01-01T00:15:00.000Z", "2027-01-01T01:00:00.000Z");
+      const dateRange = changeCalendarDateRange(first, timeZone)!;
+      const matchingBlackout = {
+        id: "BLACKOUT-1",
+        title: "Freeze",
+        reason: null,
+        startDate: dateRange.startDate,
+        endDate: dateRange.startDate,
+        createdAt: "",
+      };
+
+      expect(getCalendarCollisionIds([first, second], [], timeZone)).toEqual(new Set(["CHG-1", "CHG-2"]));
+      expect(getCalendarCollisionIds([first], [matchingBlackout], timeZone)).toEqual(new Set(["CHG-1"]));
+    },
+  );
 });
