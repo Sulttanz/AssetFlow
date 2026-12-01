@@ -863,7 +863,54 @@ describe("change detail CAB approvals", () => {
     await user.click(within(panel).getByRole("button", { name: action }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
       "/api/changes/change-1/approvals/Alice",
-      expect.objectContaining({ method: "PUT", body: JSON.stringify({ decision: expectedDecision, comments: "Reviewed" }) }),
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ decision: expectedDecision, comments: "Reviewed", acknowledgedBlackoutConflicts: [] }),
+      }),
+    ));
+  });
+
+  it("requires acknowledgement of the specific blackout dates before an assigned approver can approve", async () => {
+    const blackoutConflicts = [{
+      id: "freeze-1",
+      title: "Quarter-end freeze",
+      reason: "Financial close",
+      startDate: "2026-11-12",
+      endDate: "2026-11-14",
+      overlapStartDate: "2026-11-13",
+      overlapEndDate: "2026-11-13",
+    }];
+    const { user, panel } = await openApprovals(
+      [approval("Alice", "pending", "alice")],
+      [],
+      [],
+      [],
+      undefined,
+      1,
+      { blackoutConflicts },
+    );
+    expect(within(panel).getByText("Quarter-end freeze")).toBeTruthy();
+    expect(within(panel).getByText(/Conflict:/)).toBeTruthy();
+    const approveButton = within(panel).getByRole("button", { name: "Approve" }) as HTMLButtonElement;
+    expect(approveButton.disabled).toBe(true);
+
+    await user.click(within(panel).getByRole("checkbox"));
+    expect(approveButton.disabled).toBe(false);
+    await user.click(approveButton);
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      "/api/changes/change-1/approvals/Alice",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({
+          decision: "approved",
+          comments: "",
+          acknowledgedBlackoutConflicts: [{
+            id: "freeze-1",
+            overlapStartDate: "2026-11-13",
+            overlapEndDate: "2026-11-13",
+          }],
+        }),
+      }),
     ));
   });
 

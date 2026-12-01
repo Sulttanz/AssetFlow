@@ -6,6 +6,7 @@ import { ensureBuiltinDropdowns } from "./builtin-dropdowns";
 import { dropdownIdentity, normalizeLookupKey } from "@shared/dropdown-utils";
 import { getRoleDisplayName, getStandardRoleKey, STANDARD_ROLE_DEFINITIONS } from "@shared/role-catalog";
 import { formatExportValue, toDateInputValue, toSpreadsheetDateInput } from "@shared/date-format";
+import { getBlackoutOverlapDates } from "@shared/change-blackout";
 import { createServer, type Server } from "http";
 import { storage, computeTicketSlaDates } from "./storage";
 import { setupAuth, requireAuth, requirePermission, requireAnyPermission, hashPassword, comparePasswords, cabStreamHasAccess, cabStreamHasActiveAccount, invalidateUserSessions, withUserSessionLock } from "./auth";
@@ -11454,6 +11455,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
     message: "End date must be on or after start date",
     path: ["endDate"],
   });
+  async function getChangeBlackoutConflicts(change: {
+    scheduledStart?: Date | string | null;
+    scheduledEnd?: Date | string | null;
+  }) {
+    if (!change.scheduledStart || !change.scheduledEnd) return [];
+    const startDate = change.scheduledStart instanceof Date
+      ? change.scheduledStart.toISOString().slice(0, 10)
+      : String(change.scheduledStart).slice(0, 10);
+    const endDate = change.scheduledEnd instanceof Date
+      ? change.scheduledEnd.toISOString().slice(0, 10)
+      : String(change.scheduledEnd).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate) || endDate < startDate) return [];
+    const rows = await db.select({
+      id: changeBlackouts.id,
+      title: changeBlackouts.title,
+      reason: changeBlackouts.reason,
+      startDate: changeBlackouts.startDate,
+      endDate: changeBlackouts.endDate,
+    }).from(changeBlackouts).where(and(
+      lte(changeBlackouts.startDate, endDate),
+      gte(changeBlackouts.endDate, startDate),
+    )).orderBy(asc(changeBlackouts.startDate), asc(changeBlackouts.title));
+    return rows.flatMap(blackout => {
+      const overlap = getBlackoutOverlapDates(change.scheduledStart, change.scheduledEnd, blackout);
+      return overlap ? [{ ...blackout, ...overlap }] : [];
+    });
+  }
 
   app.get("/api/changes/calendar", requireAuth, requireModule("itsm"), requirePermission("change_manage"), async (req, res) => {
     try {
@@ -11613,7 +11641,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
           title: projectTasks.title,
         }).from(projectTasks).where(eq(projectTasks.changeRequestId, ch.id)).limit(1)
         : [];
-      res.json({ ...ch, impactAnalysis: await getChangeImpactAnalysis(ch.id), linkedProjectTask: linkedProjectTask ?? null });
+      const [impactAnalysis, blackoutConflicts] = await Promise.all([
+        getChangeImpactAnalysis(ch.id),
+        getChangeBlackoutConflicts(ch),
+      ]);
+      res.json({ ...ch, impactAnalysis, linkedProjectTask: linkedProjectTask ?? null, blackoutConflicts });
     } catch (error) { respondWithApiError(res, error, "Failed to fetch change"); }
   });
 
@@ -11947,6 +11979,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Only the approval's owner may cast a vote
       if (existing.approverId !== user.id) {
         return res.status(403).json({ message: "You can only vote on your own CAB approval" });
+      }
+
+      if (req.body.decision === "approved") {
+        const change = await storage.getChange(req.params.changeId);
+        if (!change) return res.status(404).json({ message: "Change not found" });
+        const blackoutConflicts = await getChangeBlackoutConflicts(change);
+        const acknowledged = Array.isArray(req.body.acknowledgedBlackoutConflicts)
+          ? req.body.acknowledgedBlackoutConflicts
+          : [];
+        const acknowledgedKeys = new Set(acknowledged
+          .filter((item: any) => item && typeof item.id === "string" &&
+            typeof item.overlapStartDate === "string" && typeof item.overlapEndDate === "string")
+          .map((item: any) => `${item.id}|${item.overlapStartDate}|${item.overlapEndDate}`));
+        const hasUnacknowledgedConflict = blackoutConflicts.some(conflict =>
+          !acknowledgedKeys.has(`${conflict.id}|${conflict.overlapStartDate}|${conflict.overlapEndDate}`),
+        );
+        if (hasUnacknowledgedConflict) {
+          return res.status(409).json({
+            message: "Review and acknowledge the current blackout conflicts before approving this change.",
+            code: "BLACKOUT_ACKNOWLEDGEMENT_REQUIRED",
+            blackoutConflicts,
+          });
+        }
       }
 
       const approval = await storage.updateChangeApproval(

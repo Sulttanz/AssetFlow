@@ -61,6 +61,15 @@ interface ChangeEscalationHistoryEntry {
   previousReviewVersion: number;
   reviewVersion: number;
 }
+interface ChangeBlackoutConflict {
+  id: string;
+  title: string;
+  reason: string | null;
+  startDate: string;
+  endDate: string;
+  overlapStartDate: string;
+  overlapEndDate: string;
+}
 interface ChangeWithDetails {
   id: string; changeNumber: string; title: string; description: string | null;
   projectId?: string | null;
@@ -80,6 +89,7 @@ interface ChangeWithDetails {
   approvals?: ChangeApproval[];
   removedApprovals?: ChangeApproval[];
   removedApproverIds: string[];
+  blackoutConflicts?: ChangeBlackoutConflict[];
   stages?: ChangeStage[];
   impactAnalysis?: {
     selectedApplicationIds: string[];
@@ -657,6 +667,7 @@ export default function Changes() {
   const [detailTab, setDetailTab] = useState("details");
   const [editingChange, setEditingChange] = useState<ChangeWithDetails | null>(null);
   const [approvalComment, setApprovalComment] = useState("");
+  const [blackoutAcknowledged, setBlackoutAcknowledged] = useState(false);
   const [assignDialogOpen, setAssignDialogOpen] = useState(false);
   const [assignUserId, setAssignUserId] = useState("");
   const [assignDeptId, setAssignDeptId] = useState("");
@@ -830,15 +841,46 @@ export default function Changes() {
   }
 
   const decideMutation = useMutation({
-    mutationFn: async ({ changeId, approvalId, decision }: { changeId: string; approvalId: string; decision: string }) =>
-      (await apiRequest("PUT", `/api/changes/${changeId}/approvals/${approvalId}`, { decision, comments: approvalComment })).json(),
+    mutationFn: async ({ changeId, approvalId, decision, blackoutAcknowledged: acknowledged }: {
+      changeId: string; approvalId: string; decision: string; blackoutAcknowledged: boolean;
+    }) => {
+      const blackoutConflicts = currentChange?.blackoutConflicts ?? [];
+      const response = await apiRequest("PUT", `/api/changes/${changeId}/approvals/${approvalId}`, {
+        decision,
+        comments: approvalComment,
+        acknowledgedBlackoutConflicts: acknowledged
+          ? blackoutConflicts.map(({ id, overlapStartDate, overlapEndDate }) => ({ id, overlapStartDate, overlapEndDate }))
+          : [],
+      });
+      return response.json();
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/changes"] });
       queryClient.invalidateQueries({ queryKey: ["/api/alerts"] });
+      if (selectedChange) queryClient.invalidateQueries({ queryKey: ["/api/changes", selectedChange.id] });
       setApprovalComment("");
       toast({ title: "Decision recorded" });
     },
-    onError: () => toast({ title: "Error", description: "Failed to record decision", variant: "destructive" }),
+    onError: (error: Error) => {
+      const responseBody = error.message.slice(error.message.indexOf(":") + 1).trim();
+      let payload: { code?: string; message?: string; blackoutConflicts?: ChangeBlackoutConflict[] } = {};
+      try { payload = JSON.parse(responseBody); } catch { /* Keep the generic mutation error below. */ }
+      if (payload.code === "BLACKOUT_ACKNOWLEDGEMENT_REQUIRED" && selectedChange) {
+        const updatedChange = { ...selectedChange, blackoutConflicts: payload.blackoutConflicts ?? [] };
+        setSelectedChange(updatedChange);
+        queryClient.setQueryData(["/api/changes", selectedChange.id], (current: ChangeWithDetails | undefined) =>
+          current ? { ...current, blackoutConflicts: payload.blackoutConflicts ?? [] } : current,
+        );
+        setBlackoutAcknowledged(false);
+        toast({
+          title: "Blackout details changed",
+          description: "Review the current blackout period and acknowledge it before approving.",
+          variant: "destructive",
+        });
+        return;
+      }
+      toast({ title: "Error", description: payload.message ?? "Failed to record decision", variant: "destructive" });
+    },
   });
 
   // ── Helpers ────────────────────────────────────────────────────────────────
@@ -890,6 +932,10 @@ export default function Changes() {
   }
 
   const currentChange = detailChange?.id === selectedChange?.id ? detailChange : selectedChange;
+  useEffect(() => {
+    setBlackoutAcknowledged(false);
+  }, [currentChange?.id]);
+  const blackoutConflicts = currentChange?.blackoutConflicts ?? [];
   useEffect(() => {
     setAddApproverUserId("");
     setApproverUsersRefreshState("idle");
@@ -1467,6 +1513,26 @@ export default function Changes() {
                   </p>
                 </div>
               )}
+              {blackoutConflicts.length > 0 && (
+                <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-950">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    Scheduled window conflicts with a blackout
+                  </div>
+                  <ul className="mt-2 space-y-2">
+                    {blackoutConflicts.map(conflict => (
+                      <li key={conflict.id} className="rounded border border-red-200 bg-white/70 p-2">
+                        <p className="font-medium">{conflict.title}</p>
+                        <p className="text-xs">
+                          Blackout: {appFormatDate(conflict.startDate)}–{appFormatDate(conflict.endDate)}
+                          {" · "}Conflict: {appFormatDate(conflict.overlapStartDate)}–{appFormatDate(conflict.overlapEndDate)}
+                        </p>
+                        {conflict.reason && <p className="mt-1 text-xs text-red-900">{conflict.reason}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {currentChange?.approvals?.length === 0 && <p className="text-sm text-muted-foreground">No approvers added yet.</p>}
               {currentChange?.approvals?.map(a => {
                 const isPending = a.decision === "pending" || a.decision === null;
@@ -1537,6 +1603,17 @@ export default function Changes() {
                   {isMyPendingApproval && (
                     <div className="space-y-2 rounded-md border border-amber-200 bg-background/80 p-3">
                       <p className="text-xs font-semibold text-amber-900">Your CAB vote is pending</p>
+                      {blackoutConflicts.length > 0 && (
+                        <label className="flex items-start gap-2 rounded border border-red-200 bg-red-50 p-2 text-xs text-red-950">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 h-4 w-4 shrink-0 accent-red-700"
+                            checked={blackoutAcknowledged}
+                            onChange={event => setBlackoutAcknowledged(event.target.checked)}
+                          />
+                          <span>I have reviewed and acknowledge the blackout period and conflicting dates listed above.</span>
+                        </label>
+                      )}
                       <Textarea
                         placeholder="Optional comment for your decision…"
                         value={approvalComment}
@@ -1547,8 +1624,13 @@ export default function Changes() {
                         <Button
                           size="sm"
                           className="h-8 gap-1 bg-green-600 hover:bg-green-700"
-                          disabled={decideMutation.isPending}
-                          onClick={() => currentChange && decideMutation.mutate({ changeId: currentChange.id, approvalId: a.id, decision: "approved" })}
+                          disabled={decideMutation.isPending || (blackoutConflicts.length > 0 && !blackoutAcknowledged)}
+                          onClick={() => currentChange && decideMutation.mutate({
+                            changeId: currentChange.id,
+                            approvalId: a.id,
+                            decision: "approved",
+                            blackoutAcknowledged,
+                          })}
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />Approve
                         </Button>
@@ -1557,7 +1639,12 @@ export default function Changes() {
                           variant="outline"
                           className="h-8 gap-1 text-red-700 border-red-300 hover:bg-red-50"
                           disabled={decideMutation.isPending}
-                          onClick={() => currentChange && decideMutation.mutate({ changeId: currentChange.id, approvalId: a.id, decision: "rejected" })}
+                          onClick={() => currentChange && decideMutation.mutate({
+                            changeId: currentChange.id,
+                            approvalId: a.id,
+                            decision: "rejected",
+                            blackoutAcknowledged: false,
+                          })}
                         >
                           <XCircle className="h-3.5 w-3.5" />Reject
                         </Button>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { blackoutOverlapsChange, changeWindowsOverlap } from "./change-calendar";
+import { getBlackoutOverlapDates } from "@shared/change-blackout";
 
 describe("change calendar conflict detection", () => {
   it("flags intersecting timed change windows, including windows crossing midnight", () => {
@@ -28,5 +29,13 @@ describe("change calendar conflict detection", () => {
     };
     expect(blackoutOverlapsChange(change, { startDate: "2026-11-13", endDate: "2026-11-15" })).toBe(true);
     expect(blackoutOverlapsChange(change, { startDate: "2026-11-14", endDate: "2026-11-15" })).toBe(false);
+  });
+
+  it("returns the exact calendar dates shared by a change and blackout", () => {
+    expect(getBlackoutOverlapDates(
+      "2026-11-12T23:30:00.000Z",
+      "2026-11-15T00:30:00.000Z",
+      { startDate: "2026-11-13", endDate: "2026-11-14" },
+    )).toEqual({ overlapStartDate: "2026-11-13", overlapEndDate: "2026-11-14" });
   });
 });

@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { apiRequest } from "@/lib/queryClient";
+import { getBlackoutOverlapDates } from "@shared/change-blackout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -85,8 +86,7 @@ export function blackoutOverlapsChange(
   change: Pick<CalendarChange, "scheduledStart" | "scheduledEnd">,
   blackout: Pick<Blackout, "startDate" | "endDate">,
 ) {
-  return dateOnly(change.scheduledStart) <= blackout.endDate &&
-    dateOnly(change.scheduledEnd) >= blackout.startDate;
+  return getBlackoutOverlapDates(change.scheduledStart, change.scheduledEnd, blackout) !== null;
 }
 const monthTitle = (date: Date) =>
   new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(date);

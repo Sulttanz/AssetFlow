@@ -15,21 +15,14 @@ const store = vi.hoisted(() => ({
   updateChangeApproval: vi.fn(),
   updateChange: vi.fn(),
 }));
+const database = vi.hoisted(() => ({
+  select: vi.fn(),
+}));
 
 vi.mock("./storage", () => ({ storage: store }));
 const notificationQuery = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 vi.mock("./db", () => ({
-  db: {
-    transaction: async () => [],
-    select: () => {
-      const query: any = {
-        from: () => query,
-        innerJoin: () => query,
-        where: async () => [],
-      };
-      return query;
-    },
-  },
+  db: { transaction: async () => [], select: database.select },
   pool: { query: notificationQuery },
 }));
 vi.mock("./auth", () => ({
@@ -95,6 +88,22 @@ describe("CAB change routes", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    store.getChange.mockResolvedValue({
+      id: "change-1",
+      scheduledStart: null,
+      scheduledEnd: null,
+    });
+    database.select.mockImplementation(() => {
+      const query: any = {
+        from: () => query,
+        innerJoin: () => query,
+        where: () => query,
+        orderBy: () => query,
+        then: (resolve: (rows: unknown[]) => unknown, reject?: (reason: unknown) => unknown) =>
+          Promise.resolve([]).then(resolve, reject),
+      };
+      return query;
+    });
     store.getUserPermissions.mockResolvedValue([]);
     store.getUserRoles.mockResolvedValue([]);
     votes = [{ id: "vote-1", changeId: "change-1", approverId: "alice", decision: "pending", comments: null, decidedAt: null }];
@@ -110,11 +119,16 @@ describe("CAB change routes", () => {
     store.updateChange.mockResolvedValue(undefined);
   });
 
-  async function cast(decision: unknown, user = "alice", url = path) {
+  async function cast(
+    decision: unknown,
+    user = "alice",
+    url = path,
+    acknowledgedBlackoutConflicts: unknown[] = [],
+  ) {
     const response = await fetch(baseUrl + url, {
       method: "PUT",
       headers: { "content-type": "application/json", "x-test-user": user },
-      body: JSON.stringify({ decision, comments: "Reviewed" }),
+      body: JSON.stringify({ decision, comments: "Reviewed", acknowledgedBlackoutConflicts }),
     });
     return { status: response.status, body: await response.json() };
   }
@@ -320,6 +334,68 @@ describe("CAB change routes", () => {
     expect((await cast("abstain")).status).toBe(400);
     expect(votes[0].decision).toBe("pending");
     expect(store.updateChangeApproval).not.toHaveBeenCalled();
+  });
+
+  it("requires an acknowledgement matching the current blackout dates before approval", async () => {
+    store.getChange.mockResolvedValue({
+      id: "change-1",
+      scheduledStart: new Date("2026-11-12T09:00:00.000Z"),
+      scheduledEnd: new Date("2026-11-13T10:00:00.000Z"),
+    });
+    database.select.mockImplementation(() => {
+      const query: any = {
+        from: () => query,
+        where: () => query,
+        orderBy: () => query,
+        then: (resolve: (rows: unknown[]) => unknown) => Promise.resolve([{
+          id: "freeze-1",
+          title: "Quarter-end freeze",
+          reason: "Financial close",
+          startDate: "2026-11-13",
+          endDate: "2026-11-14",
+        }]).then(resolve),
+      };
+      return query;
+    });
+
+    const missingAck = await cast("approved");
+    expect(missingAck.status).toBe(409);
+    expect(missingAck.body).toMatchObject({
+      code: "BLACKOUT_ACKNOWLEDGEMENT_REQUIRED",
+      blackoutConflicts: [{
+        id: "freeze-1",
+        title: "Quarter-end freeze",
+        overlapStartDate: "2026-11-13",
+        overlapEndDate: "2026-11-13",
+      }],
+    });
+    expect(store.updateChangeApproval).not.toHaveBeenCalled();
+
+    const staleAck = await cast("approved", "alice", path, [{
+      id: "freeze-1",
+      overlapStartDate: "2026-11-12",
+      overlapEndDate: "2026-11-13",
+    }]);
+    expect(staleAck.status).toBe(409);
+    expect(store.updateChangeApproval).not.toHaveBeenCalled();
+
+    const acknowledged = await cast("approved", "alice", path, [{
+      id: "freeze-1",
+      overlapStartDate: "2026-11-13",
+      overlapEndDate: "2026-11-13",
+    }]);
+    expect(acknowledged.status).toBe(200);
+    expect(store.updateChangeApproval).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps approval unchanged when a scheduled change has no blackout conflict", async () => {
+    store.getChange.mockResolvedValue({
+      id: "change-1",
+      scheduledStart: new Date("2026-11-12T09:00:00.000Z"),
+      scheduledEnd: new Date("2026-11-12T10:00:00.000Z"),
+    });
+    expect((await cast("approved")).status).toBe(200);
+    expect(store.updateChangeApproval).toHaveBeenCalledTimes(1);
   });
 
   it("returns 404 when the approval belongs to another change", async () => {
