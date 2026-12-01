@@ -242,7 +242,18 @@ try {
         // parallel HTTP suites, which require ITSM to stay enabled.
         "--exclude", "server/incident-sla-escalation.test.ts",
       ];
-  const fullSuite = await runVitest([...fullSuiteArgs, ...vitestOptions], "full Vitest suite");
+  const selectedBenchmarkEnvironment = selectedTests.includes("server/cab-assignment-plan.test.ts")
+    ? Object.fromEntries(
+        ["RUN_CAB_ASSIGNMENT_BENCHMARK", "RUN_CAB_ASSIGNMENT_WRITE_BENCHMARK"]
+          .filter(name => process.env[name] === "1")
+          .map(name => [name, "1"]),
+      )
+    : {};
+  const fullSuite = await runVitest(
+    [...fullSuiteArgs, ...vitestOptions],
+    selectedTests.length ? "selected Vitest tests" : "full Vitest suite",
+    selectedBenchmarkEnvironment,
+  );
   if (fullSuite.error) throw fullSuite.error;
   if (fullSuite.status !== 0) {
     process.exitCode = fullSuite.status ?? 1;
@@ -274,6 +285,17 @@ try {
       if (isolatedAssignmentBenchmark.error) throw isolatedAssignmentBenchmark.error;
       if (isolatedAssignmentBenchmark.status !== 0) {
         process.exitCode = isolatedAssignmentBenchmark.status ?? 1;
+      } else {
+        console.log("Running the CAB assignment write benchmark separately from other database tests.");
+        const isolatedAssignmentWriteBenchmark = await runSuite(
+          ["server/cab-assignment-plan.test.ts"],
+          "isolated CAB assignment write benchmark",
+          { RUN_CAB_ASSIGNMENT_WRITE_BENCHMARK: "1" },
+        );
+        if (isolatedAssignmentWriteBenchmark.error) throw isolatedAssignmentWriteBenchmark.error;
+        if (isolatedAssignmentWriteBenchmark.status !== 0) {
+          process.exitCode = isolatedAssignmentWriteBenchmark.status ?? 1;
+        }
       }
     }
   }

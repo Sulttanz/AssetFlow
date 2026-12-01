@@ -13,6 +13,8 @@ const databaseIntegrationEnabled =
   process.env.VITEST_NATIVE_PG === "1" &&
   Boolean(testDatabaseUrl);
 const cabAssignmentBenchmarkEnabled = process.env.RUN_CAB_ASSIGNMENT_BENCHMARK === "1";
+const cabAssignmentWriteBenchmarkEnabled =
+  process.env.RUN_CAB_ASSIGNMENT_WRITE_BENCHMARK === "1";
 
 async function createCabAssignmentPlannerPools(
   databaseUrl: string,
@@ -394,6 +396,213 @@ describe("CAB assignment history lookup index", () => {
           console.info("CAB assignment history lookup benchmark", JSON.stringify({
             lookupRounds,
             workloads: report,
+          }));
+        } finally {
+          client.release();
+        }
+      },
+      120_000,
+    );
+  }
+
+  if (cabAssignmentWriteBenchmarkEnabled) {
+    it.skipIf(!databaseIntegrationEnabled)(
+      "benchmarks assignment writes with and without the composite index",
+      async () => {
+        if (!plannerPool) throw new Error("CAB assignment write benchmark database was not initialized");
+
+        const client = await plannerPool.connect();
+        try {
+          await client.query("SET max_parallel_workers_per_gather = 0");
+
+          const withIndexTable = "cab_assignment_write_benchmark_with_index";
+          const withoutIndexTable = "cab_assignment_write_benchmark_without_index";
+          const baselineRows = 60_000;
+          const writesPerOperation = 1_000;
+          const rounds = 3;
+          const tables = {
+            withIndex: withIndexTable,
+            withoutIndex: withoutIndexTable,
+          } as const;
+
+          await client.query(`
+            DROP TABLE IF EXISTS ${withIndexTable}, ${withoutIndexTable};
+            CREATE TABLE ${withIndexTable} (
+              id varchar PRIMARY KEY,
+              change_id varchar NOT NULL,
+              original_approver_id varchar NOT NULL,
+              decision varchar NOT NULL,
+              removed_at timestamp
+            );
+            CREATE TABLE ${withoutIndexTable} (
+              id varchar PRIMARY KEY,
+              change_id varchar NOT NULL,
+              original_approver_id varchar NOT NULL,
+              decision varchar NOT NULL,
+              removed_at timestamp
+            );
+          `);
+
+          for (const table of Object.values(tables)) {
+            await client.query(`
+              INSERT INTO ${table} (id, change_id, original_approver_id, decision, removed_at)
+              SELECT
+                'history-' || lpad(row_no::text, 7, '0'),
+                'change-' || (((row_no - 1) / 4) + 1),
+                'approver-' || (row_no % 256),
+                'approved',
+                CASE WHEN row_no % 19 = 0 THEN TIMESTAMP '2026-01-01 00:00:00' ELSE NULL END
+              FROM generate_series(1, $1::int) AS rows(row_no);
+            `, [baselineRows]);
+            await client.query(`
+              INSERT INTO ${table} (id, change_id, original_approver_id, decision, removed_at)
+              SELECT
+                operation || '-' || lpad(round_no::text, 3, '0') || '-' || lpad(row_no::text, 4, '0'),
+                'write-change-' || round_no || '-' || row_no,
+                'write-approver-' || row_no,
+                'pending',
+                NULL
+              FROM unnest(ARRAY['decision', 'removal']) AS operations(operation)
+              CROSS JOIN generate_series(1, ${rounds}) AS rounds(round_no)
+              CROSS JOIN generate_series(1, ${writesPerOperation}) AS targets(row_no);
+            `);
+          }
+
+          await client.query(`
+            CREATE INDEX cab_assignment_write_benchmark_lookup_idx
+              ON ${withIndexTable} (change_id, original_approver_id);
+            ANALYZE ${withIndexTable};
+            ANALYZE ${withoutIndexTable};
+          `);
+
+          type Operation = "insert" | "decision" | "removal";
+          type Scenario = keyof typeof tables;
+          const samples: Record<Operation, Record<Scenario, number[]>> = {
+            insert: { withIndex: [], withoutIndex: [] },
+            decision: { withIndex: [], withoutIndex: [] },
+            removal: { withIndex: [], withoutIndex: [] },
+          };
+
+          const runWrite = async (
+            table: string,
+            operation: Operation,
+            round: number,
+          ): Promise<number> => {
+            const roundId = String(round + 1).padStart(3, "0");
+            let result;
+            const startedAt = performance.now();
+            if (operation === "insert") {
+              result = await client.query(`
+                INSERT INTO ${table} (id, change_id, original_approver_id, decision, removed_at)
+                SELECT
+                  'insert-' || '${roundId}' || '-' || lpad(row_no::text, 4, '0'),
+                  'insert-change-${roundId}-' || row_no,
+                  'insert-approver-' || row_no,
+                  'pending',
+                  NULL
+                FROM generate_series(1, $1::int) AS rows(row_no)
+              `, [writesPerOperation]);
+            } else if (operation === "decision") {
+              result = await client.query(`
+                UPDATE ${table}
+                SET decision = 'approved'
+                WHERE id LIKE $1 AND decision = 'pending' AND removed_at IS NULL
+              `, [`decision-${roundId}-%`]);
+            } else {
+              result = await client.query(`
+                UPDATE ${table}
+                SET removed_at = TIMESTAMP '2026-02-01 00:00:00'
+                WHERE id LIKE $1 AND decision = 'pending' AND removed_at IS NULL
+              `, [`removal-${roundId}-%`]);
+            }
+            const elapsedMs = performance.now() - startedAt;
+            expect(result.rowCount).toBe(writesPerOperation);
+            return elapsedMs;
+          };
+
+          for (const operation of ["insert", "decision", "removal"] as const) {
+            for (let round = 0; round < rounds; round += 1) {
+              const order: Scenario[] = round % 2 === 0
+                ? ["withIndex", "withoutIndex"]
+                : ["withoutIndex", "withIndex"];
+              for (const scenario of order) {
+                samples[operation][scenario].push(
+                  await runWrite(tables[scenario], operation, round),
+                );
+              }
+            }
+          }
+
+          const median = (values: number[]) => {
+            const ordered = [...values].sort((left, right) => left - right);
+            return ordered[Math.floor(ordered.length / 2)];
+          };
+          const operationResults = (["insert", "decision", "removal"] as const).map(operation => {
+            const withIndexMs = median(samples[operation].withIndex);
+            const withoutIndexMs = median(samples[operation].withoutIndex);
+            return {
+              operation,
+              withIndexMedianMs: withIndexMs,
+              withoutIndexMedianMs: withoutIndexMs,
+              overheadPercent: withoutIndexMs === 0
+                ? null
+                : Number((((withIndexMs - withoutIndexMs) / withoutIndexMs) * 100).toFixed(1)),
+            };
+          });
+
+          const finalCounts = await Promise.all(
+            Object.entries(tables).map(async ([scenario, table]) => {
+              const result = await client.query(`
+                SELECT
+                  count(*)::int AS total,
+                  count(*) FILTER (WHERE decision = 'pending' AND removed_at IS NULL)::int AS pending,
+                  count(*) FILTER (WHERE decision = 'approved' AND removed_at IS NULL)::int AS approved,
+                  count(*) FILTER (WHERE removed_at IS NOT NULL)::int AS removed
+                FROM ${table}
+              `);
+              return { scenario, ...result.rows[0] } as {
+                scenario: Scenario;
+                total: number;
+                pending: number;
+                approved: number;
+                removed: number;
+              };
+            }),
+          );
+          expect(finalCounts.map(({ total, pending, approved, removed }) => ({
+            total,
+            pending,
+            approved,
+            removed,
+          }))).toEqual([
+            {
+              total: baselineRows + 3 * rounds * writesPerOperation,
+              pending: rounds * writesPerOperation,
+              approved: baselineRows - Math.floor(baselineRows / 19) + rounds * writesPerOperation,
+              removed: Math.floor(baselineRows / 19) + rounds * writesPerOperation,
+            },
+            {
+              total: baselineRows + 3 * rounds * writesPerOperation,
+              pending: rounds * writesPerOperation,
+              approved: baselineRows - Math.floor(baselineRows / 19) + rounds * writesPerOperation,
+              removed: Math.floor(baselineRows / 19) + rounds * writesPerOperation,
+            },
+          ]);
+
+          const indexSizeResult = await client.query(
+            "SELECT pg_relation_size($1::regclass)::bigint AS index_bytes",
+            ["cab_assignment_write_benchmark_lookup_idx"],
+          );
+          const indexBytes = Number(indexSizeResult.rows[0]?.index_bytes);
+          expect(indexBytes).toBeGreaterThan(0);
+
+          console.info("CAB assignment history write benchmark", JSON.stringify({
+            baselineRows,
+            writesPerOperation,
+            rounds,
+            indexBytes,
+            finalAssignmentCounts: finalCounts,
+            operations: operationResults,
           }));
         } finally {
           client.release();
