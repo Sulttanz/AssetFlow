@@ -39,7 +39,7 @@ import
 
 import 
 {
- assets, auditLogs, changeApprovals, changeAssetLinks, changeCiLinks, changeEnvironmentStages, changes, cmdbApplications, projectTeamMembers, projects, roles, servers, userRoles, users
+ applicationServerLinks, assetRelationships, assets, auditLogs, changeApprovals, changeAssetLinks, changeCiLinks, changeEnvironmentStages, changes, cmdbApplications, projectTeamMembers, projects, risks, roles, servers, userRoles, users
 }
  from "@shared/schema"
 ;
@@ -215,6 +215,104 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 , 60_000)
 ;
 
+
+  it("reloads saved targets and keeps relationship exposure identical in review, tracker, risk and report responses", async () => {
+    const userId = randomUUID();
+    const applicationId = randomUUID();
+    const hostedApplicationId = randomUUID();
+    const serverId = randomUUID();
+    const hostingServerId = randomUUID();
+    const assetId = randomUUID();
+    const relatedAssetId = randomUUID();
+    await db.insert(users).values({ id: userId, username: `impact-${userId}`, password: "test-only", firstName: "Impact", lastName: "Reviewer" });
+    await db.insert(cmdbApplications).values([
+      { id: applicationId, name: "Impact Payroll", category: "internal", hostingType: "on_premise" },
+      { id: hostedApplicationId, name: "Impact Reporting", category: "internal", hostingType: "on_premise" },
+    ]);
+    await db.insert(servers).values([
+      { id: serverId, hostname: "impact-direct-server", osPlatform: "linux", environment: "production" },
+      { id: hostingServerId, hostname: "impact-hosting-server", osPlatform: "linux", environment: "production" },
+    ]);
+    await db.insert(applicationServerLinks).values([
+      { applicationId, serverId: hostingServerId },
+      { applicationId: hostedApplicationId, serverId },
+    ]);
+    await db.insert(assets).values([
+      { id: assetId, name: "Impact Router", assetTag: "IMP-01", type: "network" },
+      { id: relatedAssetId, name: "Impact Switch", assetTag: "IMP-02", type: "network" },
+    ]);
+    await db.insert(assetRelationships).values({
+      parentAssetId: relatedAssetId, childAssetId: assetId, relationshipType: "connected-to",
+    });
+    const permissions = vi.spyOn(storage, "getUserPermissions")
+      .mockResolvedValue(["system_admin", "change_manage", "risk_manage", "reports_view"]);
+    const request = async (path: string, method = "GET", body?: unknown) => {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method, headers: { "content-type": "application/json", "x-test-user": userId },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const result = await response.json();
+      expect(response.status, `${method} ${path}: ${JSON.stringify(result)}`).toBe(method === "POST" ? 201 : 200);
+      return result;
+    };
+    try {
+      const targets = { targetApplicationIds: [applicationId], targetServerIds: [serverId], targetAssetIds: [assetId] };
+      const saved = await request("/api/changes", "POST", {
+        title: "Relationship impact regression", type: "standard", risk: "low", ...targets,
+      });
+      const check = async () => {
+        const detail = await request(`/api/changes/${saved.id}`);
+        expect(detail.impactAnalysis).toMatchObject({
+          selectedApplicationIds: [applicationId], selectedServerIds: [serverId], selectedAssetIds: [assetId],
+        });
+        expect(detail.impactAnalysis.applications).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: hostedApplicationId, affectedThrough: ["Hosted on target server impact-direct-server"] }),
+        ]));
+        expect(detail.impactAnalysis.servers).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: hostingServerId, affectedThrough: ["Hosts target application Impact Payroll"] }),
+        ]));
+        expect(detail.impactAnalysis.assets).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: relatedAssetId, affectedThrough: ["connected-to relationship with Impact Router"] }),
+        ]));
+        const expected = {
+          services: detail.impactAnalysis.applications.map((row: any) => row.name).sort(),
+          assets: [
+            ...detail.impactAnalysis.servers.map((row: any) => row.hostname),
+            ...detail.impactAnalysis.assets.map((row: any) => `${row.assetTag} — ${row.name}`),
+          ].sort((a, b) => a.localeCompare(b)),
+        };
+        for (const path of ["/api/changes?page=1&pageSize=100", "/api/reports/changes?page=1&pageSize=100"]) {
+          const page = await request(path);
+          expect(page.changes.find((row: any) => row.id === saved.id)?.impactSummary).toEqual(expected);
+        }
+        const riskRows = await request("/api/risks");
+        const linkedRisk = riskRows.find((row: any) => row.changeId === saved.id);
+        expect(linkedRisk?.change.impactSummary).toEqual(expected);
+        const riskDetail = await request(`/api/risks/${linkedRisk.id}`);
+        expect(riskDetail.change.impactSummary).toEqual(expected);
+      };
+      await db.insert(risks).values({
+        title: "Linked exposure", category: "Service Delivery & ITSM", changeId: saved.id,
+        likelihood: 2, impact: 3,
+      });
+      await check();
+      await request(`/api/changes/${saved.id}`, "PUT", { title: "Edited impact", ...targets });
+      await check();
+      await request(`/api/changes/${saved.id}`, "PUT", {
+        targetApplicationIds: [], targetServerIds: [], targetAssetIds: [],
+      });
+      expect((await request(`/api/changes/${saved.id}`)).impactAnalysis).toMatchObject({
+        selectedApplicationIds: [], selectedServerIds: [], selectedAssetIds: [],
+        applications: [], servers: [], assets: [],
+      });
+      const page = await request("/api/reports/changes?page=1&pageSize=100");
+      expect(page.changes.find((row: any) => row.id === saved.id).impactSummary).toEqual({ services: [], assets: [] });
+      await request(`/api/changes/${saved.id}`, "PUT", targets);
+      await check();
+    } finally {
+      permissions.mockRestore();
+    }
+  });
 
   it.each([
     ["create", "server"],

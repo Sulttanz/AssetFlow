@@ -89,6 +89,13 @@ export function RiskEditor({ risk, canManage, appetite, close }: { risk?: RiskRe
 
   return <>
     <form onSubmit={event => { event.preventDefault(); save.mutate(); }} className="space-y-5">
+      {risk?.change?.impactSummary && (
+        <section aria-label="Linked change exposure" className="rounded-lg border bg-muted/30 p-3 text-sm">
+          <p className="font-medium">{risk.change.changeNumber} · {risk.change.title}</p>
+          <p>Services: {risk.change.impactSummary.services.join(", ") || "None"}</p>
+          <p>Assets: {risk.change.impactSummary.assets.join(", ") || "None"}</p>
+        </section>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         <RiskField label="Risk title" wide><Input autoFocus required disabled={disabled} value={form.title} onChange={event => field("title", event.target.value)} /></RiskField>
         <RiskField label="IT operational category"><select aria-label="IT operational category" disabled={disabled} className={selectClass} value={form.category} onChange={event => field("category", event.target.value)}>{!IT_RISK_CATEGORIES.includes(form.category as any) && <option>{form.category}</option>}{IT_RISK_CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></RiskField>

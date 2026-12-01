@@ -57,6 +57,7 @@ const history = Array.from({ length: 51 }, (_, index) => ({
   status: index === 50 ? "completed" : index === 0 ? "draft" : "requested",
   priority: "medium",
   risk: "low",
+  impactSummary: { services: [] as string[], assets: [] as string[] },
   createdAt: "2026-10-01T00:00:00.000Z",
   scheduledStart: `2026-10-${String((index % 5) + 1).padStart(2, "0")}T00:00:00.000Z`,
   approvals: index === 0
@@ -80,7 +81,10 @@ function summaryValue(label: string) {
 describe("change report page", () => {
   let queryClient: QueryClient;
   let requests: string[];
-  let reportRows: Array<Omit<typeof history[number], "scheduledStart"> & { scheduledStart?: string | null }>;
+  let reportRows: Array<Omit<typeof history[number], "scheduledStart" | "impactSummary"> & {
+    scheduledStart?: string | null;
+    impactSummary?: { services: string[]; assets: string[] };
+  }>;
   let reportSummary: typeof globalSummary;
   let failExportPage: number | null;
   let exportPageTwoGate: Promise<void> | null;
@@ -513,6 +517,36 @@ describe("change report page", () => {
       expect(screen.getByText("Applied filters")).toBeTruthy();
       expect(screen.getByText("Search change #, title...: Export batch")).toBeTruthy();
       expect(screen.getByText("Scheduled start through: 03-10-2026")).toBeTruthy();
+    }
+  });
+
+  it.each(["Excel", "PDF", "Print"])("retains linked services and assets in the table and %s export", async exportType => {
+    const services = "Impact Payroll, Impact Reporting";
+    const assets = "impact-hosting-server, IMP-01 — Impact Router, IMP-02 — Impact Switch";
+    reportRows = [{
+      ...history[0],
+      impactSummary: { services: services.split(", "), assets: assets.split(", ") },
+    }];
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText(services)).toBeTruthy();
+    expect(screen.getByText(assets)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: exportType }));
+    if (exportType === "Excel") {
+      await waitFor(() => expect(exportToExcel).toHaveBeenCalledOnce());
+      expect(vi.mocked(exportToExcel).mock.calls[0][0]).toEqual([
+        expect.objectContaining({ affectedServices: services, affectedAssets: assets }),
+      ]);
+    } else if (exportType === "PDF") {
+      await waitFor(() => expect(exportToPDF).toHaveBeenCalledOnce());
+      const [rows, headers] = vi.mocked(exportToPDF).mock.calls[0];
+      expect(rows[0][headers.indexOf("Affected Services")]).toBe(services);
+      expect(rows[0][headers.indexOf("Affected Assets")]).toBe(assets);
+    } else {
+      await waitFor(() => expect(printMock).toHaveBeenCalledOnce());
+      const table = within(screen.getByRole("table"));
+      expect(table.getByText(services)).toBeTruthy();
+      expect(table.getByText(assets)).toBeTruthy();
     }
   });
 

@@ -5,6 +5,10 @@ export type LinkType = "applications" | "servers" | "networkDevices" | "assets" 
 export type RiskRecord = Omit<Risk, "createdAt" | "updatedAt" | "acceptedAt" | "lastReviewedAt"> & {
   createdAt: string | null; updatedAt: string | null; acceptedAt: string | null; lastReviewedAt: string | null;
   owner?: Person | null;
+  change?: {
+    id: string; changeNumber: string; title: string;
+    impactSummary?: { services: string[]; assets: string[] };
+  } | null;
   mitigationActions: Array<Omit<RiskMitigationAction, "createdAt" | "updatedAt" | "completedAt"> & { completedAt: string | null }>;
   reviewHistory: Array<Omit<RiskReviewHistory, "createdAt"> & { createdAt: string }>;
   links: Record<LinkType, string[]>;

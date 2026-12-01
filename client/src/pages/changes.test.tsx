@@ -5,6 +5,12 @@ import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import Changes from "./changes";
 import { queryClient } from "@/lib/queryClient";
+import { impactAnalysis, impactOptions } from "@/test-fixtures/change-impact";
+
+// jsdom cannot measure scroll areas; retain the real selector inputs.
+vi.mock("@/components/ui/scroll-area", () => ({
+  ScrollArea: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}));
 
 const auth = vi.hoisted(() => ({ userId: "alice" as string | null, isAdmin: false }));
 vi.mock("@/hooks/use-auth", () => ({
@@ -95,6 +101,49 @@ afterEach(() => {
 });
 
 describe("change list pages", () => {
+  it("shows direct and relationship-derived targets to a reviewer without edit access", async () => {
+    const { user } = await openApprovals([], [], [], [], undefined, 1, { impactAnalysis });
+    await user.click(screen.getByRole("tab", { name: "Impact & Blast Radius" }));
+    const panel = within(screen.getByRole("tabpanel", { name: "Impact & Blast Radius" }));
+    for (const name of ["Impact Payroll", "Impact Reporting", "impact-direct-server", "impact-hosting-server", "Impact Router", "Impact Switch"]) {
+      expect(panel.getByText(name)).toBeTruthy();
+    }
+    for (const path of ["Hosted on target server impact-direct-server", "Hosts target application Impact Payroll", "connected-to relationship with Impact Router"]) {
+      expect(panel.getByText(path)).toBeTruthy();
+    }
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  });
+
+  it("reloads only direct targets into the editor and saves application, server and asset selections", async () => {
+    auth.isAdmin = true;
+    queryClient.setQueryData(["/api/cmdb/change-options"], impactOptions);
+    const { user } = await openApprovals([], [], [], [], undefined, 1, { impactAnalysis });
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const editor = within(screen.getByRole("dialog", { name: "Edit Change" }));
+    const selected = [
+      editor.getByRole("checkbox", { name: /Impact Payroll/ }),
+      editor.getByRole("checkbox", { name: /impact-direct-server/ }),
+      editor.getByRole("checkbox", { name: /Impact Router/ }),
+    ];
+    const related = [
+      editor.getByRole("checkbox", { name: /Impact Reporting/ }),
+      editor.getByRole("checkbox", { name: /impact-hosting-server/ }),
+      editor.getByRole("checkbox", { name: /Impact Switch/ }),
+    ];
+    selected.forEach(input => expect((input as HTMLInputElement).checked).toBe(true));
+    related.forEach(input => expect((input as HTMLInputElement).checked).toBe(false));
+    for (const input of selected) await user.click(input);
+    for (const input of related) await user.click(input);
+    await user.click(editor.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => {
+      const save = vi.mocked(fetch).mock.calls.find(([url, init]) => url === "/api/changes/change-1" && init?.method === "PUT");
+      expect(save).toBeTruthy();
+      expect(JSON.parse(save![1]!.body as string)).toMatchObject({
+        targetApplicationIds: ["app-2"], targetServerIds: ["server-2"], targetAssetIds: ["asset-2"],
+      });
+    });
+  });
+
   it("navigates between pages and searches and filters the full history", async () => {
     const history = Array.from({ length: 27 }, (_, index) => ({
       ...change([]), id: `change-${index}`, changeNumber: `CHG-${index}`,

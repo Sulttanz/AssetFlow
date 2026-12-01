@@ -102,8 +102,8 @@ describe("change report file generation", () => {
     const { exportToPDF } = await reportUtils;
 
     exportToPDF(
-      [["CHG-2026-042", "Database failover", "In Progress"]],
-      ["Change #", "Title", "Status"],
+      [["CHG-2026-042", "Database failover", "In Progress", "Impact Payroll, Impact Reporting", "impact-hosting-server, IMP-01 — Impact Router, IMP-02 — Impact Switch"]],
+      ["Change #", "Title", "Status", "Affected Services", "Affected Assets"],
       "Change Management Report",
       "changes-report",
       "landscape",
@@ -115,8 +115,8 @@ describe("change report file generation", () => {
     expect(pdfDocument.text).toHaveBeenCalledWith("Applied filters", 14, 30);
     expect(pdfDocument.text).toHaveBeenCalledWith(["Status: In Progress"], 14, 36);
     expect(autoTable).toHaveBeenCalledWith(pdfDocument, expect.objectContaining({
-      head: [["Change #", "Title", "Status"]],
-      body: [["CHG-2026-042", "Database failover", "In Progress"]],
+      head: [["Change #", "Title", "Status", "Affected Services", "Affected Assets"]],
+      body: [["CHG-2026-042", "Database failover", "In Progress", "Impact Payroll, Impact Reporting", "impact-hosting-server, IMP-01 — Impact Router, IMP-02 — Impact Switch"]],
       startY: 47,
     }));
     expect(pdfDocument.save).toHaveBeenCalledWith("changes-report.pdf");

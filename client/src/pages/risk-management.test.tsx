@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import RiskManagement from "./risk-management";
 import { filterRiskRows, type RiskRecord } from "@/components/risks/risk-types";
 import { IT_RISK_CATEGORIES } from "@shared/risk-management";
+import { impactSummary } from "@/test-fixtures/change-impact";
 
 const fixtures = vi.hoisted(() => ({ rows: [] as any[], canManage: true, mutations: [] as any[] }));
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: { permissions: fixtures.canManage ? ["risk_manage"] : ["compliance_view"] } }) }));
@@ -25,6 +26,19 @@ const risk = (id: string, likelihood: number, impact: number, residualLikelihood
 afterEach(() => { cleanup(); fixtures.rows = []; fixtures.canManage = true; fixtures.mutations = []; });
 
 describe("IT risk matrix and assessment UI", () => {
+  it.each([true, false])("retains linked change exposure in the risk assessment with manage access %s", async canManage => {
+    fixtures.canManage = canManage;
+    fixtures.rows = [{
+      ...risk("001", 2, 3, 1, 2),
+      change: { id: "impact-change", changeNumber: "CHG-IMPACT", title: "Targeted maintenance", impactSummary },
+    }];
+    const user = userEvent.setup();
+    render(<RiskManagement />);
+    await user.click(screen.getByRole("button", { name: canManage ? "View / Edit" : "View" }));
+    const exposure = within(screen.getByRole("region", { name: "Linked change exposure" }));
+    expect(exposure.getByText(`Services: ${impactSummary.services.join(", ")}`)).toBeTruthy();
+    expect(exposure.getByText(`Assets: ${impactSummary.assets.join(", ")}`)).toBeTruthy();
+  });
   it("filters by the selected scoring mode and combines search/status/category constraints", () => {
     const rows = [risk("001", 4, 5, 2, 3), risk("002", 2, 3, 1, 2)];
     expect(filterRiskRows(rows, "", "all", "all", "Inherent", { likelihood: 4, impact: 5 }).map(row => row.id)).toEqual(["001"]);

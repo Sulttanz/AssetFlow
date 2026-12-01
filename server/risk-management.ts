@@ -55,7 +55,9 @@ async function writeRiskAudit(req: any, action: string, risk: any, previous?: un
   });
 }
 
-async function getRiskRows(riskId?: string) {
+type ImpactSummaryReader = (ids: string[]) => Promise<Map<string, { services: string[]; assets: string[] }>>;
+
+async function getRiskRows(riskId?: string, readImpactSummaries?: ImpactSummaryReader) {
   const itsmEnabled = await isFeatureEnabled("itsm");
   const query = db.select({
     risk: risks,
@@ -74,6 +76,9 @@ async function getRiskRows(riskId?: string) {
   const linkedChanges = itsmEnabled && changeIds.length ? await db.select({
     id: changes.id, changeNumber: changes.changeNumber, title: changes.title,
   }).from(changes).where(inArray(changes.id, changeIds)) : [];
+  const impactSummaries = readImpactSummaries && linkedChanges.length
+    ? await readImpactSummaries(linkedChanges.map(change => change.id))
+    : new Map();
   const [actions, reviews, applicationLinks, serverLinks, networkLinks, assetLinks, vendorLinks, complianceLinks, problemLinks, changeLinks] =
     await Promise.all([
       db.select().from(riskMitigationActions).where(inArray(riskMitigationActions.riskId, ids)).orderBy(desc(riskMitigationActions.createdAt)),
@@ -96,7 +101,10 @@ async function getRiskRows(riskId?: string) {
       id: row.ownerId, username: row.ownerUsername,
       firstName: row.ownerFirstName, lastName: row.ownerLastName,
     } : null,
-    change: linkedChanges.find(change => change.id === row.risk.changeId) ?? null,
+    change: (() => {
+      const change = linkedChanges.find(change => change.id === row.risk.changeId);
+      return change ? { ...change, impactSummary: impactSummaries.get(change.id) } : null;
+    })(),
     mitigationActions: listFor(actions, row.risk.id).map(action => ({
       ...action,
       status: action.status !== "Completed" && action.dueDate && isoDate(action.dueDate)! < nowDate ? "Overdue" : action.status,
@@ -200,6 +208,7 @@ export function registerRiskManagementRoutes(
   requireAuth: RequestHandler,
   requirePermission: MiddlewareFactory,
   requireModule: MiddlewareFactory,
+  readImpactSummaries?: ImpactSummaryReader,
 ) {
   const manage = [requireAuth, requirePermission("risk_manage", "change_manage", "system_admin"), requireModule("risk_management")];
   const read = [requireAuth, requirePermission("risk_manage", "change_manage", "system_admin", "compliance_view", "audit_view"), requireModule("risk_management")];
@@ -269,13 +278,13 @@ export function registerRiskManagementRoutes(
   });
 
   app.get("/api/risks", ...read, async (_req, res) => {
-    try { res.json(await getRiskRows()); }
+    try { res.json(await getRiskRows(undefined, readImpactSummaries)); }
     catch (error) { respondWithApiError(res, error, "Failed to fetch risks"); }
   });
 
   app.get("/api/risks/:riskId", ...read, async (req, res) => {
     try {
-      const [risk] = await getRiskRows(req.params.riskId);
+      const [risk] = await getRiskRows(req.params.riskId, readImpactSummaries);
       if (!risk) return res.status(404).json({ message: "Risk not found" });
       res.json(risk);
     } catch (error) { respondWithApiError(res, error, "Failed to fetch risk"); }

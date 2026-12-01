@@ -65,4 +65,20 @@ describe("spreadsheet report generation", () => {
     await reopened.xlsx.load(buffer);
     expect(reopened.getWorksheet("Report")!.getCell("A2").value).toBe("Finance & Operations");
   });
+
+  it("retains linked service, hosting server and registered asset names after XLSX serialization", async () => {
+    const services = "Impact Payroll, Impact Reporting";
+    const assets = "impact-hosting-server, IMP-01 — Impact Router, IMP-02 — Impact Switch";
+    const buffer = await buildReportWorkbook(reportExportSchema.parse({
+      filename: "changes-report",
+      columns: [
+        { header: "Affected Services", key: "affectedServices" },
+        { header: "Affected Assets", key: "affectedAssets" },
+      ],
+      data: [{ affectedServices: services, affectedAssets: assets }],
+    })).xlsx.writeBuffer();
+    const reopened = new ExcelJS.Workbook();
+    await reopened.xlsx.load(buffer);
+    expect(reopened.getWorksheet("Report")!.getRow(2).values).toEqual([, services, assets]);
+  });
 });

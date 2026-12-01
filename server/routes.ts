@@ -11045,7 +11045,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) { respondWithApiError(res, error, "Failed to create service request"); }
   });
 
-  registerRiskManagementRoutes(app, requireAuth, requireAnyPermission, requireModule);
+  registerRiskManagementRoutes(app, requireAuth, requireAnyPermission, requireModule, ids => getChangeImpactSummaries(ids));
 
   // ── Change Management ────────────────────────────────────────────────────
   app.get("/api/changes/events", requireAuth, requireModule("itsm"), cabEventsHandler);
@@ -11118,6 +11118,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const [ciRows, assetRows] = await Promise.all([
       db.select({
         changeId: changeCiLinks.changeRequestId,
+        applicationId: changeCiLinks.applicationId,
         serverId: changeCiLinks.serverId,
         applicationName: cmdbApplications.name,
         serverName: servers.hostname,
@@ -11139,6 +11140,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!summary) continue;
       if (row.applicationName && !summary.services.includes(row.applicationName)) summary.services.push(row.applicationName);
       if (row.serverName && !summary.assets.includes(row.serverName)) summary.assets.push(row.serverName);
+    }
+    const targetedApplicationIds = Array.from(new Set(ciRows.flatMap(row => row.applicationId ? [row.applicationId] : [])));
+    if (targetedApplicationIds.length) {
+      const hostingServers = await db.select({
+        applicationId: applicationServerLinks.applicationId,
+        hostname: servers.hostname,
+      }).from(applicationServerLinks)
+        .innerJoin(servers, eq(servers.id, applicationServerLinks.serverId))
+        .where(inArray(applicationServerLinks.applicationId, targetedApplicationIds));
+      for (const row of ciRows) {
+        if (!row.applicationId) continue;
+        const summary = summaries.get(row.changeId)!;
+        for (const server of hostingServers.filter(server => server.applicationId === row.applicationId)) {
+          if (!summary.assets.includes(server.hostname)) summary.assets.push(server.hostname);
+        }
+      }
     }
     const targetedServerIds = Array.from(new Set(ciRows.flatMap(row => row.serverId ? [row.serverId] : [])));
     if (targetedServerIds.length) {
