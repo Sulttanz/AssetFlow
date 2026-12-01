@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Pool } from "pg";
 import { getTableConfig } from "drizzle-orm/pg-core";
 import { changeApprovals } from "@shared/schema";
@@ -14,75 +14,156 @@ const databaseIntegrationEnabled =
   Boolean(testDatabaseUrl);
 const cabAssignmentBenchmarkEnabled = process.env.RUN_CAB_ASSIGNMENT_BENCHMARK === "1";
 
+async function createCabAssignmentPlannerPools(
+  databaseUrl: string,
+  schema: string,
+  initialize: (plannerPool: Pool) => Promise<void>,
+  createPool: (connectionString: string) => Pool = connectionString =>
+    new Pool({ connectionString }),
+): Promise<{ plannerPool: Pool; cleanup: () => Promise<void> }> {
+  const setupPool = createPool(databaseUrl);
+  let plannerPool: Pool | undefined;
+  let schemaCreated = false;
+
+  const cleanup = async () => {
+    try {
+      await plannerPool?.end();
+    } finally {
+      try {
+        if (schemaCreated) await setupPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      } finally {
+        await setupPool.end();
+      }
+    }
+  };
+
+  try {
+    await setupPool.query(`CREATE SCHEMA "${schema}"`);
+    schemaCreated = true;
+
+    const isolatedUrl = new URL(databaseUrl);
+    isolatedUrl.searchParams.set("options", `-c search_path=${schema}`);
+    plannerPool = createPool(isolatedUrl.toString());
+    await initialize(plannerPool);
+
+    return { plannerPool, cleanup };
+  } catch (error) {
+    try {
+      await cleanup();
+    } catch {
+      // Preserve the setup failure; cleanup still attempts to close both pools.
+    }
+    throw error;
+  }
+}
+
 describe("CAB assignment history lookup index", () => {
   const schema = `cab_assignment_plan_${randomUUID().replaceAll("-", "")}`;
   const databaseUrl = testDatabaseUrl;
-  let setupPool: Pool | undefined;
   let plannerPool: Pool | undefined;
 
   beforeAll(async () => {
     if (!databaseIntegrationEnabled) return;
     if (!databaseUrl) throw new Error("VITEST_TEST_DATABASE_URL is required for the CAB assignment planner test");
-    setupPool = new Pool({ connectionString: databaseUrl });
-    await setupPool.query(`CREATE SCHEMA "${schema}"`);
-
-    const isolatedUrl = new URL(databaseUrl);
-    isolatedUrl.searchParams.set("options", `-c search_path=${schema}`);
-    plannerPool = new Pool({ connectionString: isolatedUrl.toString() });
-    const plannerClient = await plannerPool.connect();
-    try {
-      const schemaResult = await plannerClient.query<{ active_schema: string | null }>(
-        "SELECT current_schema() AS active_schema",
-      );
-      const activeSchema = schemaResult.rows[0]?.active_schema;
-      if (activeSchema !== schema) {
-        throw new Error(
-          `CAB assignment planner test expected schema "${schema}", but the connection uses "${activeSchema ?? "NULL"}"`,
+    const resources = await createCabAssignmentPlannerPools(databaseUrl, schema, async plannerPool => {
+      const plannerClient = await plannerPool.connect();
+      try {
+        const schemaResult = await plannerClient.query<{ active_schema: string | null }>(
+          "SELECT current_schema() AS active_schema",
         );
+        const activeSchema = schemaResult.rows[0]?.active_schema;
+        if (activeSchema !== schema) {
+          throw new Error(
+            `CAB assignment planner test expected schema "${schema}", but the connection uses "${activeSchema ?? "NULL"}"`,
+          );
+        }
+
+        await plannerClient.query(`
+          CREATE TABLE change_approvals (
+            id varchar PRIMARY KEY,
+            change_id varchar NOT NULL,
+            original_approver_id varchar NOT NULL,
+            removed_at timestamp
+          );
+          INSERT INTO change_approvals (id, change_id, original_approver_id, removed_at)
+          SELECT
+            'approval-' || approval_no,
+            'change-1',
+            'approver-' || approval_no,
+            CASE WHEN approval_no % 19 = 0 THEN now() ELSE NULL END
+          FROM generate_series(1, 60000) AS approval_rows(approval_no);
+          -- Historical duplicate assignments must remain legal and searchable.
+          INSERT INTO change_approvals (id, change_id, original_approver_id, removed_at)
+          VALUES ('historical-duplicate', 'change-1', 'approver-59999', now());
+        `);
+
+        const migration = await readFile(
+          new URL("../migrations/onprem/20261110_cab_assignment_history_lookup_idx.sql", import.meta.url),
+          "utf8",
+        );
+        await plannerClient.query(migration);
+        await plannerClient.query("ANALYZE change_approvals");
+      } finally {
+        plannerClient.release();
       }
-
-      await plannerClient.query(`
-        CREATE TABLE change_approvals (
-          id varchar PRIMARY KEY,
-          change_id varchar NOT NULL,
-          original_approver_id varchar NOT NULL,
-          removed_at timestamp
-        );
-        INSERT INTO change_approvals (id, change_id, original_approver_id, removed_at)
-        SELECT
-          'approval-' || approval_no,
-          'change-1',
-          'approver-' || approval_no,
-          CASE WHEN approval_no % 19 = 0 THEN now() ELSE NULL END
-        FROM generate_series(1, 60000) AS approval_rows(approval_no);
-        -- Historical duplicate assignments must remain legal and searchable.
-        INSERT INTO change_approvals (id, change_id, original_approver_id, removed_at)
-        VALUES ('historical-duplicate', 'change-1', 'approver-59999', now());
-      `);
-
-      const migration = await readFile(
-        new URL("../migrations/onprem/20261110_cab_assignment_history_lookup_idx.sql", import.meta.url),
-        "utf8",
-      );
-      await plannerClient.query(migration);
-      await plannerClient.query("ANALYZE change_approvals");
-    } finally {
-      plannerClient.release();
-    }
+    });
+    plannerPool = resources.plannerPool;
+    cleanupPools = resources.cleanup;
   });
 
+  let cleanupPools: (() => Promise<void>) | undefined;
+
   afterAll(async () => {
-    try {
-      await plannerPool?.end();
-    } finally {
-      if (setupPool) {
+    await cleanupPools?.();
+  });
+
+  it("closes both pools and removes the schema when setup fails", async () => {
+    const schema = "cab_assignment_plan_setup_failure";
+    const setupQueries: string[] = [];
+    const setupEnd = vi.fn(async () => undefined);
+    const plannerEnd = vi.fn(async () => undefined);
+    const clientRelease = vi.fn();
+    const setupPool = {
+      query: vi.fn(async (sql: string) => {
+        setupQueries.push(sql);
+        return { rows: [], rowCount: 0 };
+      }),
+      end: setupEnd,
+    } as unknown as Pool;
+    const plannerPool = {
+      connect: vi.fn(async () => ({
+        query: vi.fn(async () => {
+          throw new Error("simulated setup failure");
+        }),
+        release: clientRelease,
+      })),
+      end: plannerEnd,
+    } as unknown as Pool;
+    const createPool = vi.fn()
+      .mockReturnValueOnce(setupPool)
+      .mockReturnValueOnce(plannerPool);
+
+    await expect(createCabAssignmentPlannerPools(
+      "postgres://test.invalid/database",
+      schema,
+      async pool => {
+        const client = await pool.connect();
         try {
-          await setupPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+          await client.query("SIMULATE SETUP FAILURE");
         } finally {
-          await setupPool.end();
+          client.release();
         }
-      }
-    }
+      },
+      createPool,
+    )).rejects.toThrow("simulated setup failure");
+
+    expect(setupEnd).toHaveBeenCalledOnce();
+    expect(plannerEnd).toHaveBeenCalledOnce();
+    expect(clientRelease).toHaveBeenCalledOnce();
+    expect(setupQueries).toEqual([
+      `CREATE SCHEMA "${schema}"`,
+      `DROP SCHEMA IF EXISTS "${schema}" CASCADE`,
+    ]);
   });
 
   it("declares a non-unique index matching serialized assignment history lookups", () => {
