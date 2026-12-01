@@ -10,11 +10,13 @@ const packageJson = JSON.parse(await readFile(path.join(projectRoot, "package.js
 const replitConfig = await readFile(path.join(projectRoot, ".replit"), "utf8");
 const npmExecutable = execFileSync("which", ["npm"], { encoding: "utf8" }).trim();
 
-function getDeploymentBuildCommand(configText) {
+function getDeploymentCommands(configText) {
   let currentTable = [];
   let deploymentTableCount = 0;
   let deploymentBuildCommand;
   let deploymentBuildCount = 0;
+  let deploymentRunCommand;
+  let deploymentRunCount = 0;
   const rootAssignments = new Set();
   const rootTables = new Set();
 
@@ -115,28 +117,52 @@ function getDeploymentBuildCommand(configText) {
       }
       deploymentBuildCommand = value;
     }
+    if (currentTable.join(".") === "deployment" && key === "run") {
+      deploymentRunCount += 1;
+      if (deploymentRunCount > 1) {
+        fail("duplicate deployment run setting in .replit", lineNumber);
+      }
+      deploymentRunCommand = value;
+    }
   }
 
   assert.equal(deploymentTableCount, 1, ".replit must define exactly one [deployment] section");
   assert.equal(deploymentBuildCount, 1, ".replit [deployment] section must define exactly one build command");
+  assert.equal(deploymentRunCount, 1, ".replit [deployment] section must define exactly one run command");
   assert.ok(
     Array.isArray(deploymentBuildCommand) && deploymentBuildCommand.every(item => typeof item === "string"),
     ".replit deployment build command must be a string array",
   );
-  return deploymentBuildCommand;
+  assert.ok(
+    Array.isArray(deploymentRunCommand) && deploymentRunCommand.every(item => typeof item === "string"),
+    ".replit deployment run command must be a string array",
+  );
+  return { build: deploymentBuildCommand, run: deploymentRunCommand };
 }
 
-const expectedDeploymentBuildCommand = ["npm", "run", "build"];
-assert.deepEqual(
-  getDeploymentBuildCommand(replitConfig),
-  expectedDeploymentBuildCommand,
-  ".replit deployment build command must contain only the audited npm run build invocation",
-);
+const expectedDeploymentCommands = {
+  build: ["npm", "run", "build"],
+  run: ["npm", "run", "start"],
+};
+
+function verifyDeploymentConfiguration(configText) {
+  assert.deepEqual(
+    getDeploymentCommands(configText),
+    expectedDeploymentCommands,
+    ".replit deployment must build through the audited command and start the prepared app without rebuilding",
+  );
+}
+
+verifyDeploymentConfiguration(replitConfig);
 for (const [description, configText] of [
   ["duplicate deployment sections", `${replitConfig}\n[deployment]\nbuild = ["npm", "run", "build"]\n`],
   ["duplicate deployment build keys", replitConfig.replace(
     'build = ["npm", "run", "build"]',
     'build = ["npm", "run", "build"]\nbuild = ["npm", "run", "other"]',
+  )],
+  ["duplicate deployment run keys", replitConfig.replace(
+    'run = ["npm", "run", "start"]',
+    'run = ["npm", "run", "start"]\nrun = ["npm", "run", "other"]',
   )],
   ["deployment array table", replitConfig.replace("[deployment]", "[[deployment]]")],
   ["deployment key and section collision", `deployment = true\n${replitConfig}`],
@@ -153,17 +179,41 @@ for (const [description, configText] of [
     'build = ["npm", "run", "build"]',
     'build = ["npm", "run",]',
   )],
+  ["malformed run array", replitConfig.replace(
+    'run = ["npm", "run", "start"]',
+    'run = ["npm", "run",]',
+  )],
+  ["deployment startup build step", replitConfig.replace(
+    'run = ["npm", "run", "start"]',
+    'run = ["npm", "run", "build", "&&", "npm", "run", "start"]',
+  )],
 ]) {
   assert.throws(
-    () => getDeploymentBuildCommand(configText),
+    () => verifyDeploymentConfiguration(configText),
     undefined,
     `.replit checker must reject ${description}`,
   );
 }
 assert.deepEqual(
-  getDeploymentBuildCommand(`${replitConfig}\n# [deployment]\n# build = ["npm", "run", "other"]\n`),
-  expectedDeploymentBuildCommand,
+  getDeploymentCommands(`${replitConfig}\n# [deployment]\n# build = ["npm", "run", "other"]\n`),
+  expectedDeploymentCommands,
   "comments must not be treated as additional deployment settings",
+);
+
+assert.equal(
+  packageJson.scripts.start,
+  "NODE_ENV=production node dist/index.js",
+  "package.json start script must launch the already-built production application directly",
+);
+assert.equal(
+  packageJson.scripts.prestart,
+  undefined,
+  "package.json must not define a prestart lifecycle hook that could build outside the deployment gate",
+);
+assert.equal(
+  packageJson.scripts.poststart,
+  undefined,
+  "package.json must not define a poststart lifecycle hook that could build outside the deployment gate",
 );
 
 const tempRoot = await mkdtemp(path.join(os.tmpdir(), "build-audit-gate-"));

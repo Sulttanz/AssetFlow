@@ -14,3 +14,9 @@ On-prem source builds must explicitly include development dependencies during in
 **Why:** npm's production defaults otherwise omit the CLI tools needed to compile the application and generate its fresh-database baseline. Moving those tools into runtime dependencies would change the agreed security-gate boundary unnecessarily.
 
 **How to apply:** Keep build-time dependency installation separate from runtime environment settings; test the build path with production install defaults as well as the normal development environment.
+
+Deployment startup must launch the prepared production bundle directly and must not trigger another build through the start command or its lifecycle hooks.
+
+**Why:** The deployment build is the audited boundary; rebuilding during startup could run after that gate or bypass it.
+
+**How to apply:** Keep deployment run configuration pointed at the production start script, and reject prestart/poststart hooks that could add unaudited work.
