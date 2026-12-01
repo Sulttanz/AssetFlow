@@ -133,6 +133,7 @@ describe("change report page projection", () => {
       selectedSql?: string;
       selectedParams?: unknown[];
       orderBySql?: string;
+      orderByParams?: unknown[];
       limit?: number;
       offset?: number;
       orderByCount?: number;
@@ -171,9 +172,11 @@ describe("change report page projection", () => {
         },
         orderBy(...args: unknown[]) {
           query.orderByCount = args.length;
-          query.orderBySql = args.map(expression =>
-            dialect.sqlToQuery(expression as Parameters<typeof dialect.sqlToQuery>[0]).sql,
-          ).join(", ");
+          const orderExpressions = args.map(expression =>
+            dialect.sqlToQuery(expression as Parameters<typeof dialect.sqlToQuery>[0]),
+          );
+          query.orderBySql = orderExpressions.map(expression => expression.sql).join(", ");
+          query.orderByParams = orderExpressions.flatMap(expression => expression.params);
           return builder;
         },
         limit(value: number) {
@@ -303,11 +306,12 @@ describe("change report page projection", () => {
       page: 1,
       pageSize: 1,
       cursorPaging: true,
-      changeIds: ["change-1"],
+      changeIds: ["change-2", "change-1"],
     });
     const idBatchPageQuery = queries.slice(idBatchQueryStart).find(query => query.keys.includes("requestedByLabel"));
     expect(idBatchPageQuery?.where).toContain("id");
     expect(idBatchPageQuery?.where).not.toContain("status");
-    expect(idBatchPageQuery?.orderBySql).toContain("change_number");
+    expect(idBatchPageQuery?.orderBySql).toContain("case when");
+    expect(idBatchPageQuery?.orderByParams).toEqual(["change-2", 0, "change-1", 1]);
   });
 });

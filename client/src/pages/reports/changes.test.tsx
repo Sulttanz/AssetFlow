@@ -172,7 +172,8 @@ describe("change report page", () => {
       if (exportChangeIds) {
         pageChanges = exportChangeIds.split(",")
           .map(id => reportRows.find(change => change.id === id))
-          .filter((change): change is (typeof reportRows)[number] => !!change);
+          .filter((change): change is (typeof reportRows)[number] => !!change)
+          .sort((left, right) => right.changeNumber.localeCompare(left.changeNumber));
       } else if (cursorPaging) {
         pageChanges = matching.sort((left, right) =>
           right.changeNumber.localeCompare(left.changeNumber),
@@ -665,6 +666,7 @@ describe("change report page", () => {
 
     reportRows = reportRows.map(change => {
       if (change.id === initialRows[0].id) return { ...change, status: "draft" };
+      if (change.id === initialRows[100].id) return { ...change, changeNumber: "MOV-000" };
       if (change.id === initiallyNonMatching.id) {
         return { ...change, title: "Include change now matching", type: "normal", status: "completed", risk: "low" };
       }
@@ -674,10 +676,17 @@ describe("change report page", () => {
 
     await waitFor(() => expect(exportToExcel).toHaveBeenCalledOnce());
     const exportedNumbers = vi.mocked(exportToExcel).mock.calls[0][0].map(change => change.changeNumber);
+    const snapshotRows = [...initialRows].reverse();
+    const expectedNumbers = snapshotRows.map(change =>
+      change.id === initialRows[100].id ? "MOV-000" : change.changeNumber,
+    );
     expect(exportedNumbers).toHaveLength(initialRows.length);
     expect(new Set(exportedNumbers).size).toBe(initialRows.length);
-    expect(new Set(exportedNumbers)).toEqual(new Set(initialRows.map(change => change.changeNumber)));
+    expect(new Set(exportedNumbers)).toEqual(new Set(expectedNumbers));
     expect(exportedNumbers).not.toContain(initiallyNonMatching.changeNumber);
+    expect(vi.mocked(exportToExcel).mock.calls[0][0].map(change => change.title))
+      .toEqual(snapshotRows.map(change => change.title));
+    expect(exportedNumbers[initialRows.length - 1 - 100]).toBe("MOV-000");
     expect(vi.mocked(exportToExcel).mock.calls[0][0].find(change =>
       change.changeNumber === initialRows[0].changeNumber,
     )?.status).toBe("draft");

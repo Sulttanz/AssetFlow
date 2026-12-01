@@ -4686,7 +4686,12 @@ export class DatabaseStorage implements IStorage {
         .leftJoin(requester, eq(changes.requestedById, requester.id))
         .leftJoin(assignee, eq(changes.assignedToId, assignee.id))
         .where(pageWhere)
-        .orderBy(cursorPaging || changeIds ? desc(changes.changeNumber) : desc(changes.createdAt), desc(changes.id))
+        .orderBy(
+          changeIds
+            ? sql`case ${sql.join(changeIds.map((id, index) => sql`when ${changes.id} = ${id} then ${index}`), sql` `)} end`
+            : cursorPaging ? desc(changes.changeNumber) : desc(changes.createdAt),
+          ...(changeIds ? [] : [desc(changes.id)]),
+        )
         .limit(pageSize)
         .offset(cursorPaging ? 0 : (page - 1) * pageSize),
     ]);

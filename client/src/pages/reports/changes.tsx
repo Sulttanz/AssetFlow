@@ -258,7 +258,11 @@ export default function ChangesReport() {
       allChanges.push(...result.changes);
       onProgress(allChanges.length, matchingTotal, exportPage);
     }
-    return allChanges;
+    const snapshotPosition = new Map(changeIds.map((id, index) => [id, index]));
+    return allChanges.sort((left, right) =>
+      (snapshotPosition.get(left.id) ?? Number.MAX_SAFE_INTEGER)
+      - (snapshotPosition.get(right.id) ?? Number.MAX_SAFE_INTEGER),
+    );
   };
 
   const startExport = async (request: ExportRequest) => {
