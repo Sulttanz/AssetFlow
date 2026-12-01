@@ -216,7 +216,7 @@ describe("user deactivation session revocation", () => {
     authTestState.lockWaitEntered = null;
     authTestState.clients.length = 0;
     authTestState.query.mockClear();
-    for (const [id, username] of [["admin", "admin"], ["target", "target"]]) {
+    for (const [id, username] of [["admin", "admin"], ["target", "target"], ["other", "other"]]) {
       authTestState.users.set(id, {
         id,
         username,
@@ -398,7 +398,9 @@ describe("user deactivation session revocation", () => {
 
   it("keeps the account active but invalidates old sessions when the user update fails", async () => {
     const targetSession = await signIn("target");
+    const otherEmployeeSession = await signIn("other");
     const adminSession = await signIn("admin");
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: otherEmployeeSession } })).status).toBe(200);
     authTestState.userUpdateError = new Error("User storage unavailable");
 
     const deactivation = await setAccountActive(adminSession, false);
@@ -414,6 +416,8 @@ describe("user deactivation session revocation", () => {
     expect(authTestState.users.get("target")?.isActive).toBe(true);
     expect(Array.from(authTestState.sessions.values()).some(saved => saved.passport?.user === "target")).toBe(false);
     expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: targetSession } })).status).toBe(401);
+    expect(Array.from(authTestState.sessions.values()).some(saved => saved.passport?.user === "other")).toBe(true);
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: otherEmployeeSession } })).status).toBe(200);
   });
 
   it("releases the account lock and database client when session saving fails", async () => {
