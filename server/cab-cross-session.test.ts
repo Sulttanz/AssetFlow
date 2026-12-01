@@ -447,6 +447,37 @@ describe("CAB route notifications across signed-in sessions", () => {
     return stream;
   }
 
+  it("returns a retryable error when lease admission fails and admits a later request", async () => {
+    const cookie = await login("alice");
+    const normalLeaseQuery = leaseQuery.getMockImplementation()!;
+    leaseQuery.mockImplementation(async (sql: string, parameters: any[] = []) => {
+      const statement = sql.replace(/\s+/g, " ").trim();
+      if (statement.startsWith("SELECT pg_advisory_xact_lock")) {
+        throw new Error("Temporary CAB lease database failure");
+      }
+      return normalLeaseQuery(sql, parameters);
+    });
+
+    const failedResponse = await request("/api/changes/events", cookie);
+    expect(failedResponse.status).toBe(503);
+    expect(failedResponse.headers.get("content-type")).not.toContain("text/event-stream");
+    expect(failedResponse.headers.get("cache-control")).toBeNull();
+    expect(await failedResponse.json()).toMatchObject({
+      message: "CAB alert connections are temporarily unavailable",
+    });
+    expect(cabLeases).toHaveLength(0);
+
+    leaseQuery.mockImplementation(normalLeaseQuery);
+    const recoveredStream = await openStream(cookie);
+    try {
+      expect(cabLeases).toHaveLength(1);
+    } finally {
+      recoveredStream.abort();
+      await recoveredStream.closed;
+    }
+    await vi.waitFor(() => expect(cabLeases).toHaveLength(0));
+  });
+
   async function view(cookie: string) {
     const [alerts, changes] = await Promise.all([
       request("/api/alerts", cookie), request("/api/changes?page=1&pageSize=25", cookie),
