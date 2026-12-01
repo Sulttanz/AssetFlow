@@ -189,6 +189,11 @@ try {
   if (result.error) throw result.error;
   const report = JSON.parse(await readFile(reportPath, "utf8"));
   if (result.status !== 0) {
+    for (const file of report.testResults.filter((testFile) => testFile.status !== "passed")) {
+      console.error(
+        `${file.name} (status: ${file.status})\n${file.message || "The test file failed without an assertion result."}`,
+      );
+    }
     for (const test of report.testResults.flatMap((file) => file.assertionResults ?? [])) {
       if (test.status === "failed") {
         console.error(`${test.fullName}\n${test.failureMessages?.join("\n") ?? ""}`);

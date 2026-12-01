@@ -138,7 +138,22 @@ export default function NetworkTopologyMap({
   const visibleLinks = useMemo(() => links.filter(link =>
     visibleDeviceIds.has(link.sourceDeviceId) && visibleDeviceIds.has(link.targetDeviceId),
   ), [links, visibleDeviceIds]);
+  const linkCountsByDevice = useMemo(() => {
+    const counts = new Map<string, number>();
+    links.forEach(link => {
+      counts.set(link.sourceDeviceId, (counts.get(link.sourceDeviceId) ?? 0) + 1);
+      if (link.targetDeviceId !== link.sourceDeviceId) {
+        counts.set(link.targetDeviceId, (counts.get(link.targetDeviceId) ?? 0) + 1);
+      }
+    });
+    return counts;
+  }, [links]);
+  const devicesWithoutDocumentedLinks = useMemo(
+    () => groups.flatMap(group => group.devices).filter(device => !linkCountsByDevice.has(device.id)).length,
+    [groups, linkCountsByDevice],
+  );
   const selectedDevice = devices.find(device => device.id === selectedDeviceId) ?? null;
+  const selectedDeviceLinkCount = selectedDevice ? linkCountsByDevice.get(selectedDevice.id) ?? 0 : 0;
   const noData = devices.length === 0 && zones.length === 0;
 
   const selectWithKeyboard = (event: KeyboardEvent<SVGGElement>, id: string) => {
@@ -155,6 +170,13 @@ export default function NetworkTopologyMap({
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-[#71817e]">Topology register</span>
             <span className="rounded-full border border-[#d7dfd8] bg-[#eef2eb] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#526858]">Recorded connections only</span>
+            <span
+              className="rounded-full border border-[#ead6a8] bg-[#fbf2dc] px-2 py-0.5 text-[10px] font-semibold text-[#755b25]"
+              aria-live="polite"
+              aria-label={`${devicesWithoutDocumentedLinks} matching ${devicesWithoutDocumentedLinks === 1 ? "device has" : "devices have"} no links documented`}
+            >
+              No links documented: {devicesWithoutDocumentedLinks}
+            </span>
           </div>
           <p className="mt-1 max-w-3xl text-sm leading-5 text-[#637176]">
             Only documented links are drawn. Missing or unrecorded connections are not shown and should not be inferred as absent.
@@ -207,7 +229,7 @@ export default function NetworkTopologyMap({
             <svg
               className="block max-w-none transition-[width] duration-200 ease-out"
               role="group"
-              aria-label={`Topology map showing ${devices.length} registered ${devices.length === 1 ? "device" : "devices"} and ${visibleLinks.length} recorded ${visibleLinks.length === 1 ? "connection" : "connections"}`}
+              aria-label={`Topology map showing ${visibleDeviceIds.size} matching registered ${visibleDeviceIds.size === 1 ? "device" : "devices"} and ${visibleLinks.length} recorded ${visibleLinks.length === 1 ? "connection" : "connections"}`}
               viewBox={`0 0 ${geometry.width} ${geometry.height}`}
               style={{ width: `${zoom * 100}%`, height: "auto" }}
             >
@@ -257,12 +279,13 @@ export default function NetworkTopologyMap({
                 const nodeY = y + 74 + index * (CARD_H + NODE_GAP_Y);
                 const colors = roleColor(device.deviceType);
                 const selected = selectedDeviceId === device.id;
+                const hasNoDocumentedLinks = !linkCountsByDevice.has(device.id);
                 return (
                   <g
                     key={device.id}
                     role="button"
                     tabIndex={0}
-                    aria-label={`${device.name}, ${labelize(device.deviceType)}, ${device.managementIp || "no management address"}, ${group.name}, ${labelize(device.status)}. Select to inspect details.`}
+                    aria-label={`${device.name}, ${labelize(device.deviceType)}, ${device.managementIp || "no management address"}, ${group.name}, ${labelize(device.status)}${hasNoDocumentedLinks ? ", no links documented" : ""}. Select to inspect details.`}
                     aria-pressed={selected}
                     onClick={() => onSelectDevice(selected ? null : device.id)}
                     onKeyDown={event => selectWithKeyboard(event, device.id)}
@@ -280,6 +303,12 @@ export default function NetworkTopologyMap({
                       stroke={selected ? "#536f68" : colors.stroke}
                       strokeWidth={selected ? "2" : "1.2"}
                     />
+                    {hasNoDocumentedLinks && (
+                      <g aria-hidden="true">
+                        <rect x={x + 140} y={nodeY + 4} width="112" height="14" rx="7" fill="#fbf2dc" stroke="#ead6a8" />
+                        <text x={x + 196} y={nodeY + 13.5} textAnchor="middle" fill="#755b25" fontSize="6.7" fontWeight="700" letterSpacing="0.35">NO LINKS DOCUMENTED</text>
+                      </g>
+                    )}
                     <rect x={x + 16} y={nodeY + 10} width="3" height="48" rx="1.5" fill={colors.stroke} />
                     <rect x={x + 28} y={nodeY + 12} width="26" height="26" rx="7" fill={colors.fill} stroke={colors.stroke} strokeOpacity="0.22" />
                     <DeviceGlyph type={device.deviceType} x={x + 34} y={nodeY + 18} color={colors.badge} />
@@ -321,9 +350,14 @@ export default function NetworkTopologyMap({
                 <Detail label="Manufacturer / model" value={[selectedDevice.manufacturer, selectedDevice.model].filter(Boolean).join(" · ")} />
                 <Detail label="Firmware" value={selectedDevice.firmwareVersion} mono />
                 <Detail label="Serial number" value={selectedDevice.serialNumber} mono />
-                <Detail label="Documented links" value={links.filter(link => link.sourceDeviceId === selectedDevice.id || link.targetDeviceId === selectedDevice.id).length.toString()} />
+                <Detail label="Documented links" value={selectedDeviceLinkCount === 0 ? "No links documented" : selectedDeviceLinkCount.toString()} />
                 <Detail label="Notes" value={selectedDevice.notes} />
               </dl>
+              {selectedDeviceLinkCount === 0 && (
+                <p className="rounded-md border border-[#ead6a8] bg-[#fbf2dc] px-2.5 py-2 text-[10px] leading-4 text-[#755b25]">
+                  No links are documented for this device. This does not confirm whether a real connection exists.
+                </p>
+              )}
               <p className="border-t border-[#dce1db] pt-3 text-[10px] leading-4 text-[#778580]">This inspection shows registered fields only. Undocumented asset details and connections are not implied.</p>
             </div>
           ) : (

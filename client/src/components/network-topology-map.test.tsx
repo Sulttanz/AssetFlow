@@ -25,6 +25,12 @@ const devices = [
     serialNumber: null, firmwareVersion: null, zoneId: null,
     zoneName: null, status: "maintenance", notes: null,
   },
+  {
+    id: "ap-1", name: "Lobby Access Point", deviceType: "access_point", hostname: "lobby-ap",
+    managementIp: "10.10.0.3", manufacturer: "NetCo", model: "AP-1",
+    serialNumber: null, firmwareVersion: null, zoneId: "zone-edge",
+    zoneName: "Edge network", status: "active", notes: null,
+  },
 ];
 
 const links = [{
@@ -65,7 +71,9 @@ describe("network topology map", () => {
     expect(screen.getByText("Edge network")).toBeTruthy();
     expect(screen.getByText("Unassigned")).toBeTruthy();
     expect(screen.getByLabelText("Edge Router to Core Switch, Uplink")).toBeTruthy();
-    expect(map.getAttribute("aria-label")).toContain("2 registered devices and 1 recorded connection");
+    expect(map.getAttribute("aria-label")).toContain("3 matching registered devices and 1 recorded connection");
+    expect(screen.getByText("No links documented: 1")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Lobby Access Point.*no links documented/ })).toBeTruthy();
     expect(screen.getByText(/Missing or unrecorded connections are not shown/)).toBeTruthy();
   });
 
@@ -101,6 +109,44 @@ describe("network topology map", () => {
       />,
     );
     expect(screen.getByText("No matching devices")).toBeTruthy();
+    expect(screen.getByText("No links documented: 0")).toBeTruthy();
+  });
+
+  it("counts only matching devices without links while checking links against the full register", () => {
+    const { rerender } = renderMap("lobby");
+    expect(screen.getByText("No links documented: 1")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Lobby Access Point.*no links documented/ })).toBeTruthy();
+
+    rerender(
+      <NetworkTopologyMap
+        zones={zones}
+        devices={devices}
+        links={links}
+        search="core"
+        onSearchChange={vi.fn()}
+        selectedDeviceId={null}
+        onSelectDevice={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("No links documented: 0")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Core Switch/ })).toBeTruthy();
+  });
+
+  it("explains that no documented links does not prove no real connection exists", () => {
+    render(
+      <NetworkTopologyMap
+        zones={zones}
+        devices={devices}
+        links={links}
+        search=""
+        onSearchChange={vi.fn()}
+        selectedDeviceId="ap-1"
+        onSelectDevice={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("No links documented", { selector: "dd" })).toBeTruthy();
+    expect(screen.getByText(/This does not confirm whether a real connection exists/)).toBeTruthy();
   });
 
   it("supports selecting devices by keyboard and exposes recorded details", () => {
