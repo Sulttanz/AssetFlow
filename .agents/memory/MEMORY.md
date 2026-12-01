@@ -66,3 +66,4 @@
 - [Asset handover custody](asset-handover-custody.md) — scope recipient receipts to linked employee accounts and retain missing issued accessories in return receipt notes.
 - [PostgreSQL catalog array types](postgres-catalog-array-types.md) — cast catalog `name` arrays to `text[]` before expecting node-postgres to return JavaScript arrays.
 - [Backup evidence digest trust](backup-evidence-digest-trust.md) — never trust a digest first calculated after evidence was already stored.
+- [Offline storage boundary](offline-storage-boundary.md) — on-prem storage must work offline; storage changes must preserve historical file access without implicit moves.

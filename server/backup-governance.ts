@@ -3,7 +3,7 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import multer from "multer";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, extname } from "node:path";
-import { asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   auditLogs, backupEvidenceAttachments, backupJobRuns, backupRestoreTests, backupSchedules,
@@ -353,9 +353,12 @@ export function registerBackupGovernanceRoutes(
     app.get(`${collectionPath}/:id/evidence/:attachmentId`, requireAuth, requireAssetManagement, route(false, async (req, res) => {
       const parent = await getEvidenceParent(kind, req.params.id);
       if (!parent) throw new BackupError(404, "Backup record not found");
-      const [attachment] = await db.select().from(backupEvidenceAttachments).where(kind === "runs"
+      const [attachment] = await db.select().from(backupEvidenceAttachments).where(and(
+        eq(backupEvidenceAttachments.id, req.params.attachmentId),
+        kind === "runs"
         ? eq(backupEvidenceAttachments.jobRunId, parent.id)
-        : eq(backupEvidenceAttachments.restoreTestId, parent.id));
+        : eq(backupEvidenceAttachments.restoreTestId, parent.id),
+      ));
       if (!attachment || attachment.id !== req.params.attachmentId) throw new BackupError(404, "Evidence file not found");
       let contents: Buffer;
       try {

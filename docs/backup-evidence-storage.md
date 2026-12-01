@@ -6,7 +6,7 @@ AssetFlow keeps file access private behind its existing authenticated routes. Ne
 
 System administrators configure **Document & Backup Evidence Storage** in System Settings:
 
-- **Auto** is the default. It uses Replit App Storage when a live bucket is available. If App Storage is unavailable, uploads fall back to the configured local path and then, only when that path was not explicitly saved, the legacy `server/uploads` directory.
+- **Auto** is the default. It uses Replit App Storage when a live bucket is available. If App Storage is unavailable, uploads fall back to the configured durable local path. Legacy `server/uploads` directories are read-only download sources, never new upload targets.
 - **Local / Network Mount Path** never contacts cloud storage. On an on-premises Ubuntu installation, the default is `/var/lib/assetflow/uploads`. `UPLOAD_DIR` can set a different initial path; a path saved in System Settings takes precedence. NAS and Windows Server SMB/NFS shares must be mounted on Ubuntu, for example at `/mnt/assetflow-storage`.
 - **Cloud Storage** requires a working Replit App Storage bucket. Saving this mode is rejected unless a temporary object can be written, read back, and deleted.
 

@@ -90,7 +90,7 @@ export function createReplitBackupEvidenceStore(client: ObjectStorageClient): Ba
 
 let appStorageStorePromise: Promise<BackupEvidenceStore> | undefined;
 
-async function getAppStorageStore(): Promise<BackupEvidenceStore> {
+function getAppStorageStore(): Promise<BackupEvidenceStore> {
   if (!appStorageStorePromise) {
     appStorageStorePromise = import("@replit/object-storage")
       .then(({ Client }) => createReplitBackupEvidenceStore(new Client()));
@@ -98,15 +98,27 @@ async function getAppStorageStore(): Promise<BackupEvidenceStore> {
   return appStorageStorePromise;
 }
 
+async function withAppStorageStore<T>(operation: (store: BackupEvidenceStore) => Promise<T>): Promise<T> {
+  const pending = getAppStorageStore();
+  try {
+    return await operation(await pending);
+  } catch (error) {
+    // The SDK caches initialization failures. Discard that client so an Auto
+    // deployment which starts offline can recover after its bucket comes online.
+    if (appStorageStorePromise === pending) appStorageStorePromise = undefined;
+    throw error;
+  }
+}
+
 export const appStorageBackupEvidenceStore: BackupEvidenceStore = {
   async upload(objectName, contents) {
-    return (await getAppStorageStore()).upload(objectName, contents);
+    return withAppStorageStore(store => store.upload(objectName, contents));
   },
   async download(reference) {
-    return (await getAppStorageStore()).download(reference);
+    return withAppStorageStore(store => store.download(reference));
   },
   async delete(reference) {
-    return (await getAppStorageStore()).delete(reference);
+    return withAppStorageStore(store => store.delete(reference));
   },
 };
 

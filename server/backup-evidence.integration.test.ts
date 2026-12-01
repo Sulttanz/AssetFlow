@@ -130,7 +130,8 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
     expect(firstFile.sha256Digest).toBe(expectedDigest);
     const second = await upload(path, managerId, "backup.pdf", "%PDF-1.7 second", "application/pdf");
     expect(second.status).toBe(201);
-    expect((await second.json()).version).toBe(2);
+    const secondFile = await second.json();
+    expect(secondFile.version).toBe(2);
 
     const listResponse = await request(path, auditorId);
     expect(listResponse.status).toBe(200);
@@ -140,6 +141,9 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
     expect(listed.find((file: { id: string }) => file.id === firstFile.id).sha256Digest).toBe(expectedDigest);
     expect(listed[0].uploadedByName).toBe("Backup Manager");
     expect(listed[0].filePath).toBeUndefined();
+    const secondDownload = await request(`${path}/${secondFile.id}`, auditorId);
+    expect(secondDownload.status).toBe(200);
+    expect(await secondDownload.text()).toBe("%PDF-1.7 second");
 
     const [audit] = await db.select({ newValues: s.auditLogs.newValues }).from(s.auditLogs)
       .where(eq(s.auditLogs.recordId, firstFile.id)).limit(1);

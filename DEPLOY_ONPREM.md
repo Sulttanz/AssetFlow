@@ -455,3 +455,34 @@ reconciles the job against its installed version. Do not point the update script
 user-controlled command or permit client input to select a path, repository, or arbitrary
 tag; the server derives and validates the target release before calling the adapters.
 Use staging to validate adapter scripts before enabling these settings in production.
+
+## Document and backup evidence storage
+
+In **System Settings → Document & Backup Evidence Storage**, a System Administrator
+can choose **Auto**, **Local / Network Mount Path**, or **Cloud Storage**.
+Auto uses a live Replit App Storage bucket when available and otherwise uses local
+disk. Local mode makes no cloud requests and works without internet access.
+Cloud mode cannot be saved unless a live bucket passes its write/read/delete test.
+
+The installer creates `/var/lib/assetflow/uploads` and
+`/var/lib/assetflow/uploads/backup-evidence` on every installation or update with
+`assetflow:assetflow` ownership and `0750` directory permissions. It adds
+`UPLOAD_DIR=/var/lib/assetflow/uploads` to the protected `.env` only if no existing
+value is set. Paths saved in System Settings take precedence and are never
+overwritten by the installer. Existing credentials and `.env` ownership/mode
+(`root:root`, `0600`) remain unchanged.
+
+For NAS, Windows Server SMB, or NFS storage, mount the share on Ubuntu first
+(for example `/mnt/assetflow-storage`). Give the `assetflow` service account read,
+write, and directory traversal permissions on the mount, then use **Test Path**
+and **Save**. Do not enter a Windows UNC path directly. Configure persistent
+mounting and service startup ordering with your Ubuntu administrator; avoid
+writing to an unmounted mountpoint when a required share is unavailable.
+
+New files retain their original backend and canonical path in their database
+storage reference, so changing modes or paths affects only future uploads.
+Keep old storage volumes mounted while records still reference them.
+`/opt/assetflow/server/uploads` and legacy `./server/uploads` remain read-only
+download locations. No existing files are automatically moved or deleted.
+See [storage configuration and evidence migration](docs/backup-evidence-storage.md)
+for the integrity-checked migration procedure.

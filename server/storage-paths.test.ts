@@ -46,6 +46,10 @@ describe("storage path guardrails", () => {
     path => expect(() => canonicalizeStoragePath(path)).toThrow(/protected/),
   );
 
+  it("rejects the running application's source and environment directory", () => {
+    expect(() => canonicalizeStoragePath(join(process.cwd(), ".env"))).toThrow(/protected/);
+  });
+
   it("probes a writable path by writing, reading, deleting, and reporting free space", async () => {
     const parent = await temporaryDirectory();
     const path = join(parent, "nested", "storage");

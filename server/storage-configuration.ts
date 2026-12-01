@@ -8,7 +8,6 @@ import {
   appStorageBackupEvidenceStore,
 } from "./backup-evidence-storage";
 import {
-  LEGACY_UPLOAD_ROOT,
   canonicalizeStoragePath,
   isLegacyUploadPath,
   probeStoragePath,
@@ -95,6 +94,8 @@ async function probeAppStorageUncached(timeoutMs: number): Promise<boolean> {
       reference = await appStorageBackupEvidenceStore.upload(objectName, contents);
       const stored = await appStorageBackupEvidenceStore.download(reference);
       if (!stored.equals(contents)) return false;
+      await appStorageBackupEvidenceStore.delete(reference);
+      reference = undefined;
       return true;
     } catch {
       return false;
@@ -137,7 +138,6 @@ export async function getLocalStoragePathCandidates(configuration: StorageConfig
   if (configuration.localPathSource !== "saved") {
     const envPath = process.env.UPLOAD_DIR?.trim();
     if (envPath && !isLegacyUploadPath(envPath)) candidates.push(canonicalizeStoragePath(envPath));
-    candidates.push(LEGACY_UPLOAD_ROOT);
   }
   return Array.from(new Set(candidates));
 }
@@ -147,7 +147,7 @@ async function probeFirstAvailableLocalPath(configuration: StorageConfiguration)
     try {
       return await probeStoragePath(candidate);
     } catch {
-      // Auto mode may try the legacy writable directory after the on-prem default.
+      // Only approved durable roots are write candidates; legacy roots are read-only.
     }
   }
   return null;
@@ -182,8 +182,7 @@ export async function saveDocumentStorageConfiguration(
   actor: { id: string; ipAddress?: string | null; userAgent?: string | null },
   checkCloudAvailability: typeof probeAppStorage = probeAppStorage,
 ): Promise<StorageConfigurationStatus> {
-  const localPath = canonicalizeStoragePath(input.localPath);
-  await probeStoragePath(localPath);
+  const { path: localPath } = await probeStoragePath(canonicalizeStoragePath(input.localPath));
   if (input.mode === "cloud" && !await checkCloudAvailability({ force: true, timeoutMs: 5000 })) {
     throw Object.assign(new Error("Cloud Storage is unavailable. Configure a live Replit App Storage bucket before selecting Cloud Storage."), { status: 409 });
   }

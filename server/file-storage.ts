@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, realpath, unlink, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve, sep, join } from "node:path";
 import type { Response } from "express";
 import {
@@ -79,6 +80,27 @@ function resolveLegacyLocation(reference: string): string {
     throw new StoredFileError("The stored file location is not a recognized legacy upload.", 404);
   }
   return absolute;
+}
+
+async function verifiedLocalLocation(reference: string): Promise<string> {
+  const modern = reference.startsWith(localReferencePrefix);
+  const location = modern ? localPathFromReference(reference) : resolveLegacyLocation(reference);
+  const actual = await realpath(location);
+  if (modern) {
+    // An administrator-selected mount may disappear or be replaced by a symlink.
+    // Only read the exact canonical file location recorded at upload time.
+    if (actual !== location) throw new StoredFileError("The stored file location has changed.", 404);
+    canonicalizeStoragePath(actual);
+  } else {
+    // Legacy directories remain readable, but must not serve symlinks into
+    // sensitive files outside the approved historical upload roots.
+    resolveLegacyLocation(actual);
+    const root = allowedLegacyRoots().find(candidate => isUnder(candidate, location));
+    if (!root || !isUnder(await realpath(root), actual)) {
+      throw new StoredFileError("The stored file resolves outside its upload directory.", 404);
+    }
+  }
+  return actual;
 }
 
 function safeExtension(originalName: string): string {
@@ -204,13 +226,13 @@ export async function persistUploadedFile(
 export async function readStoredFile(filePath: string, store: BackupEvidenceStore = appStorageBackupEvidenceStore): Promise<Buffer> {
   try {
     if (filePath.startsWith(localReferencePrefix)) {
-      return await readFile(localPathFromReference(filePath));
+      return await readLocalFile(filePath);
     }
     const objectName = getAppStorageObjectName(filePath);
     if (objectName) {
       return await store.download(makeAppStorageObjectReference(objectName));
     }
-    return await readFile(resolveLegacyLocation(filePath));
+    return await readLocalFile(filePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === notFoundCode) {
       throw new StoredFileError("The requested attachment is no longer available.", 404);
@@ -220,13 +242,24 @@ export async function readStoredFile(filePath: string, store: BackupEvidenceStor
   }
 }
 
+async function readLocalFile(reference: string): Promise<Buffer> {
+  const location = await verifiedLocalLocation(reference);
+  const handle = await open(location, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    if (!(await handle.stat()).isFile()) throw new StoredFileError("The stored attachment is not a regular file.", 404);
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function deleteStoredFile(
   filePath: string,
   store: BackupEvidenceStore = appStorageBackupEvidenceStore,
 ): Promise<void> {
   try {
     if (filePath.startsWith(localReferencePrefix)) {
-      await unlink(localPathFromReference(filePath));
+      await unlink(await verifiedLocalLocation(filePath));
       return;
     }
     const objectName = getAppStorageObjectName(filePath);
@@ -234,7 +267,7 @@ export async function deleteStoredFile(
       await store.delete(makeAppStorageObjectReference(objectName));
       return;
     }
-    await unlink(resolveLegacyLocation(filePath));
+    await unlink(await verifiedLocalLocation(filePath));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === notFoundCode) return;
     if (error instanceof StoredFileError) throw error;

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, statfs, unlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, realpath, statfs, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 
 export const DEFAULT_UPLOAD_ROOT = "/var/lib/assetflow/uploads";
@@ -35,7 +36,11 @@ export function isLegacyUploadPath(value: string): boolean {
 }
 
 function rejectProtectedPath(candidate: string): void {
-  const protectedRoots = [...FORBIDDEN_ROOTS, ...(process.env.APP_DIR ? [resolve(process.env.APP_DIR)] : [])];
+  const protectedRoots = [
+    ...FORBIDDEN_ROOTS,
+    process.cwd(),
+    ...(process.env.APP_DIR ? [resolve(process.env.APP_DIR)] : []),
+  ];
   if (protectedRoots.some(root => pathContains(root, candidate))) {
     throw new StoragePathError("Choose a storage directory outside protected system and application paths.");
   }
@@ -120,13 +125,21 @@ export async function probeStoragePath(value: string): Promise<StoragePathProbe>
     const probePath = join(actualPath, `.assetflow-storage-probe-${randomUUID()}`);
     const contents = Buffer.from(randomUUID(), "utf8");
     try {
-      await writeFile(probePath, contents, { flag: "wx", mode: 0o600 });
-      const readBack = await readFile(probePath);
-      if (!readBack.equals(contents)) {
-        throw new StoragePathError("The storage path probe could not read back the exact bytes it wrote.");
+      const handle = await open(probePath, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+      try {
+        await handle.writeFile(contents);
+        const readBack = Buffer.alloc(contents.length);
+        const result = await handle.read(readBack, 0, readBack.length, 0);
+        if (result.bytesRead !== contents.length || !readBack.equals(contents)) {
+          throw new StoragePathError("The storage path probe could not read back the exact bytes it wrote.");
+        }
+      } finally {
+        await handle.close();
       }
     } finally {
-      await unlink(probePath).catch(() => {});
+      await unlink(probePath).catch(error => {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      });
     }
 
     const stats = await statfs(actualPath);

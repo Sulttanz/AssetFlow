@@ -162,6 +162,9 @@ try {
     CAB_SCHEMA_SYNC_TEST_REQUIRED: "1",
     RUN_DATABASE_INTEGRATION_TESTS: "1",
     VITEST_NATIVE_PG: "1",
+    // Never write upload fixtures into the source tree or require root access
+    // to the real on-prem /var/lib directory. Cleanup owns this entire root.
+    UPLOAD_DIR: path.join(tempRoot, "uploads"),
     SESSION_SECRET: "isolated-full-vitest-session-secret",
     ...(process.env.RUN_COMPREHENSIVE_SEED_TESTS === "1"
       ? { RUN_COMPREHENSIVE_SEED_TESTS: "1" }

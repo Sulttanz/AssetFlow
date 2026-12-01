@@ -1,7 +1,7 @@
 // @vitest-environment node
 import express from "express";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -79,6 +79,28 @@ describe("shared file storage", () => {
     } finally {
       await rm(legacyPath, { force: true });
     }
+  });
+
+  it("does not read a legacy symlink into protected system files", async () => {
+    const legacyPath = join(LEGACY_UPLOAD_ROOT, `symlink-${randomUUID()}.txt`);
+    await mkdir(LEGACY_UPLOAD_ROOT, { recursive: true });
+    await symlink("/etc/passwd", legacyPath);
+    try {
+      await expect(readStoredFile(legacyPath)).rejects.toThrow(/recognized legacy upload/);
+    } finally {
+      await rm(legacyPath, { force: true });
+    }
+  });
+
+  it("blocks a recorded local file replaced with a symlink", async () => {
+    const root = await temporaryDirectory();
+    const stored = await persistUploadedFile(Buffer.from("private attachment"), "file.txt", "attachments", {
+      configuration: { mode: "local", localPath: root, localPathSource: "saved" },
+    });
+    const path = Buffer.from(stored.filePath.split("/v1/")[1], "base64url").toString();
+    await rm(path);
+    await symlink("/etc/passwd", path);
+    await expect(readStoredFile(stored.filePath)).rejects.toThrow(/location has changed/);
   });
 
   it("uses cloud in Auto when it is live and falls back to local storage when it is unavailable", async () => {
