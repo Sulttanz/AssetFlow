@@ -291,8 +291,9 @@ describe("change report page projection", () => {
       risk: "critical",
       scheduledStartFrom: new Date("2026-10-05T00:00:00.000Z"),
       scheduledStartToExclusive: new Date("2026-10-06T00:00:00.000Z"),
+      limit: 10,
     });
-    expect(matchingIds).toEqual(["change-1"]);
+    expect(matchingIds).toEqual({ changeIds: ["change-1"], total: 9 });
     const snapshotQuery = queries.slice(snapshotQueryStart).find(query => query.keys.includes("id"));
     expect(snapshotQuery?.keys).toEqual(["id"]);
     expect(snapshotQuery?.where).toContain("status");
@@ -300,6 +301,7 @@ describe("change report page projection", () => {
     expect(snapshotQuery?.where).toContain("scheduled_start");
     expect(snapshotQuery?.orderBySql).toContain("change_number");
     expect(snapshotQuery?.orderBySql).toContain("id");
+    expect(snapshotQuery?.limit).toBe(10);
 
     const idBatchQueryStart = queries.length;
     await new DatabaseStorage().getChangeReportPage({

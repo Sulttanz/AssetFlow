@@ -3,15 +3,20 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { exportToExcel, exportToPDF, formatDate } from "@/lib/report-utils";
+import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
 import ChangesReport from "./changes";
 
-const { printMock, authState } = vi.hoisted(() => ({
+const { printMock, printConfig, authState } = vi.hoisted(() => ({
   printMock: vi.fn(),
+  printConfig: { options: null as null | Record<string, (location: string, error: Error) => void> },
   authState: { userId: "viewer-1" as string | null },
 }));
 
 vi.mock("react-to-print", () => ({
-  useReactToPrint: () => printMock,
+  useReactToPrint: (options: typeof printConfig.options) => {
+    printConfig.options = options;
+    return printMock;
+  },
 }));
 
 vi.mock("@/hooks/use-auth", () => ({
@@ -103,6 +108,7 @@ describe("change report page", () => {
     vi.mocked(exportToExcel).mockClear();
     vi.mocked(exportToPDF).mockClear();
     printMock.mockClear();
+    printConfig.options = null;
     HTMLElement.prototype.hasPointerCapture = () => false;
     HTMLElement.prototype.setPointerCapture = () => {};
     HTMLElement.prototype.releasePointerCapture = () => {};
@@ -160,10 +166,11 @@ describe("change report page", () => {
       if (params.get("exportSnapshot") === "true") {
         const changeIds = [...matching]
           .sort((left, right) => right.changeNumber.localeCompare(left.changeNumber))
+          .slice(0, CHANGE_REPORT_EXPORT_MAX_ROWS)
           .map(change => change.id);
         return {
           ok: true,
-          json: async () => ({ changeIds }),
+          json: async () => ({ changeIds, total: matching.length }),
         };
       }
       const exportChangeIds = params.get("exportChangeIds");
@@ -902,5 +909,50 @@ describe("change report page", () => {
     for (const url of retryRequests.slice(2)) {
       expect(new URL(url, "http://report.test").searchParams.has("search")).toBe(false);
     }
+  });
+
+  it.each(["Excel", "PDF", "Print"])("stops oversized %s exports before loading change rows", async exportType => {
+    reportRows = Array.from({ length: CHANGE_REPORT_EXPORT_MAX_ROWS + 1 }, (_, index) => ({
+      id: `large-change-${index + 1}`,
+      changeNumber: `LARGE-${String(index + 1).padStart(5, "0")}`,
+      title: `Large report change ${index + 1}`,
+      type: "normal",
+      status: "completed",
+      priority: "medium",
+      risk: "low",
+      createdAt: "2026-10-01T00:00:00.000Z",
+      approvals: [],
+      removedApprovals: [],
+    }));
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Large report change 1")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: exportType }));
+
+    const errorNotice = await screen.findByRole("alert");
+    expect(errorNotice.textContent).toContain(
+      `${exportType} report failed: This report matches 5,001 changes, exceeding the 5,000-change export limit.`,
+    );
+    expect(errorNotice.textContent).toContain("Add filters and try again.");
+    expect(requests.some(url =>
+      new URL(url, "http://report.test").searchParams.has("exportChangeIds"),
+    )).toBe(false);
+    expect(exportToExcel).not.toHaveBeenCalled();
+    expect(exportToPDF).not.toHaveBeenCalled();
+    expect(printMock).not.toHaveBeenCalled();
+  });
+
+  it("shows a clear error when the print dialog fails", async () => {
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Print" }));
+    await waitFor(() => expect(printMock).toHaveBeenCalledOnce());
+
+    printConfig.options?.onPrintError?.("print", new Error("The browser blocked printing."));
+
+    const errorNotice = await screen.findByRole("alert");
+    expect(errorNotice.textContent).toContain("Print report failed: The browser blocked printing.");
   });
 });

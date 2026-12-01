@@ -1,0 +1,1 @@
+export const CHANGE_REPORT_EXPORT_MAX_ROWS = 5000;

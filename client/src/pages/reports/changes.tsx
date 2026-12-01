@@ -29,6 +29,7 @@ import Header from "@/components/layout/header";
 import type { ChangeReportRow } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
+import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
 
 const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
 const DEFAULT_PAGE_SIZE = 50;
@@ -175,6 +176,17 @@ export default function ChangesReport() {
 
   const handlePrint = useReactToPrint({
     contentRef: printRef,
+    onPrintError: (_location, error) => {
+      exportInProgress.current = false;
+      exportController.current = null;
+      setPrintChanges(null);
+      setPrintFilters([]);
+      setExportStatus((current) => current ? {
+        ...current,
+        phase: "error",
+        error: error.message || "Unable to print the change report.",
+      } : null);
+    },
     onAfterPrint: () => {
       setPrintChanges(null);
       setPrintFilters([]);
@@ -238,8 +250,15 @@ export default function ChangesReport() {
       undefined,
       { signal },
     );
-    const { changeIds } = await snapshotResponse.json() as { changeIds: string[] };
-    const matchingTotal = changeIds.length;
+    const { changeIds, total: matchingTotal } = await snapshotResponse.json() as {
+      changeIds: string[];
+      total: number;
+    };
+    if (matchingTotal > CHANGE_REPORT_EXPORT_MAX_ROWS) {
+      throw new Error(
+        `This report matches ${matchingTotal.toLocaleString()} changes, exceeding the ${CHANGE_REPORT_EXPORT_MAX_ROWS.toLocaleString()}-change export limit. Add filters and try again.`,
+      );
+    }
     onProgress(0, matchingTotal, 0);
 
     for (let offset = 0; offset < changeIds.length; offset += exportPageSize) {

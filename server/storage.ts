@@ -438,7 +438,7 @@ export interface IStorage {
   getChanges(): Promise<ChangeWithDetails[]>;
   getChangesPage(options: { page: number; pageSize: number; search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; requestedById?: string; projectIds?: string[] }): Promise<{ changes: ChangeWithDetails[]; total: number }>;
   getChangeReportPage(options: { page: number; pageSize: number; search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; scheduledStartFrom?: Date; scheduledStartToExclusive?: Date; cursorPaging?: boolean; cursorChangeNumber?: string; changeIds?: string[] }): Promise<{ changes: ChangeReportRow[]; total: number }>;
-  getChangeReportMatchingIds(options: { search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; scheduledStartFrom?: Date; scheduledStartToExclusive?: Date }): Promise<string[]>;
+  getChangeReportMatchingIds(options: { search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; scheduledStartFrom?: Date; scheduledStartToExclusive?: Date; limit: number }): Promise<{ changeIds: string[]; total: number }>;
   getChangeReportSummary(startOfMonth: Date): Promise<ChangeReportSummary>;
   getPendingCabChanges(userId: string): Promise<ChangeWithDetails[]>;
   getPendingCabAlertChanges(userId: string): Promise<Pick<Change, "id" | "changeNumber" | "title" | "type">[]>;
@@ -2895,7 +2895,7 @@ export class MemStorage implements IStorage {
   async getChanges(): Promise<ChangeWithDetails[]> { return []; }
   async getChangesPage(_options: { page: number; pageSize: number; search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; requestedById?: string; projectIds?: string[] }): Promise<{ changes: ChangeWithDetails[]; total: number }> { return { changes: [], total: 0 }; }
   async getChangeReportPage(_options: { page: number; pageSize: number; search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; scheduledStartFrom?: Date; scheduledStartToExclusive?: Date; cursorPaging?: boolean; cursorChangeNumber?: string; changeIds?: string[] }): Promise<{ changes: ChangeReportRow[]; total: number }> { return { changes: [], total: 0 }; }
-  async getChangeReportMatchingIds(_options: { search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; scheduledStartFrom?: Date; scheduledStartToExclusive?: Date }): Promise<string[]> { return []; }
+  async getChangeReportMatchingIds(_options: { search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; scheduledStartFrom?: Date; scheduledStartToExclusive?: Date; limit: number }): Promise<{ changeIds: string[]; total: number }> { return { changeIds: [], total: 0 }; }
   async getChangeReportSummary(_startOfMonth: Date): Promise<ChangeReportSummary> {
     return {
       total: 0, draft: 0, submitted: 0, approved: 0, rejected: 0, requested: 0,
@@ -4622,7 +4622,7 @@ export class DatabaseStorage implements IStorage {
     ]);
     return { changes: await this.buildChangeDetails(rows), total: Number(countRows[0]?.count ?? 0) };
   }
-  async getChangeReportMatchingIds({ search, searchType, type, status, risk, scheduledStartFrom, scheduledStartToExclusive }: { search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; scheduledStartFrom?: Date; scheduledStartToExclusive?: Date }): Promise<string[]> {
+  async getChangeReportMatchingIds({ search, searchType, type, status, risk, scheduledStartFrom, scheduledStartToExclusive, limit }: { search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; scheduledStartFrom?: Date; scheduledStartToExclusive?: Date; limit: number }): Promise<{ changeIds: string[]; total: number }> {
     const term = search?.trim();
     const pattern = term ? `%${term.replace(/[\\%_]/g, "\\$&")}%` : undefined;
     const conditions = [
@@ -4637,10 +4637,18 @@ export class DatabaseStorage implements IStorage {
       scheduledStartFrom ? gte(changes.scheduledStart, scheduledStartFrom) : undefined,
       scheduledStartToExclusive ? lt(changes.scheduledStart, scheduledStartToExclusive) : undefined,
     ].filter((condition): condition is NonNullable<typeof condition> => !!condition);
-    const rows = await db.select({ id: changes.id }).from(changes)
-      .where(conditions.length ? and(...conditions) : undefined)
-      .orderBy(desc(changes.changeNumber), desc(changes.id));
-    return rows.map(row => row.id);
+    const where = conditions.length ? and(...conditions) : undefined;
+    const [countRows, rows] = await Promise.all([
+      db.select({ count: sql<number>`count(*)` }).from(changes).where(where),
+      db.select({ id: changes.id }).from(changes)
+        .where(where)
+        .orderBy(desc(changes.changeNumber), desc(changes.id))
+        .limit(limit),
+    ]);
+    return {
+      changeIds: rows.map(row => row.id),
+      total: Number(countRows[0]?.count ?? 0),
+    };
   }
 
   async getChangeReportPage({ page, pageSize, search, searchType, type, status, risk, scheduledStartFrom, scheduledStartToExclusive, cursorPaging, cursorChangeNumber, changeIds }: { page: number; pageSize: number; search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; scheduledStartFrom?: Date; scheduledStartToExclusive?: Date; cursorPaging?: boolean; cursorChangeNumber?: string; changeIds?: string[] }): Promise<{ changes: ChangeReportRow[]; total: number }> {

@@ -7,6 +7,7 @@ import { dropdownIdentity, normalizeLookupKey } from "@shared/dropdown-utils";
 import { getRoleDisplayName, getStandardRoleKey, STANDARD_ROLE_DEFINITIONS } from "@shared/role-catalog";
 import { formatExportValue, toDateInputValue, toSpreadsheetDateInput } from "@shared/date-format";
 import { getBlackoutOverlapDates } from "@shared/change-blackout";
+import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
 import { createServer, type Server } from "http";
 import { storage, computeTicketSlaDates } from "./storage";
 import { setupAuth, requireAuth, requirePermission, requireAnyPermission, hashPassword, comparePasswords, cabStreamHasAccess, cabStreamHasActiveAccount, invalidateUserSessions, withUserSessionLock } from "./auth";
@@ -12341,10 +12342,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Invalid change report export request" });
       }
       if (req.query.exportSnapshot === "true") {
-        const changeIds = await storage.getChangeReportMatchingIds({
+        const snapshot = await storage.getChangeReportMatchingIds({
           search, searchType: true, type, status, risk, scheduledStartFrom, scheduledStartToExclusive,
+          limit: CHANGE_REPORT_EXPORT_MAX_ROWS,
         });
-        return res.json({ changeIds });
+        return res.json(snapshot);
       }
       if (req.query.exportChangeIds !== undefined) {
         if (

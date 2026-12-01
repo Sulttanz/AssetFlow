@@ -34,6 +34,7 @@ vi.mock("./auth", () => ({
 }));
 
 import { registerRoutes } from "./routes";
+import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
 
 type ReportChange = {
   id: string;
@@ -199,7 +200,7 @@ describe("change report and KPI endpoints", () => {
       scheduledStartToExclusive?: Date;
     }) => {
       const term = options.search?.toLowerCase();
-      return changes.filter(change =>
+      const matching = changes.filter(change =>
         (!term || `${change.changeNumber} ${change.title} ${change.type}`.toLowerCase().includes(term)) &&
         (!options.type || change.type === options.type) &&
         (!options.status || change.status === options.status) &&
@@ -208,6 +209,7 @@ describe("change report and KPI endpoints", () => {
         (!options.scheduledStartToExclusive || (!!change.scheduledStart && change.scheduledStart < options.scheduledStartToExclusive)))
         .sort((left, right) => right.changeNumber.localeCompare(left.changeNumber))
         .map(change => change.id);
+      return { changeIds: matching.slice(0, options.limit), total: matching.length };
     });
   });
 
@@ -297,12 +299,14 @@ describe("change report and KPI endpoints", () => {
       "/api/reports/changes?exportSnapshot=true&search=report&status=completed&type=normal&risk=low",
     );
     expect(snapshot.changeIds).toEqual(["change-7"]);
+    expect(snapshot.total).toBe(1);
     expect(store.getChangeReportMatchingIds).toHaveBeenCalledWith(expect.objectContaining({
       search: "report",
       searchType: true,
       status: "completed",
       type: "normal",
       risk: "low",
+      limit: CHANGE_REPORT_EXPORT_MAX_ROWS,
     }));
 
     const batch = await getJson(
