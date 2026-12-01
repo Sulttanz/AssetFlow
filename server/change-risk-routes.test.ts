@@ -94,6 +94,69 @@ describe.runIf(enabled)("IT risk API in isolated PostgreSQL", () => {
     expect(result.body.owner.id).toBe(engineer);
     expect(result.body.reviewHistory).toHaveLength(1);
   });
+  it.each([
+    { method: "POST", field: "changeId", message: "Selected change no longer exists. Select another change or remove the link." },
+    { method: "PUT", field: "changeId", message: "Selected change no longer exists. Select another change or remove the link." },
+    { method: "POST", field: "ownerId", message: "Selected risk owner no longer exists or is inactive. Select an active risk owner or remove the owner." },
+    { method: "PUT", field: "ownerId", message: "Selected risk owner no longer exists or is inactive. Select an active risk owner or remove the owner." },
+  ])("rejects missing $field on $method without writing risks, reviews or audits", async ({ method, field, message }) => {
+    const snapshot = async () => ({
+      risks: await db.select().from(s.risks),
+      reviews: await db.select().from(s.riskReviewHistory),
+      audits: await db.select().from(s.auditLogs),
+    });
+    const before = await snapshot();
+    const response = await request(method === "POST" ? "/api/risks" : `/api/risks/${riskId}`, method, {
+      ...(method === "POST" ? payload : { title: "Must not persist" }),
+      [field]: randomUUID(),
+    });
+    expect(response).toEqual({ status: 400, body: { message } });
+    expect(await snapshot()).toEqual(before);
+  });
+  it.each(["POST", "PUT"])("rejects inactive owners on %s", async method => {
+    await db.update(s.users).set({ isActive: false }).where(eq(s.users.id, engineer));
+    try {
+      const response = await request(method === "POST" ? "/api/risks" : `/api/risks/${riskId}`, method, {
+        ...(method === "POST" ? payload : {}),
+        ownerId: engineer,
+      });
+      expect(response.status).toBe(400);
+      expect(response.body.message).toContain("Select an active risk owner");
+    } finally {
+      await db.update(s.users).set({ isActive: true }).where(eq(s.users.id, engineer));
+    }
+  });
+  it.each([
+    { label: "omitted", references: {} },
+    { label: "explicitly empty", references: { changeId: null, ownerId: null } },
+  ])("creates and updates standalone risks with $label optional references", async ({ references }) => {
+    const { ownerId: _ownerId, ...standalone } = payload;
+    const created = await request("/api/risks", "POST", { ...standalone, ...references });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ changeId: null, ownerId: null });
+    const updated = await request(`/api/risks/${created.body.id}`, "PUT", { title: "Updated standalone risk", ...references });
+    expect(updated.status).toBe(200);
+    expect(updated.body).toMatchObject({ title: "Updated standalone risk", changeId: null, ownerId: null });
+    expect((await request(`/api/risks/${created.body.id}`)).body.reviewHistory).toHaveLength(2);
+  });
+  it("saves valid references, preserves omitted links and allows clearing them", async () => {
+    const [change] = await db.insert(s.changes).values({
+      changeNumber: "CHG-RISK-REFERENCES", title: "Internal maintenance", requestedById: manager,
+    }).returning();
+    const created = await request("/api/risks", "POST", { ...payload, changeId: change.id });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ changeId: change.id, ownerId: engineer });
+    const path = `/api/risks/${created.body.id}`;
+    const updated = await request(path, "PUT", { changeId: change.id, ownerId: manager });
+    expect(updated.status).toBe(200);
+    expect(updated.body).toMatchObject({ changeId: change.id, ownerId: manager });
+    const preserved = await request(path, "PUT", { title: "Updated linked risk" });
+    expect(preserved.status).toBe(200);
+    expect(preserved.body).toMatchObject({ changeId: change.id, ownerId: manager });
+    const cleared = await request(path, "PUT", { changeId: null, ownerId: null });
+    expect(cleared.status).toBe(200);
+    expect((await request(path)).body).toMatchObject({ changeId: null, ownerId: null });
+  });
   it("enforces acceptance at the configured threshold and records actor/timestamp", async () => {
     const invalid = await request(`/api/risks/${riskId}`, "PUT", { treatmentStrategy: "Accept", residualImpact: 4, residualLikelihood: 3 });
     expect(invalid.status).toBe(400);

@@ -133,11 +133,12 @@ async function saveRiskAssessment(req: any, id?: string) {
     if (input.changeId) {
       if (!await isFeatureEnabled("itsm")) throw new RiskInputError("ITSM is not enabled for change links", 403);
       const [change] = await tx.select({ id: changes.id, projectId: changes.projectId }).from(changes).where(eq(changes.id, input.changeId));
-      if (!change || change.projectId) throw new RiskInputError("Only internal IT changes may be linked to this register");
+      if (!change) throw new RiskInputError("Selected change no longer exists. Select another change or remove the link.");
+      if (change.projectId) throw new RiskInputError("Only internal IT changes may be linked to this register");
     }
     if (input.ownerId) {
       const [owner] = await tx.select({ id: users.id }).from(users).where(and(eq(users.id, input.ownerId), eq(users.isActive, true)));
-      if (!owner) throw new RiskInputError("Select an active risk owner");
+      if (!owner) throw new RiskInputError("Selected risk owner no longer exists or is inactive. Select an active risk owner or remove the owner.");
     }
     const next = { ...previous, ...input };
     const likelihood = next.likelihood!;
