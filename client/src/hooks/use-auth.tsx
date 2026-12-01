@@ -9,6 +9,7 @@ import {
   getQueryFn,
   apiRequest,
   queryClient,
+  notifyOtherTabsOfSessionRevocation,
   subscribeToSessionRevocation,
 } from "../lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -324,6 +325,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await apiRequest("POST", "/api/logout");
     },
     onSuccess: () => {
+      const currentUser = queryClient.getQueryData<{ id?: string }>(["/api/user"]);
+      if (typeof currentUser?.id === "string") {
+        notifyOtherTabsOfSessionRevocation(currentUser.id);
+      }
       queryClient.setQueryData(["/api/user"], null);
       queryClient.clear(); // Clear all cached data on logout
       toast({

@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Route } from "wouter";
-import { AuthProvider } from "./use-auth";
+import { AuthProvider, useAuth } from "./use-auth";
 import * as idleTimeout from "@/lib/idle-timeout";
 import {
   apiRequest,
@@ -75,6 +75,11 @@ function renderAuthWithStream() {
 function PrivatePage() {
   const { data } = useQuery<{ secret: string }>({ queryKey: ["/api/private"] });
   return <div>{data?.secret}</div>;
+}
+
+function LogoutButton() {
+  const { logoutMutation } = useAuth();
+  return <button onClick={() => logoutMutation.mutate()}>Log out</button>;
 }
 
 async function flushAsyncWork() {
@@ -279,6 +284,96 @@ it("clears the matching session in other tabs after a confirmed revocation", asy
 
   unsubscribeAlice();
   unsubscribeBob();
+});
+
+it("notifies other tabs only after a manual logout succeeds", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+  const otherTabClient = new QueryClient();
+  otherTabClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  otherTabClient.setQueryData(["/api/private"], { secret: "other tab data" });
+  const otherTabChannel = new FakeBroadcastChannel("session-revoked");
+  const unsubscribe = subscribeToSessionRevocation(otherTabClient, otherTabChannel);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "current tab data" });
+  vi.stubGlobal("fetch", vi.fn((url: RequestInfo | URL) =>
+    Promise.resolve(response(url === "/api/logout" ? 200 : 401)),
+  ));
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><LogoutButton /></AuthProvider>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+
+  await waitFor(() => {
+    expect(otherTabClient.getQueryData(["/api/user"])).toBeNull();
+    expect(otherTabClient.getQueryData(["/api/private"])).toBeUndefined();
+  });
+  expect(queryClient.getQueryData(["/api/user"])).toBeNull();
+  expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+
+  unsubscribe();
+});
+
+it("redirects a protected page when another tab reports a successful logout", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "private page data" });
+  const senderChannel = new FakeBroadcastChannel("session-revoked");
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <ProtectedRoute path="/" component={PrivatePage} />
+        <Route path="/auth"><div>Sign-in page</div></Route>
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText("private page data")).toBeTruthy();
+
+  act(() => {
+    senderChannel.postMessage({ type: "session-revoked", userId: "alice" });
+  });
+
+  await waitFor(() => {
+    expect(queryClient.getQueryData(["/api/user"])).toBeNull();
+    expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+    expect(screen.queryByText("private page data")).toBeNull();
+    expect(screen.getByText("Sign-in page")).toBeTruthy();
+  });
+});
+
+it("does not notify other tabs when a manual logout fails", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+  const otherTabClient = new QueryClient();
+  otherTabClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  otherTabClient.setQueryData(["/api/private"], { secret: "other tab data" });
+  const otherTabChannel = new FakeBroadcastChannel("session-revoked");
+  const unsubscribe = subscribeToSessionRevocation(otherTabClient, otherTabChannel);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "current tab data" });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(500)));
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><LogoutButton /></AuthProvider>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+
+  await waitFor(() => expect(screen.getByRole("button", { name: "Log out" })).toBeTruthy());
+  await flushAsyncWork();
+  expect(queryClient.getQueryData(["/api/user"])).toEqual({ id: "alice", isActive: true });
+  expect(queryClient.getQueryData(["/api/private"])).toEqual({ secret: "current tab data" });
+  expect(otherTabClient.getQueryData(["/api/user"])).toEqual({ id: "alice", isActive: true });
+  expect(otherTabClient.getQueryData(["/api/private"])).toEqual({ secret: "other tab data" });
+  expect(FakeBroadcastChannel.instances.flatMap((channel) => channel.postedMessages)).toEqual([]);
+
+  unsubscribe();
 });
 
 it.each([

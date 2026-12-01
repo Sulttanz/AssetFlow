@@ -44,7 +44,7 @@ function clearPrivateQueryState(client: QueryClient, expectedUserId?: string) {
   return true;
 }
 
-function broadcastSessionRevocation(userId: string) {
+export function notifyOtherTabsOfSessionRevocation(userId: string) {
   getSessionRevocationChannel()?.postMessage({
     type: "session-revoked",
     userId,
@@ -86,7 +86,7 @@ function clearPrivateDataForRevokedSession(url: string, status: number) {
   const currentUser = queryClient.getQueryData<{ id?: string }>(["/api/user"]);
   if (!currentUser) return;
   if (clearPrivateQueryState(queryClient) && typeof currentUser.id === "string") {
-    broadcastSessionRevocation(currentUser.id);
+    notifyOtherTabsOfSessionRevocation(currentUser.id);
   }
 }
 
