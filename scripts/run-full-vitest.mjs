@@ -6,6 +6,10 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  auditSkippedTests,
+  expectedFullVitestSkips,
+} from "./full-vitest-skip-audit.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tempRoot = mkdtempSync(path.join(os.tmpdir(), "full-vitest-postgres-"));
@@ -204,30 +208,20 @@ try {
     // CAB lock probe is exercised by the separately required CAB schema check.
     // Database integration tests are enabled above, so skips gated only on
     // RUN_DATABASE_INTEGRATION_TESTS are not expected here.
-    const expectedSkips = new Set();
-    if (process.env.RUN_COMPREHENSIVE_SEED_TESTS !== "1") {
-      expectedSkips.add(
-        "server/comprehensive-sample-data.test.ts::comprehensive sample-data seed integration creates a complete, linked dataset and is idempotent",
-      );
-    }
-    expectedSkips.add(
-      "server/dev-cab-schema-sync.test.ts::development SQL migration sync against PostgreSQL keeps CAB writes available and retries an interrupted concurrent history index build",
-    );
-
-    const unexpected = [];
+    const expectedSkips = expectedFullVitestSkips({
+      comprehensiveSeedTestsEnabled: process.env.RUN_COMPREHENSIVE_SEED_TESTS === "1",
+    });
+    const audit = auditSkippedTests(skipped, expectedSkips);
     if (skipped.length > 0) {
       console.log(`Skipped tests in ${suiteName}:`);
-      for (const test of skipped) {
-        const key = `${test.file}::${test.name}`;
-        const expected = expectedSkips.has(key);
-        console.log(`  ${expected ? "Expected" : "UNEXPECTED"}: ${test.name} (${test.file})`);
-        if (!expected) unexpected.push(test);
+      for (const test of audit.classified) {
+        console.log(`  ${test.expected ? "Expected" : "UNEXPECTED"}: ${test.name} (${test.file})`);
       }
     } else {
       console.log(`No skipped tests in ${suiteName}.`);
     }
-    if (unexpected.length > 0) {
-      console.error(`${unexpected.length} unexpected skipped test(s) found in ${suiteName}.`);
+    if (!audit.passed) {
+      console.error(`${audit.unexpected.length} unexpected skipped test(s) found in ${suiteName}.`);
       if (result.status === 0) result.status = 1;
     }
     return result;

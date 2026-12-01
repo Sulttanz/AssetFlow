@@ -1,0 +1,19 @@
+const COMPREHENSIVE_SEED_SKIP =
+  "server/comprehensive-sample-data.test.ts::comprehensive sample-data seed integration creates a complete, linked dataset and is idempotent";
+const CAB_SCHEMA_SYNC_SKIP =
+  "server/dev-cab-schema-sync.test.ts::development SQL migration sync against PostgreSQL keeps CAB writes available and retries an interrupted concurrent history index build";
+
+export function expectedFullVitestSkips({ comprehensiveSeedTestsEnabled = false } = {}) {
+  const expected = new Set([CAB_SCHEMA_SYNC_SKIP]);
+  if (!comprehensiveSeedTestsEnabled) expected.add(COMPREHENSIVE_SEED_SKIP);
+  return expected;
+}
+
+export function auditSkippedTests(skipped, expectedSkips) {
+  const classified = skipped.map((test) => ({
+    ...test,
+    expected: expectedSkips.has(`${test.file}::${test.name}`),
+  }));
+  const unexpected = classified.filter((test) => !test.expected);
+  return { classified, unexpected, passed: unexpected.length === 0 };
+}

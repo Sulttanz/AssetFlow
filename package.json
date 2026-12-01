@@ -6,7 +6,8 @@
   "license": "MIT",
   "scripts": {
     "dev": "NODE_ENV=development tsx server/index.ts",
-    "test": "node scripts/run-full-vitest.mjs",
+    "test": "npm run test:full-vitest-skip-audit && node scripts/run-full-vitest.mjs",
+    "test:full-vitest-skip-audit": "node --test scripts/run-full-vitest-skip-audit.test.mjs",
     "test:seed-comprehensive": "RUN_COMPREHENSIVE_SEED_TESTS=1 node scripts/run-full-vitest.mjs server/comprehensive-sample-data.test.ts",
     "seed:comprehensive": "tsx scripts/seed-comprehensive-data.ts",
     "verify:contracts-sla": "tsx scripts/verify-contracts-sla.ts",
