@@ -3272,6 +3272,145 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     15_000,
   );
 
+  it("measures concurrent votes that contend on the same change row", async () => {
+    const voteCount = 8;
+    const changeId = randomUUID();
+    const voters = Array.from({ length: voteCount }, () => ({
+      userId: randomUUID(),
+      approvalId: randomUUID(),
+    }));
+    await db.insert(users).values(voters.map(({ userId }) => ({
+      id: userId,
+      username: `same-change-voter-${userId}`,
+      email: `${userId}@example.invalid`,
+      password: "test-only",
+      firstName: "CAB",
+      lastName: "Voter",
+    })));
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Concurrent votes on one change",
+      status: "submitted",
+      cabRequired: true,
+    });
+    await db.insert(changeApprovals).values(voters.map(({ userId, approvalId }) => ({
+      id: approvalId,
+      changeId,
+      approverId: userId,
+      originalApproverId: userId,
+      approverLabel: "CAB Voter",
+      decision: "pending",
+    })));
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions")
+      .mockResolvedValue(["change_approve"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const blocker = await appPool.connect();
+    let transactionOpen = false;
+
+    try {
+      await blocker.query("BEGIN");
+      transactionOpen = true;
+      const lockedChange = await blocker.query(
+        'SELECT id FROM "changes" WHERE id = $1 FOR UPDATE',
+        [changeId],
+      );
+      expect(lockedChange.rowCount).toBe(1);
+
+      const requestStartedAt = new Map<string, bigint>();
+      const castVote = ({ userId, approvalId }: typeof voters[number]) => {
+        requestStartedAt.set(approvalId, process.hrtime.bigint());
+        return fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
+          method: "PUT",
+          headers: { "content-type": "application/json", "x-test-user": userId },
+          body: JSON.stringify({ decision: "approved", comments: "Concurrent benchmark vote" }),
+        }).then(response => ({
+          response,
+          elapsedMs: Number(process.hrtime.bigint() - requestStartedAt.get(approvalId)!) / 1_000_000,
+        }));
+      };
+
+      const benchmarkStartedAt = process.hrtime.bigint();
+      const voteResultsPromise = Promise.all(voters.map(castVote));
+      const lockWaitDeadline = Date.now() + 10_000;
+      let observedWaiters = 0;
+      let lockWaitSample = { totalMs: 0, averageMs: 0, maximumMs: 0 };
+      while (Date.now() < lockWaitDeadline) {
+        const result = await appPool.query<{
+          waiting: string;
+          total_wait_ms: string | null;
+          maximum_wait_ms: string | null;
+        }>(`
+          SELECT
+            COUNT(*)::text AS waiting,
+            COALESCE(SUM(EXTRACT(EPOCH FROM clock_timestamp() - query_start) * 1000), 0)::text
+              AS total_wait_ms,
+            COALESCE(MAX(EXTRACT(EPOCH FROM clock_timestamp() - query_start) * 1000), 0)::text
+              AS maximum_wait_ms
+          FROM pg_stat_activity
+          WHERE wait_event_type = 'Lock'
+            AND state = 'active'
+            AND query ILIKE '%FOR UPDATE%'
+            AND query ILIKE '%"changes"%'
+        `);
+        observedWaiters = Number(result.rows[0]?.waiting ?? 0);
+        if (observedWaiters >= voteCount) {
+          lockWaitSample = {
+            totalMs: Number(result.rows[0]?.total_wait_ms ?? 0),
+            averageMs: Number(result.rows[0]?.total_wait_ms ?? 0) / observedWaiters,
+            maximumMs: Number(result.rows[0]?.maximum_wait_ms ?? 0),
+          };
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(observedWaiters).toBe(voteCount);
+
+      await blocker.query("COMMIT");
+      transactionOpen = false;
+      const voteResults = await voteResultsPromise;
+      const elapsedMs = Number(process.hrtime.bigint() - benchmarkStartedAt) / 1_000_000;
+      const statuses = voteResults.map(({ response }) => response.status);
+      expect(statuses).toEqual(Array(voteCount).fill(200));
+
+      const savedApprovals = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.changeId, changeId));
+      expect(savedApprovals).toHaveLength(voteCount);
+      expect(savedApprovals.every(approval => approval.decision === "approved")).toBe(true);
+      expect(savedApprovals.every(approval => approval.decidedAt instanceof Date)).toBe(true);
+      const pendingResult = await appPool.query<{ pending: number }>(`
+        SELECT COUNT(*)::int AS pending
+        FROM "change_approvals"
+        WHERE "change_id" = $1 AND "removed_at" IS NULL
+          AND ("decision" = 'pending' OR "decision" IS NULL)
+      `, [changeId]);
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(pendingResult.rows[0]?.pending).toBe(0);
+      expect(savedChange.status).toBe("approved");
+      expect(savedChange.approvedAt).toBeInstanceOf(Date);
+
+      const requestElapsedMs = voteResults.map(result => result.elapsedMs);
+      console.info("CAB same-change concurrent vote workload", JSON.stringify({
+        voters: voteCount,
+        completedVotes: statuses.filter(status => status === 200).length,
+        elapsedMs,
+        votesPerSecond: voteCount / (elapsedMs / 1000),
+        averageRequestMs: requestElapsedMs.reduce((total, value) => total + value, 0) / voteCount,
+        maximumRequestMs: Math.max(...requestElapsedMs),
+        observedParentLockWaiters: observedWaiters,
+        parentLockWaitMs: lockWaitSample,
+        finalStatus: savedChange.status,
+        pendingCount: pendingResult.rows[0]?.pending,
+      }));
+    } finally {
+      if (transactionOpen) await blocker.query("ROLLBACK");
+      blocker.release();
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+  }, 30_000);
+
   it("rejects a new CAB assignment when the change is already approved", async () => {
     const managerId = randomUUID();
     const existingApproverId = randomUUID();
