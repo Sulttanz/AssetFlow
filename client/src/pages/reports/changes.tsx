@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,10 +7,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   Download, FileSpreadsheet, Printer, GitMerge, Search, CheckCircle2, AlertTriangle, Clock, XCircle,
-  ChevronDown, ChevronUp, Columns3,
+  ChevronDown, ChevronUp, Columns3, Save, Trash2,
 } from "lucide-react";
 import {
   CHANGE_REPORT_EXPORT_FIELDS,
@@ -28,7 +32,7 @@ import {
 } from "@/lib/report-utils";
 import { useReactToPrint } from "react-to-print";
 import Header from "@/components/layout/header";
-import type { ChangeReportRow } from "@shared/schema";
+import type { ChangeReportLayout, ChangeReportRow } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
@@ -122,6 +126,7 @@ const riskColors: Record<string, string> = {
 
 export default function ChangesReport() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -144,14 +149,78 @@ export default function ChangesReport() {
     ...CHANGE_REPORT_EXPORT_PRESETS.Excel,
   ]);
   const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
+  const [selectedLayoutId, setSelectedLayoutId] = useState("none");
+  const [layoutName, setLayoutName] = useState("");
+  const [layoutError, setLayoutError] = useState("");
   const exportInProgress = useRef(false);
   const exportController = useRef<AbortController | null>(null);
   const retryRequest = useRef<ExportRequest | null>(null);
   const printRef = useRef<HTMLDivElement>(null);
+  const layoutQueryKey = ["/api/reports/changes/layouts", user?.id];
+  const {
+    data: savedLayouts = [],
+    isLoading: layoutsLoading,
+    isError: layoutsError,
+  } = useQuery<ChangeReportLayout[]>({
+    queryKey: layoutQueryKey,
+    enabled: Boolean(user?.id),
+    queryFn: async () => {
+      const response = await apiRequest("GET", "/api/reports/changes/layouts");
+      return response.json();
+    },
+  });
+  const refreshLayouts = () => queryClient.invalidateQueries({ queryKey: layoutQueryKey });
+  const createLayout = useMutation({
+    mutationFn: async (name: string) => {
+      const response = await apiRequest("POST", "/api/reports/changes/layouts", {
+        name,
+        fieldKeys: exportFieldKeys,
+      });
+      return response.json() as Promise<ChangeReportLayout>;
+    },
+    onSuccess: async layout => {
+      setSelectedLayoutId(layout.id);
+      setLayoutName(layout.name);
+      setLayoutError("");
+      await refreshLayouts();
+    },
+    onError: error => setLayoutError(error.message || "Unable to save this layout."),
+  });
+  const updateLayout = useMutation({
+    mutationFn: async ({ id, name }: { id: string; name: string }) => {
+      const response = await apiRequest("PUT", `/api/reports/changes/layouts/${encodeURIComponent(id)}`, {
+        name,
+        fieldKeys: exportFieldKeys,
+      });
+      return response.json() as Promise<ChangeReportLayout>;
+    },
+    onSuccess: async layout => {
+      setSelectedLayoutId(layout.id);
+      setLayoutName(layout.name);
+      setLayoutError("");
+      await refreshLayouts();
+    },
+    onError: error => setLayoutError(error.message || "Unable to update this layout."),
+  });
+  const deleteLayout = useMutation({
+    mutationFn: async (id: string) => {
+      await apiRequest("DELETE", `/api/reports/changes/layouts/${encodeURIComponent(id)}`);
+    },
+    onSuccess: async () => {
+      setSelectedLayoutId("none");
+      setLayoutName("");
+      setLayoutError("");
+      await refreshLayouts();
+    },
+    onError: error => setLayoutError(error.message || "Unable to delete this layout."),
+  });
 
   useEffect(() => {
     setPageSize(getSavedPageSize(user?.id));
     setPage(1);
+    setSelectedLayoutId("none");
+    setLayoutName("");
+    setLayoutError("");
   }, [user?.id]);
 
   useEffect(() => {
@@ -480,6 +549,94 @@ export default function ChangesReport() {
                   <div className="mb-3">
                     <p className="text-sm font-medium">Fields in exports</p>
                     <p className="text-xs text-muted-foreground">Select fields and use the arrows to set their order.</p>
+                  </div>
+                  <div className="mb-3 space-y-2 rounded-md border p-2">
+                    <p className="text-xs font-medium">Saved layouts</p>
+                    <Select
+                      value={selectedLayoutId}
+                      onValueChange={id => {
+                        setSelectedLayoutId(id);
+                        setLayoutError("");
+                        if (id === "none") {
+                          setLayoutName("");
+                          return;
+                        }
+                        const layout = savedLayouts.find(item => item.id === id);
+                        if (!layout) return;
+                        setLayoutName(layout.name);
+                        updateExportFieldKeys(() => [...layout.fieldKeys] as ChangeReportExportFieldKey[]);
+                      }}
+                      disabled={layoutsLoading || savedLayouts.length === 0}
+                    >
+                      <SelectTrigger aria-label="Saved export layouts" className="h-9">
+                        <SelectValue placeholder={layoutsLoading ? "Loading layouts…" : "Choose a saved layout"} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">Current field selection</SelectItem>
+                        {savedLayouts.map(layout => (
+                          <SelectItem key={layout.id} value={layout.id}>{layout.name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Input
+                      aria-label="Layout name"
+                      value={layoutName}
+                      maxLength={80}
+                      placeholder="Name this layout"
+                      onChange={event => {
+                        setLayoutName(event.target.value);
+                        setLayoutError("");
+                      }}
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!layoutName.trim() || createLayout.isPending || !user?.id}
+                        onClick={() => createLayout.mutate(layoutName.trim())}
+                      >
+                        <Save className="mr-1 h-3.5 w-3.5" />Save new
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={selectedLayoutId === "none" || !layoutName.trim() || updateLayout.isPending}
+                        onClick={() => updateLayout.mutate({ id: selectedLayoutId, name: layoutName.trim() })}
+                      >
+                        Update
+                      </Button>
+                      <AlertDialog>
+                        <AlertDialogTrigger asChild>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={selectedLayoutId === "none" || deleteLayout.isPending}
+                          >
+                            <Trash2 className="mr-1 h-3.5 w-3.5" />Delete
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>Delete saved layout?</AlertDialogTitle>
+                            <AlertDialogDescription>
+                              This permanently removes “{layoutName}” from your account.
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>Keep layout</AlertDialogCancel>
+                            <AlertDialogAction
+                              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                              onClick={() => deleteLayout.mutate(selectedLayoutId)}
+                            >
+                              Delete layout
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+                    </div>
+                    {layoutsError && <p className="text-xs text-destructive" role="alert">Unable to load saved layouts.</p>}
+                    {layoutError && <p className="text-xs text-destructive" role="alert">{layoutError}</p>}
+                    <p className="text-xs text-muted-foreground">Saved to your account and available wherever you sign in.</p>
                   </div>
                   <div className="mb-3 flex flex-wrap gap-2">
                     {(["Excel", "PDF", "Print"] as const).map(preset => (

@@ -2,6 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { formatDateDisplay, formatDateTime } from "./date-utils";
 import { formatExportValue } from "@shared/date-format";
+import { CHANGE_REPORT_EXPORT_FIELD_KEYS, type ChangeReportExportFieldKey } from "@shared/change-report";
 import type { ChangeReportRow } from "@shared/schema";
 
 export const CHANGE_REPORT_EXPORT_FIELDS = [
@@ -19,9 +20,9 @@ export const CHANGE_REPORT_EXPORT_FIELDS = [
   { key: "scheduledStart", label: "Scheduled Start", width: 16 },
   { key: "scheduledEnd", label: "Scheduled End", width: 16 },
   { key: "createdAt", label: "Created", width: 14 },
-] as const;
+] as const satisfies readonly { key: ChangeReportExportFieldKey; label: string; width: number }[];
 
-export type ChangeReportExportFieldKey = typeof CHANGE_REPORT_EXPORT_FIELDS[number]["key"];
+export { type ChangeReportExportFieldKey };
 
 export interface ChangeReportFilter {
   label: string;

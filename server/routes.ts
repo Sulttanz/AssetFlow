@@ -27,7 +27,7 @@ import {
   insertContractSchema, insertAssetBookingSchema, insertAssetDisposalRecordSchema, insertAssetAuditSessionSchema, insertAssetAuditItemSchema, insertAssetRelationshipSchema, insertAssetRequestSchema,
   insertServiceContractSchema, updateServiceContractSchema, serviceContracts, systemNotifications,
   insertTicketSchema, insertTicketCommentSchema, insertTicketAttachmentSchema,
-  assetAttachments, ticketAttachments, changes, changeBlackouts, changeApprovals, users, employees, employeeAccessRights, employeeOffboardingClearances, auditLogs, assets, assignments, contracts, softwareLicenseAllocations, dropdownOptions,
+  assetAttachments, ticketAttachments, changes, changeBlackouts, changeApprovals, changeReportLayouts, users, employees, employeeAccessRights, employeeOffboardingClearances, auditLogs, assets, assignments, contracts, softwareLicenseAllocations, dropdownOptions,
   incidents, incidentActivities, incidentCatalogItems, insertIncidentCatalogItemSchema, serviceRequestActivities, insertSlaPolicySchema,
   projects, projectManagers, projectTeamMembers, projectTasks, insertProjectSchema, slaPolicies, serviceRequests, insertIncidentSchema, updateIncidentSchema, insertServiceRequestSchema, catalogItems, serviceCatalogItems, roles, userRoles, vendors,
   assignmentGroups, assignmentGroupMembers, insertAssignmentGroupSchema, insertGroupMemberSchema,
@@ -86,6 +86,7 @@ import { registerRiskManagementRoutes } from "./risk-management";
 import { registerSystemUpdateCheckRoute } from "./system-update-check-route";
 import { registerSystemUpdateExecutionRoutes } from "./system-update-execution-route";
 import { registerProfileRoutes } from "./profile-routes";
+import { registerChangeReportLayoutRoutes } from "./change-report-layout-routes";
 import { getServiceRequestMetrics } from "./dashboard-service-requests";
 import { getSignedInPresence } from "./dashboard-presence";
 import { getIncidentMetrics } from "./dashboard-incidents";
@@ -651,6 +652,55 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerPersonnelReportRoute(app);
   registerEnterpriseReportingRoutes(app);
   registerServiceCatalogFulfillmentReportRoute(app);
+  registerChangeReportLayoutRoutes(app, requireAuth, requireModule("itsm"), {
+    list: async userId => db.select({
+      id: changeReportLayouts.id,
+      name: changeReportLayouts.name,
+      fieldKeys: changeReportLayouts.fieldKeys,
+      createdAt: changeReportLayouts.createdAt,
+      updatedAt: changeReportLayouts.updatedAt,
+    }).from(changeReportLayouts)
+      .where(eq(changeReportLayouts.userId, userId))
+      .orderBy(desc(changeReportLayouts.updatedAt), asc(changeReportLayouts.name)),
+    create: async (userId, input) => {
+      const [layout] = await db.insert(changeReportLayouts).values({
+        userId,
+        name: input.name,
+        fieldKeys: input.fieldKeys,
+      }).returning({
+        id: changeReportLayouts.id,
+        name: changeReportLayouts.name,
+        fieldKeys: changeReportLayouts.fieldKeys,
+        createdAt: changeReportLayouts.createdAt,
+        updatedAt: changeReportLayouts.updatedAt,
+      });
+      return layout;
+    },
+    update: async (userId, id, input) => {
+      const [layout] = await db.update(changeReportLayouts).set({
+        name: input.name,
+        fieldKeys: input.fieldKeys,
+        updatedAt: new Date(),
+      }).where(and(
+        eq(changeReportLayouts.id, id),
+        eq(changeReportLayouts.userId, userId),
+      )).returning({
+        id: changeReportLayouts.id,
+        name: changeReportLayouts.name,
+        fieldKeys: changeReportLayouts.fieldKeys,
+        createdAt: changeReportLayouts.createdAt,
+        updatedAt: changeReportLayouts.updatedAt,
+      });
+      return layout ?? null;
+    },
+    remove: async (userId, id) => {
+      const deleted = await db.delete(changeReportLayouts).where(and(
+        eq(changeReportLayouts.id, id),
+        eq(changeReportLayouts.userId, userId),
+      )).returning({ id: changeReportLayouts.id });
+      return deleted.length > 0;
+    },
+  });
 
   await ensureItsmPermissions();
   await ensurePersonaRoles();

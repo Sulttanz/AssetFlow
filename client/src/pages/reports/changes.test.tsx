@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { exportToExcel, exportToPDF, formatDate } from "@/lib/report-utils";
@@ -94,6 +94,7 @@ describe("change report page", () => {
   let failExportPage: number | null;
   let exportPageTwoGate: Promise<void> | null;
   let onExportPageTwoRequest: (() => void) | null;
+  let savedLayouts: Array<{ id: string; name: string; fieldKeys: string[]; createdAt: string; updatedAt: string }>;
 
   beforeEach(() => {
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -105,6 +106,7 @@ describe("change report page", () => {
     failExportPage = null;
     exportPageTwoGate = null;
     onExportPageTwoRequest = null;
+    savedLayouts = [];
     vi.mocked(exportToExcel).mockClear();
     vi.mocked(exportToPDF).mockClear();
     printMock.mockClear();
@@ -116,6 +118,36 @@ describe("change report page", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       requests.push(url);
+      const layoutPath = "/api/reports/changes/layouts";
+      const method = init?.method ?? "GET";
+      if (url === layoutPath && method === "GET") {
+        return { ok: true, json: async () => savedLayouts };
+      }
+      if (url === layoutPath && method === "POST") {
+        const inputLayout = JSON.parse(String(init?.body));
+        const now = new Date().toISOString();
+        const layout = {
+          id: `saved-layout-${savedLayouts.length + 1}`,
+          name: inputLayout.name,
+          fieldKeys: inputLayout.fieldKeys,
+          createdAt: now,
+          updatedAt: now,
+        };
+        savedLayouts = [...savedLayouts, layout];
+        return { ok: true, status: 201, json: async () => layout };
+      }
+      const layoutMatch = url.match(/^\/api\/reports\/changes\/layouts\/([^/]+)$/);
+      if (layoutMatch && method === "PUT") {
+        const inputLayout = JSON.parse(String(init?.body));
+        const layout = savedLayouts.find(item => item.id === layoutMatch[1]);
+        if (!layout) return { ok: false, status: 404, text: async (): Promise<string> => "Not found" };
+        Object.assign(layout, inputLayout);
+        return { ok: true, json: async () => layout };
+      }
+      if (layoutMatch && method === "DELETE") {
+        savedLayouts = savedLayouts.filter(item => item.id !== layoutMatch[1]);
+        return { ok: true, status: 204 };
+      }
       const params = new URL(url, "http://report.test").searchParams;
       const status = params.get("status");
       const type = params.get("type");
@@ -666,6 +698,57 @@ describe("change report page", () => {
     ]);
     returningViewer.unmount();
   });
+
+  it("saves a named field order and reuses it for Excel, PDF, and print", async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(
+      "change-report-export-fields:viewer-1",
+      JSON.stringify(["changeNumber", "title"]),
+    );
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /Choose export fields/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Layout name" }), {
+      target: { value: "CAB summary" },
+    });
+    await user.click(screen.getByRole("button", { name: "Move Title up" }));
+    await user.click(screen.getByRole("button", { name: "Save new" }));
+    await waitFor(() => expect(savedLayouts).toHaveLength(1));
+    expect(savedLayouts[0].fieldKeys).toEqual(["title", "changeNumber"]);
+
+    await user.click(screen.getByRole("combobox", { name: "Saved export layouts" }));
+    await user.click(screen.getByRole("option", { name: "Current field selection" }));
+    await user.click(screen.getByRole("button", { name: "PDF defaults" }));
+    await user.click(screen.getByRole("combobox", { name: "Saved export layouts" }));
+    await user.click(screen.getByRole("option", { name: "CAB summary" }));
+    expect((screen.getByLabelText("Title") as HTMLButtonElement).getAttribute("data-state")).toBe("checked");
+    expect((screen.getByLabelText("Change #") as HTMLButtonElement).getAttribute("data-state")).toBe("checked");
+
+    await user.click(screen.getByRole("button", { name: /Choose export fields/ }));
+    await user.click(screen.getByRole("button", { name: "Excel" }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledOnce());
+    expect(vi.mocked(exportToExcel).mock.calls[0][1].map(column => column.header)).toEqual(["Title", "Change #"]);
+
+    await user.click(screen.getByRole("button", { name: "PDF" }));
+    await waitFor(() => expect(exportToPDF).toHaveBeenCalledOnce());
+    expect(vi.mocked(exportToPDF).mock.calls[0][1]).toEqual(["Title", "Change #"]);
+
+    await user.click(screen.getByRole("button", { name: "Print" }));
+    await waitFor(() => expect(printMock).toHaveBeenCalledOnce());
+    expect(screen.getByRole("columnheader", { name: "Title" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Change #" })).toBeTruthy();
+    await act(async () => printConfig.options?.onAfterPrint("", new Error("Printed")));
+
+    await user.click(screen.getByRole("button", { name: /Choose export fields/ }));
+    await user.clear(screen.getByRole("textbox", { name: "Layout name" }));
+    await user.type(screen.getByRole("textbox", { name: "Layout name" }), "CAB review");
+    await user.click(screen.getByRole("button", { name: "Update" }));
+    await waitFor(() => expect(savedLayouts[0].name).toBe("CAB review"));
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await user.click(screen.getByRole("button", { name: "Delete layout" }));
+    await waitFor(() => expect(savedLayouts).toHaveLength(0));
+  }, 15_000);
 
   it("keeps export membership stable when matching and non-matching filters change between batches", async () => {
     const user = userEvent.setup();

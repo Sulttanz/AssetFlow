@@ -1143,6 +1143,28 @@ export const users = pgTable("users", {
   themePreference: text("theme_preference"),
 });
 
+export const changeReportLayouts = pgTable("change_report_layouts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  name: varchar("name", { length: 80 }).notNull(),
+  fieldKeys: jsonb("field_keys").$type<string[]>().notNull(),
+  createdAt: timestamp("created_at").notNull().default(sql`now()`),
+  updatedAt: timestamp("updated_at").notNull().default(sql`now()`),
+}, table => [
+  uniqueIndex("change_report_layouts_user_name_uidx")
+    .on(table.userId, sql`lower(btrim(${table.name}))`),
+  index("change_report_layouts_user_updated_idx").on(table.userId, table.updatedAt),
+  check("change_report_layouts_field_keys_array_check", sql`jsonb_typeof(${table.fieldKeys}) = 'array'`),
+]);
+
+export const insertChangeReportLayoutSchema = createInsertSchema(changeReportLayouts)
+  .pick({ name: true, fieldKeys: true })
+  .extend({
+    name: z.string().trim().min(1).max(80),
+    fieldKeys: z.array(z.string()).min(1).max(14),
+  });
+export type ChangeReportLayout = typeof changeReportLayouts.$inferSelect;
+
 export const assignmentGroups = pgTable("assignment_groups", {
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
