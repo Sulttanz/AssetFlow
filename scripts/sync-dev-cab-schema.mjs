@@ -256,6 +256,19 @@ async function prepareConcurrentIndexRetry(client, definition) {
       : definition.predicate != null &&
         normalizeSqlExpression(existing.predicate) === normalizeSqlExpression(definition.predicate));
   if (!matchesDefinition) {
+    const relationKind = {
+      r: "table",
+      p: "partitioned table",
+      v: "view",
+      m: "materialized view",
+      f: "foreign table",
+      S: "sequence",
+    }[existing.relkind];
+    if (existing.relkind !== "i") {
+      throw new Error(
+        `Relation ${existing.schema_name}.${definition.indexName} exists as a ${relationKind ?? `database object (relkind ${existing.relkind})`}, not an index; refusing to skip index creation.`,
+      );
+    }
     throw new Error(
       `Index ${existing.schema_name}.${definition.indexName} exists with a different table or definition; refusing to replace it. Found ${JSON.stringify({
         relkind: existing.relkind,

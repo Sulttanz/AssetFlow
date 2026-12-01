@@ -245,12 +245,16 @@ describe("development SQL migration sync", () => {
 
 describe("development SQL migration sync against PostgreSQL", () => {
   it.skipIf(!integrationDatabaseUrl)(
-    "refuses to replace a same-name index on another table or with a different definition",
+    "refuses same-name relations that conflict with a concurrent index migration",
     async () => {
       const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
 
       try {
-        for (const conflict of ["another table", "different definition"] as const) {
+        for (const conflict of [
+          "another table",
+          "different definition",
+          "table named like index",
+        ] as const) {
           const schemaName = `cab_conflicting_idx_${randomUUID().replaceAll("-", "")}`;
           const ledgerSchema = `cab_conflicting_ledger_${randomUUID().replaceAll("-", "")}`;
           const quotedSchema = `"${schemaName}"`;
@@ -285,6 +289,16 @@ describe("development SQL migration sync against PostgreSQL", () => {
             if (conflict === "another table") {
               await client.query(
                 "CREATE INDEX expected_assignment_idx ON other_approvals (change_id, original_approver_id)",
+              );
+            } else if (conflict === "table named like index") {
+              await client.query(`
+                CREATE TABLE expected_assignment_idx (
+                  marker text PRIMARY KEY,
+                  payload text NOT NULL
+                )
+              `);
+              await client.query(
+                "INSERT INTO expected_assignment_idx (marker, payload) VALUES ('keep-me', 'existing table data')",
               );
             } else {
               await client.query(
@@ -325,18 +339,39 @@ describe("development SQL migration sync against PostgreSQL", () => {
               );
               return rows;
             };
+            const captureConflictingTable = async () => {
+              if (conflict !== "table named like index") return null;
+              const { rows: columns } = await client!.query(
+                `SELECT column_name, data_type, is_nullable
+                 FROM information_schema.columns
+                 WHERE table_schema = $1 AND table_name = 'expected_assignment_idx'
+                 ORDER BY ordinal_position`,
+                [schemaName],
+              );
+              const { rows } = await client!.query(
+                `SELECT marker, payload FROM ${quotedSchema}.expected_assignment_idx ORDER BY marker`,
+              );
+              return { columns, rows };
+            };
             const indexBefore = await captureIndex();
             const ledgerBefore = await captureLedger();
+            const conflictingTableBefore = await captureConflictingTable();
             expect(ledgerBefore).toHaveLength(1);
 
-            await expect(
-              applyDevSqlMigrations(client, { directory, ledgerSchema }),
-            ).rejects.toThrow(
-              `Index ${schemaName}.expected_assignment_idx exists with a different table or definition; refusing to replace it.`,
-            );
+            const migration = applyDevSqlMigrations(client, { directory, ledgerSchema });
+            if (conflict === "table named like index") {
+              await expect(migration).rejects.toThrow(
+                `Relation ${schemaName}.expected_assignment_idx exists as a table, not an index; refusing to skip index creation.`,
+              );
+            } else {
+              await expect(migration).rejects.toThrow(
+                `Index ${schemaName}.expected_assignment_idx exists with a different table or definition; refusing to replace it.`,
+              );
+            }
 
             expect(await captureIndex()).toEqual(indexBefore);
             expect(await captureLedger()).toEqual(ledgerBefore);
+            expect(await captureConflictingTable()).toEqual(conflictingTableBefore);
           } finally {
             if (client) {
               await client.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`).catch(() => {});
