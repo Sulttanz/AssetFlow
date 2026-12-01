@@ -396,7 +396,7 @@ describe("user deactivation session revocation", () => {
     }
   });
 
-  it("keeps the account active but invalidates old sessions when the user update fails", async () => {
+  it("releases the account lock after the user update fails following session revocation", async () => {
     const targetSession = await signIn("target");
     const otherEmployeeSession = await signIn("other");
     const adminSession = await signIn("admin");
@@ -418,6 +418,26 @@ describe("user deactivation session revocation", () => {
     expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: targetSession } })).status).toBe(401);
     expect(Array.from(authTestState.sessions.values()).some(saved => saved.passport?.user === "other")).toBe(true);
     expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: otherEmployeeSession } })).status).toBe(200);
+
+    const deactivationClient = authTestState.clients
+      .filter(client => client.query.mock.calls.some(([sql, values]) =>
+        sql.includes("pg_advisory_lock(") && values[0] === "user-session:target"))
+      .at(-1)!;
+    expect(deactivationClient.query).toHaveBeenCalledWith(
+      "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+      ["user-session:target"],
+    );
+    expect(deactivationClient.query).toHaveBeenCalledWith(
+      "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+      ["user-session:target"],
+    );
+    expect(deactivationClient.release).toHaveBeenCalledTimes(1);
+    expect(authTestState.advisoryLocks.has("user-session:target")).toBe(false);
+
+    authTestState.userUpdateError = null;
+    const retry = await setAccountActive(adminSession, false);
+    expect(retry.status).toBe(200);
+    expect(authTestState.users.get("target")?.isActive).toBe(false);
   });
 
   it("releases the account lock and database client when session saving fails", async () => {
