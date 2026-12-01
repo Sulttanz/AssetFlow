@@ -919,6 +919,7 @@ it("keeps CAB alerts paused until module status explicitly enables ITSM", async 
 });
 
 it("reopens the CAB stream promptly after an ITSM-enabled signal", async () => {
+  const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
   const fetchAccess = vi.fn()
     .mockResolvedValueOnce(response(200, { id: "alice", isActive: true }))
     .mockResolvedValueOnce(response(200, [{ key: "itsm", enabled: false }]))
@@ -933,6 +934,12 @@ it("reopens the CAB stream promptly after an ITSM-enabled signal", async () => {
   expect(accessStream.url).toBe("/api/module-settings/events");
   expect(FakeEventSource.instances).toHaveLength(2);
 
+  cabStream.dispatchEvent(new Event("open"));
+  cabStream.dispatchEvent(new Event("cab-change"));
+  accessStream.dispatchEvent(new Event("open"));
+  accessStream.dispatchEvent(new Event("cab-change"));
+  expect(invalidate).not.toHaveBeenCalled();
+
   accessStream.dispatchEvent(new Event("itsm-enabled"));
   await flushAsyncWork();
 
@@ -940,6 +947,12 @@ it("reopens the CAB stream promptly after an ITSM-enabled signal", async () => {
   expect(accessStream.close).toHaveBeenCalledOnce();
   expect(FakeEventSource.instances).toHaveLength(3);
   expect(FakeEventSource.instances[2].url).toBe("/api/changes/events");
+
+  FakeEventSource.instances[2].dispatchEvent(new Event("open"));
+  expect(invalidate.mock.calls.map(([options]) => options?.queryKey)).toEqual([
+    ["/api/changes"],
+    ["/api/alerts"],
+  ]);
 });
 
 it("does not reopen CAB alerts when an access check finishes after sign-out", async () => {
