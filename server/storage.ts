@@ -520,6 +520,8 @@ export class MemStorage implements IStorage {
   private serviceRequests: Map<string, ServiceRequest>;
   private tickets: Map<string, Ticket>;
   private ticketComments: Map<string, TicketComment>;
+  private changes: Map<string, Change>;
+  private changeSequence: number;
   
   // User Management Collections
   private users: Map<string, User>;
@@ -556,6 +558,8 @@ export class MemStorage implements IStorage {
     this.serviceRequests = new Map();
     this.tickets = new Map();
     this.ticketComments = new Map();
+    this.changes = new Map();
+    this.changeSequence = 0;
     
     // Initialize user management collections
     this.users = new Map();
@@ -2892,8 +2896,21 @@ export class MemStorage implements IStorage {
   async updateCatalogItem(_id: string, _i: Partial<InsertCatalogItem>): Promise<CatalogItem | undefined> { return undefined; }
   async deleteCatalogItem(_id: string): Promise<boolean> { return false; }
 
-  // Change Management (MemStorage stubs)
-  async getChanges(): Promise<ChangeWithDetails[]> { return []; }
+  // Change Management (MemStorage)
+  private withChangeDetails(change: Change): ChangeWithDetails {
+    return {
+      ...change,
+      approvals: [],
+      removedApprovals: [],
+      removedApproverIds: [],
+      stages: [],
+    };
+  }
+  async getChanges(): Promise<ChangeWithDetails[]> {
+    return Array.from(this.changes.values())
+      .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0))
+      .map(change => this.withChangeDetails(change));
+  }
   async getChangesPage(_options: { page: number; pageSize: number; search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; requestedById?: string; projectIds?: string[] }): Promise<{ changes: ChangeWithDetails[]; total: number }> { return { changes: [], total: 0 }; }
   async getChangeReportPage(_options: { page: number; pageSize: number; search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; scheduledStartFrom?: Date; scheduledStartToExclusive?: Date; cursorPaging?: boolean; cursorChangeNumber?: string; changeIds?: string[] }): Promise<{ changes: ChangeReportRow[]; total: number }> { return { changes: [], total: 0 }; }
   async getChangeReportMatchingIds(_options: { search?: string; searchType?: boolean; type?: string; status?: string; risk?: string; scheduledStartFrom?: Date; scheduledStartToExclusive?: Date; limit: number }): Promise<{ changeIds: string[]; total: number }> { return { changeIds: [], total: 0 }; }
@@ -2910,12 +2927,15 @@ export class MemStorage implements IStorage {
     approverLabel: string;
     approverAccountStatus: "disabled" | "deleted";
   }>> { return []; }
-  async getChange(_id: string): Promise<ChangeWithDetails | undefined> { return undefined; }
+  async getChange(id: string): Promise<ChangeWithDetails | undefined> {
+    const change = this.changes.get(id);
+    return change ? this.withChangeDetails(change) : undefined;
+  }
   async createChange(change: InsertChange, options?: ChangeSaveOptions): Promise<Change> {
     if (options?.syncTargets) throw new Error("Transactional change targets require database storage");
     const id = randomUUID(); const now = new Date();
-    return {
-      ...change, id, changeNumber: "CHG-000001",
+    const created: Change = {
+      ...change, id, changeNumber: `CHG-${String(++this.changeSequence).padStart(6, "0")}`,
       type: change.type ?? "normal",
       status: change.status ?? "draft",
       priority: change.priority ?? "medium",
@@ -2942,13 +2962,30 @@ export class MemStorage implements IStorage {
       projectId: change.projectId ?? null,
       createdAt: now, updatedAt: now,
     };
+    this.changes.set(id, created);
+    return created;
   }
-  async updateChange(_id: string, _c: Partial<InsertChange>): Promise<Change | undefined> { return undefined; }
+  async updateChange(id: string, change: Partial<InsertChange>): Promise<Change | undefined> {
+    const existing = this.changes.get(id);
+    if (!existing) return undefined;
+    const definedChanges = Object.fromEntries(
+      Object.entries(change).filter(([, value]) => value !== undefined),
+    ) as Partial<InsertChange>;
+    const updated: Change = {
+      ...existing,
+      ...definedChanges,
+      id: existing.id,
+      changeNumber: existing.changeNumber,
+      updatedAt: new Date(),
+    };
+    this.changes.set(id, updated);
+    return updated;
+  }
   async updateChangeWithCabStatusGuard(id: string, change: Partial<InsertChange>, options?: ChangeSaveOptions) {
     if (options?.syncTargets) throw new Error("Transactional change targets require database storage");
     return { change: await this.updateChange(id, change), cabPending: false };
   }
-  async deleteChange(_id: string): Promise<boolean> { return false; }
+  async deleteChange(id: string): Promise<boolean> { return this.changes.delete(id); }
   async getChangeApprovals(_changeId: string): Promise<ChangeApproval[]> { return []; }
   async getAllChangeApprovalRecords(_changeId: string): Promise<ChangeApproval[]> { return []; }
   async createChangeApproval(approval: InsertChangeApproval): Promise<ChangeApproval> {
@@ -3026,6 +3063,7 @@ export class MemStorage implements IStorage {
     this.serviceRequests.clear();
     this.tickets.clear();
     this.ticketComments.clear();
+    this.changes.clear();
     await this.createAuditLog(systemDataResetAudit(actor));
     // Preserve accounts, authorization, settings, sessions and reference data.
     return true;
