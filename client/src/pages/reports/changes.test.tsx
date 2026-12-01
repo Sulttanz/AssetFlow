@@ -95,6 +95,9 @@ describe("change report page", () => {
   let exportPageTwoGate: Promise<void> | null;
   let onExportPageTwoRequest: (() => void) | null;
   let savedLayouts: Array<{ id: string; name: string; fieldKeys: string[]; createdAt: string; updatedAt: string }>;
+  let savedPageSizes: Map<string, unknown>;
+  let pageSizePatchGate: Promise<void> | null;
+  let onPageSizePatchStarted: (() => void) | null;
 
   beforeEach(() => {
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -107,6 +110,9 @@ describe("change report page", () => {
     exportPageTwoGate = null;
     onExportPageTwoRequest = null;
     savedLayouts = [];
+    savedPageSizes = new Map();
+    pageSizePatchGate = null;
+    onPageSizePatchStarted = null;
     vi.mocked(exportToExcel).mockClear();
     vi.mocked(exportToPDF).mockClear();
     printMock.mockClear();
@@ -118,8 +124,35 @@ describe("change report page", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       requests.push(url);
-      const layoutPath = "/api/reports/changes/layouts";
       const method = init?.method ?? "GET";
+      if (url === "/api/profile/preferences") {
+        const userId = authState.userId ?? "";
+        if (method === "GET") {
+          return {
+            ok: true,
+            json: async () => ({
+              themePreference: null,
+              changeReportPageSize: savedPageSizes.get(userId) ?? null,
+            }),
+          };
+        }
+        if (method === "PATCH") {
+          if (pageSizePatchGate) {
+            onPageSizePatchStarted?.();
+            await pageSizePatchGate;
+          }
+          const inputPreference = JSON.parse(String(init?.body));
+          savedPageSizes.set(userId, inputPreference.changeReportPageSize);
+          return {
+            ok: true,
+            json: async () => ({
+              themePreference: null,
+              changeReportPageSize: inputPreference.changeReportPageSize,
+            }),
+          };
+        }
+      }
+      const layoutPath = "/api/reports/changes/layouts";
       if (url === layoutPath && method === "GET") {
         return { ok: true, json: async () => savedLayouts };
       }
@@ -356,9 +389,10 @@ describe("change report page", () => {
       const params = new URL(url, "http://report.test").searchParams;
       return params.get("page") === "1" && params.get("pageSize") === "100";
     })).toBe(true);
+    await waitFor(() => expect(savedPageSizes.get("viewer-1")).toBe(100));
   });
 
-  it("restores the saved page size for the same viewer after returning to the report", async () => {
+  it("restores the saved page size from the account on a fresh report visit", async () => {
     const user = userEvent.setup();
     const { unmount } = render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
 
@@ -366,8 +400,9 @@ describe("change report page", () => {
     await user.click(screen.getByRole("combobox", { name: "Rows per page" }));
     await user.click(screen.getByRole("option", { name: "25" }));
     expect(await screen.findByText("Page 1 of 3")).toBeTruthy();
-    expect(window.localStorage.getItem("change-report-page-size:viewer-1")).toBe("25");
+    await waitFor(() => expect(savedPageSizes.get("viewer-1")).toBe(25));
 
+    window.localStorage.clear();
     unmount();
     queryClient.clear();
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -377,8 +412,8 @@ describe("change report page", () => {
     expect(requests.some(url => new URL(url, "http://report.test").searchParams.get("pageSize") === "25")).toBe(true);
   });
 
-  it.each(["10", "invalid"])("uses the default page size for an unsupported saved value: %s", async (savedValue) => {
-    window.localStorage.setItem("change-report-page-size:viewer-1", savedValue);
+  it.each([10, 75, "invalid"])("uses the default page size for an unsupported account value: %s", async (savedValue) => {
+    savedPageSizes.set("viewer-1", savedValue);
     render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
 
     expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
@@ -387,8 +422,8 @@ describe("change report page", () => {
   });
 
   it("keeps saved page sizes separate for different viewers", async () => {
-    window.localStorage.setItem("change-report-page-size:viewer-1", "25");
-    window.localStorage.setItem("change-report-page-size:viewer-2", "100");
+    savedPageSizes.set("viewer-1", 25);
+    savedPageSizes.set("viewer-2", 100);
     const { rerender } = render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
 
     expect(await screen.findByText("Page 1 of 3")).toBeTruthy();
@@ -399,50 +434,42 @@ describe("change report page", () => {
     expect(requests.some(url => new URL(url, "http://report.test").searchParams.get("pageSize") === "100")).toBe(true);
   });
 
-  it("updates the open report when another tab changes this viewer's page size", async () => {
-    const user = userEvent.setup();
-    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
-
-    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(await screen.findByText("Report change 51")).toBeTruthy();
-    expect(screen.getByText("Page 2 of 2")).toBeTruthy();
-
-    act(() => {
-      window.localStorage.setItem("change-report-page-size:viewer-1", "25");
-      window.dispatchEvent(new StorageEvent("storage", {
-        key: "change-report-page-size:viewer-1",
-        newValue: "25",
-      }));
-    });
-
-    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
-    expect(screen.getByText("Page 1 of 3")).toBeTruthy();
-    expect(requests.some(url => {
-      const params = new URL(url, "http://report.test").searchParams;
-      return params.get("page") === "1" && params.get("pageSize") === "25";
-    })).toBe(true);
-  });
-
-  it("ignores another viewer's page-size storage event", async () => {
-    window.localStorage.setItem("change-report-page-size:viewer-2", "100");
+  it("loads the signed-in account's choice when switching viewers", async () => {
+    savedPageSizes.set("viewer-2", 100);
     const { rerender } = render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
 
     expect(await screen.findByText("Page 1 of 2")).toBeTruthy();
     authState.userId = "viewer-2";
     rerender(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
     expect(await screen.findByText("Page 1 of 1")).toBeTruthy();
-
-    act(() => {
-      window.dispatchEvent(new StorageEvent("storage", {
-        key: "change-report-page-size:viewer-1",
-        newValue: "25",
-      }));
-    });
-
     expect(screen.getByText("Page 1 of 1")).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "Rows per page" }).textContent).toContain("100");
-    expect(requests.some(url => new URL(url, "http://report.test").searchParams.get("pageSize") === "25")).toBe(false);
+    expect(requests.some(url => new URL(url, "http://report.test").searchParams.get("pageSize") === "100")).toBe(true);
+  });
+
+  it("does not send a queued page-size save under a different signed-in account", async () => {
+    const user = userEvent.setup();
+    savedPageSizes.set("viewer-2", 100);
+    let releaseFirstSave!: () => void;
+    pageSizePatchGate = new Promise<void>(resolve => { releaseFirstSave = resolve; });
+    const firstSaveStarted = new Promise<void>(resolve => { onPageSizePatchStarted = resolve; });
+    const { rerender } = render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    const pageSizeSelect = screen.getByRole("combobox", { name: "Rows per page" });
+    await user.click(pageSizeSelect);
+    await user.click(screen.getByRole("option", { name: "25" }));
+    await firstSaveStarted;
+    await user.click(pageSizeSelect);
+    await user.click(screen.getByRole("option", { name: "50" }));
+
+    authState.userId = "viewer-2";
+    rerender(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Page 1 of 1")).toBeTruthy();
+    releaseFirstSave();
+
+    await waitFor(() => expect(savedPageSizes.get("viewer-1")).toBe(25));
+    expect(savedPageSizes.get("viewer-2")).toBe(100);
   });
 
   it("filters scheduled start dates inclusively before pagination and can clear an empty result", async () => {

@@ -36,31 +36,26 @@ import type { ChangeReportLayout, ChangeReportRow } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
+import { useToast } from "@/hooks/use-toast";
 
 const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
 const DEFAULT_PAGE_SIZE = 50;
 const PAGE_SIZE_STORAGE_KEY = "change-report-page-size";
 
-function getSavedPageSize(userId?: string): number {
-  if (!userId || typeof window === "undefined") return DEFAULT_PAGE_SIZE;
-
-  try {
-    const storedPageSize = Number(window.localStorage.getItem(`${PAGE_SIZE_STORAGE_KEY}:${userId}`));
-    return PAGE_SIZE_OPTIONS.includes(storedPageSize as typeof PAGE_SIZE_OPTIONS[number])
-      ? storedPageSize
-      : DEFAULT_PAGE_SIZE;
-  } catch {
-    return DEFAULT_PAGE_SIZE;
-  }
+function normalizePageSize(value: unknown): number | null {
+  const pageSize = Number(value);
+  return PAGE_SIZE_OPTIONS.includes(pageSize as typeof PAGE_SIZE_OPTIONS[number])
+    ? pageSize
+    : null;
 }
 
-function savePageSize(userId: string | undefined, pageSize: number) {
-  if (!userId || !PAGE_SIZE_OPTIONS.includes(pageSize as typeof PAGE_SIZE_OPTIONS[number])) return;
-
+function getLegacySavedPageSize(userId?: string): number {
+  if (!userId || typeof window === "undefined") return DEFAULT_PAGE_SIZE;
   try {
-    window.localStorage.setItem(`${PAGE_SIZE_STORAGE_KEY}:${userId}`, String(pageSize));
+    return normalizePageSize(window.localStorage.getItem(`${PAGE_SIZE_STORAGE_KEY}:${userId}`))
+      ?? DEFAULT_PAGE_SIZE;
   } catch {
-    // The report remains usable when browser storage is unavailable.
+    return DEFAULT_PAGE_SIZE;
   }
 }
 
@@ -127,6 +122,7 @@ const riskColors: Record<string, string> = {
 export default function ChangesReport() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -135,7 +131,11 @@ export default function ChangesReport() {
   const [scheduledStartFrom, setScheduledStartFrom] = useState("");
   const [scheduledStartTo, setScheduledStartTo] = useState("");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(() => getSavedPageSize(user?.id));
+  const [pageSize, setPageSize] = useState(() => getLegacySavedPageSize(user?.id));
+  const pageSizeSaveQueue = useRef(Promise.resolve());
+  const activePageSizeUserId = useRef(user?.id);
+  activePageSizeUserId.current = user?.id;
+  const migratedLegacyPreferenceUser = useRef<string | null>(null);
   const [exportFieldPreference, setExportFieldPreference] = useState(() => ({
     userId: user?.id,
     fieldKeys: getSavedChangeReportExportFieldKeys(user?.id),
@@ -157,6 +157,15 @@ export default function ChangesReport() {
   const retryRequest = useRef<ExportRequest | null>(null);
   const printRef = useRef<HTMLDivElement>(null);
   const layoutQueryKey = ["/api/reports/changes/layouts", user?.id];
+  const pageSizePreferenceKey = ["/api/profile/preferences", user?.id];
+  const pageSizePreferenceQuery = useQuery<{ changeReportPageSize?: unknown }>({
+    queryKey: pageSizePreferenceKey,
+    enabled: Boolean(user?.id),
+    queryFn: async () => {
+      const response = await apiRequest("GET", "/api/profile/preferences");
+      return response.json();
+    },
+  });
   const {
     data: savedLayouts = [],
     isLoading: layoutsLoading,
@@ -170,6 +179,40 @@ export default function ChangesReport() {
     },
   });
   const refreshLayouts = () => queryClient.invalidateQueries({ queryKey: layoutQueryKey });
+  const savePageSizePreference = useMutation({
+    mutationFn: ({ userId, pageSize: nextPageSize }: { userId: string; pageSize: number }) => {
+      const pending = pageSizeSaveQueue.current.then(async () => {
+        if (activePageSizeUserId.current !== userId) {
+          return { changeReportPageSize: nextPageSize, skipped: true };
+        }
+        const response = await apiRequest("PATCH", "/api/profile/preferences", {
+          changeReportPageSize: nextPageSize,
+        });
+        const preferences = await response.json() as { changeReportPageSize: number };
+        return { ...preferences, skipped: false };
+      });
+      pageSizeSaveQueue.current = pending.then(() => undefined, () => undefined);
+      return pending;
+    },
+    onSuccess: (result, variables) => {
+      if (result.skipped || activePageSizeUserId.current !== variables.userId) return;
+      const userPreferenceKey = ["/api/profile/preferences", variables.userId];
+      queryClient.setQueryData(userPreferenceKey, (current: { changeReportPageSize?: unknown } | undefined) => {
+        if (normalizePageSize(current?.changeReportPageSize) !== null
+          && current?.changeReportPageSize !== result.changeReportPageSize) return current;
+        return { ...current, changeReportPageSize: result.changeReportPageSize };
+      });
+    },
+    onError: (_error, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/profile/preferences", variables.userId] });
+      if (activePageSizeUserId.current !== variables.userId) return;
+      toast({
+        title: "Could not save page size",
+        description: "Your choice could not be saved to your account. It may reset when you reopen the report.",
+        variant: "destructive",
+      });
+    },
+  });
   const createLayout = useMutation({
     mutationFn: async (name: string) => {
       const response = await apiRequest("POST", "/api/reports/changes/layouts", {
@@ -216,30 +259,37 @@ export default function ChangesReport() {
   });
 
   useEffect(() => {
-    setPageSize(getSavedPageSize(user?.id));
+    if (!user?.id) {
+      setPageSize(DEFAULT_PAGE_SIZE);
+      setPage(1);
+      return;
+    }
+    if (!pageSizePreferenceQuery.isFetched) return;
+
     setPage(1);
+    const savedPageSize = normalizePageSize(pageSizePreferenceQuery.data?.changeReportPageSize);
+    if (savedPageSize !== null) {
+      setPageSize(savedPageSize);
+      migratedLegacyPreferenceUser.current = user.id;
+      return;
+    }
+    if (pageSizePreferenceQuery.isError) {
+      setPageSize(DEFAULT_PAGE_SIZE);
+      return;
+    }
+
+    const legacyPageSize = getLegacySavedPageSize(user.id);
+    setPageSize(legacyPageSize);
+    if (legacyPageSize !== DEFAULT_PAGE_SIZE && migratedLegacyPreferenceUser.current !== user.id) {
+      migratedLegacyPreferenceUser.current = user.id;
+      savePageSizePreference.mutate({ userId: user.id, pageSize: legacyPageSize });
+    }
+  }, [pageSizePreferenceQuery.data, pageSizePreferenceQuery.isError, pageSizePreferenceQuery.isFetched, user?.id]);
+
+  useEffect(() => {
     setSelectedLayoutId("none");
     setLayoutName("");
     setLayoutError("");
-  }, [user?.id]);
-
-  useEffect(() => {
-    if (!user?.id || typeof window === "undefined") return;
-
-    const storageKey = `${PAGE_SIZE_STORAGE_KEY}:${user.id}`;
-    const syncPageSize = (event: StorageEvent) => {
-      if (event.key !== storageKey) return;
-
-      const storedPageSize = Number(event.newValue);
-      const nextPageSize = PAGE_SIZE_OPTIONS.includes(storedPageSize as typeof PAGE_SIZE_OPTIONS[number])
-        ? storedPageSize
-        : DEFAULT_PAGE_SIZE;
-      setPageSize(nextPageSize);
-      setPage(1);
-    };
-
-    window.addEventListener("storage", syncPageSize);
-    return () => window.removeEventListener("storage", syncPageSize);
   }, [user?.id]);
 
   useEffect(() => {
@@ -265,10 +315,14 @@ export default function ChangesReport() {
     return () => clearTimeout(timer);
   }, [search, debouncedSearch]);
 
+  const activePageSize = pageSizePreferenceQuery.isError
+    ? DEFAULT_PAGE_SIZE
+    : normalizePageSize(pageSizePreferenceQuery.data?.changeReportPageSize) ?? pageSize;
   const { data: report, isLoading, isFetching, isError } = useQuery<ChangeReportPage>({
-    queryKey: ["/api/reports/changes", page, pageSize, debouncedSearch, statusFilter, typeFilter, riskFilter, scheduledStartFrom, scheduledStartTo],
+    queryKey: ["/api/reports/changes", page, activePageSize, debouncedSearch, statusFilter, typeFilter, riskFilter, scheduledStartFrom, scheduledStartTo],
+    enabled: !user?.id || pageSizePreferenceQuery.isFetched,
     queryFn: async () => {
-      const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+      const params = new URLSearchParams({ page: String(page), pageSize: String(activePageSize) });
       if (debouncedSearch) params.set("search", debouncedSearch);
       if (statusFilter !== "all") params.set("status", statusFilter);
       if (typeFilter !== "all") params.set("type", typeFilter);
@@ -303,7 +357,7 @@ export default function ChangesReport() {
   const records = report?.changes ?? [];
   const filtered = records;
   const total = report?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const totalPages = Math.max(1, Math.ceil(total / activePageSize));
   const summary = report?.summary ?? {
     total: 0, draft: 0, submitted: 0, approved: 0, rejected: 0,
     inProgress: 0, completed: 0, emergency: 0,
@@ -873,11 +927,17 @@ export default function ChangesReport() {
             </label>
             <div className="flex items-center gap-2">
               <span className="text-sm text-muted-foreground whitespace-nowrap">Rows per page</span>
-              <Select value={String(pageSize)} onValueChange={(value) => {
+              <Select value={String(activePageSize)} onValueChange={(value) => {
                 const nextPageSize = Number(value);
                 if (!PAGE_SIZE_OPTIONS.includes(nextPageSize as typeof PAGE_SIZE_OPTIONS[number])) return;
                 setPageSize(nextPageSize);
-                savePageSize(user?.id, nextPageSize);
+                if (user?.id) {
+                  queryClient.setQueryData(pageSizePreferenceKey, (current: { changeReportPageSize?: unknown } | undefined) => ({
+                    ...current,
+                    changeReportPageSize: nextPageSize,
+                  }));
+                  savePageSizePreference.mutate({ userId: user.id, pageSize: nextPageSize });
+                }
                 setPage(1);
               }}>
                 <SelectTrigger className="w-[100px]" aria-label="Rows per page"><SelectValue /></SelectTrigger>
@@ -898,7 +958,7 @@ export default function ChangesReport() {
           <p className="text-sm text-muted-foreground mb-3">
             Showing <span className="font-medium">{printChanges
               ? `${printChanges.length}`
-              : total === 0 ? "0" : `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)}`}</span> of{" "}
+              : total === 0 ? "0" : `${(page - 1) * activePageSize + 1}–${Math.min(page * activePageSize, total)}`}</span> of{" "}
             <span className="font-medium">{total}</span> matching changes
           </p>
           {printChanges && printFilters.length > 0 && (

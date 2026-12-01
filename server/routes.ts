@@ -875,6 +875,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         status: user.isActive === false ? "Inactive" : "Active",
         roleLabels: userRoles.map(role => getRoleDisplayName(role.name)),
         themePreference: user.themePreference ?? null,
+        changeReportPageSize: user.changeReportPageSize ?? null,
       };
     },
     updateProfile: async (userId, fields) => {
@@ -902,6 +903,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         status: updated.isActive === false ? "Inactive" : "Active",
         roleLabels: userRoles.map(role => getRoleDisplayName(role.name)),
         themePreference: updated.themePreference ?? null,
+        changeReportPageSize: updated.changeReportPageSize ?? null,
       };
     },
     updateThemePreference: async (userId, themePreference) => {
@@ -919,6 +921,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
         status: updated.isActive === false ? "Inactive" : "Active",
         roleLabels: (await storage.getUserRoles(userId)).map(role => getRoleDisplayName(role.name)),
         themePreference: updated.themePreference ?? null,
+        changeReportPageSize: updated.changeReportPageSize ?? null,
+      };
+    },
+    updateChangeReportPageSize: async (userId, changeReportPageSize) => {
+      const updated = await storage.updateUser(userId, { changeReportPageSize });
+      if (!updated) return null;
+      return {
+        id: updated.id,
+        username: updated.username,
+        email: updated.email ?? "",
+        firstName: updated.firstName,
+        lastName: updated.lastName,
+        phone: updated.phone ?? null,
+        jobTitle: updated.jobTitle ?? null,
+        department: "",
+        status: updated.isActive === false ? "Inactive" : "Active",
+        roleLabels: (await storage.getUserRoles(userId)).map(role => getRoleDisplayName(role.name)),
+        themePreference: updated.themePreference ?? null,
+        changeReportPageSize: updated.changeReportPageSize ?? null,
       };
     },
     changePassword: async (userId, currentPassword, newPassword) => {
@@ -946,6 +967,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     auditThemePreference: async (req, before, after) => {
       await logAudit(req.user?.id, "UPDATE", "users", req.user.id, req.user.username,
         { themePreference: before }, { themePreference: after }, req);
+    },
+    auditChangeReportPageSize: async (req, before, after) => {
+      await logAudit(req.user?.id, "UPDATE", "users", req.user.id, req.user.username,
+        { changeReportPageSize: before }, { changeReportPageSize: after }, req);
     },
   });
 

@@ -16,6 +16,7 @@ export type SelfProfileView = SelfProfileFields & {
   status: string;
   roleLabels: string[];
   themePreference: string | null;
+  changeReportPageSize: number | null;
 };
 
 const optionalContact = (maxLength: number) => z.preprocess(
@@ -58,6 +59,10 @@ export type ProfileRouteServices = {
     userId: string,
     theme: "daylight" | "hybrid-navy" | "midnight",
   ) => Promise<SelfProfileView | null>;
+  updateChangeReportPageSize: (
+    userId: string,
+    pageSize: number,
+  ) => Promise<SelfProfileView | null>;
   changePassword: (
     userId: string,
     currentPassword: string,
@@ -73,6 +78,11 @@ export type ProfileRouteServices = {
     request: any,
     before: string | null,
     after: string | null,
+  ) => Promise<void>;
+  auditChangeReportPageSize?: (
+    request: any,
+    before: number | null,
+    after: number | null,
   ) => Promise<void>;
 };
 
@@ -96,6 +106,15 @@ export function registerProfileRoutes(
   const themePreferenceSchema = z.object({
     themePreference: z.enum(["daylight", "hybrid-navy", "midnight"]),
   }).strict();
+  const pageSizePreferenceSchema = z.object({
+    changeReportPageSize: z.union([z.literal(25), z.literal(50), z.literal(100)]),
+  }).strict();
+  const preferencesUpdateSchema = z.object({
+    themePreference: themePreferenceSchema.shape.themePreference.optional(),
+    changeReportPageSize: pageSizePreferenceSchema.shape.changeReportPageSize.optional(),
+  }).strict().refine(preferences =>
+    (preferences.themePreference !== undefined) !== (preferences.changeReportPageSize !== undefined),
+  );
 
   app.get("/api/profile/preferences", requireAuth, async (req: any, res) => {
     try {
@@ -103,7 +122,10 @@ export function registerProfileRoutes(
       if (!userId) return res.status(401).json({ message: "Authentication required" });
       const profile = await services.getProfile(userId);
       if (!profile) return res.status(404).json({ message: "Account not found" });
-      return res.json({ themePreference: profile.themePreference });
+      return res.json({
+        themePreference: profile.themePreference,
+        changeReportPageSize: profile.changeReportPageSize,
+      });
     } catch (error) {
       console.error("Failed to load user preferences:", error);
       return res.status(500).json({ message: "Unable to load your preferences right now." });
@@ -114,19 +136,29 @@ export function registerProfileRoutes(
     try {
       const userId = authenticatedUserId(req);
       if (!userId) return res.status(401).json({ message: "Authentication required" });
-      const parsed = themePreferenceSchema.safeParse(req.body);
+      const parsed = preferencesUpdateSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({
-          message: "Choose a supported appearance theme.",
+          message: "Choose a supported appearance theme or change report page size.",
           errors: parsed.error.issues,
         });
       }
       const before = await services.getProfile(userId);
       if (!before) return res.status(404).json({ message: "Account not found" });
-      const after = await services.updateThemePreference(userId, parsed.data.themePreference);
+      const after = parsed.data.themePreference !== undefined
+        ? await services.updateThemePreference(userId, parsed.data.themePreference)
+        : await services.updateChangeReportPageSize(userId, parsed.data.changeReportPageSize!);
       if (!after) return res.status(404).json({ message: "Account not found" });
-      await services.auditThemePreference?.(req, before.themePreference, after.themePreference);
-      return res.json({ themePreference: after.themePreference });
+      if (parsed.data.themePreference !== undefined) {
+        await services.auditThemePreference?.(req, before.themePreference, after.themePreference);
+      }
+      if (parsed.data.changeReportPageSize !== undefined) {
+        await services.auditChangeReportPageSize?.(req, before.changeReportPageSize, after.changeReportPageSize);
+      }
+      return res.json({
+        themePreference: after.themePreference,
+        changeReportPageSize: after.changeReportPageSize,
+      });
     } catch (error) {
       console.error("Failed to save user preferences:", error);
       return res.status(500).json({ message: "Unable to save your preferences right now." });

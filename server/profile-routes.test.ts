@@ -19,6 +19,7 @@ const baseProfile: SelfProfileView = {
   status: "Active",
   roleLabels: ["End User"],
   themePreference: null,
+  changeReportPageSize: null,
 };
 
 describe("self profile routes", () => {
@@ -39,6 +40,7 @@ describe("self profile routes", () => {
     const auditProfileUpdate = vi.fn();
     const auditPasswordChange = vi.fn();
     const auditThemePreference = vi.fn();
+    const auditChangeReportPageSize = vi.fn();
     const app = express();
     app.use(express.json());
     const requireAuth: express.RequestHandler = (req, res, next) => {
@@ -59,6 +61,11 @@ describe("self profile routes", () => {
         profile = { ...profile, themePreference };
         return profile;
       },
+      updateChangeReportPageSize: async (userId, changeReportPageSize) => {
+        if (userId !== profile.id) return null;
+        profile = { ...profile, changeReportPageSize };
+        return profile;
+      },
       changePassword: async (userId, currentPassword, newPassword) => {
         if (userId !== profile.id) return "not_found";
         if (currentPassword !== "current-password") return "invalid_current_password";
@@ -68,6 +75,7 @@ describe("self profile routes", () => {
       auditProfileUpdate,
       auditPasswordChange,
       auditThemePreference,
+      auditChangeReportPageSize,
     });
     server = app.listen(0);
     await new Promise<void>((resolve) => server!.once("listening", resolve));
@@ -81,7 +89,7 @@ describe("self profile routes", () => {
         ...(init.headers ?? {}),
       },
     });
-    return { request, auditProfileUpdate, auditPasswordChange, auditThemePreference, changedPasswords };
+    return { request, auditProfileUpdate, auditPasswordChange, auditThemePreference, auditChangeReportPageSize, changedPasswords };
   }
 
   it("requires authentication and serves only the current account profile", async () => {
@@ -159,7 +167,7 @@ describe("self profile routes", () => {
   });
 
   it("stores only a valid per-user theme preference and audits the change", async () => {
-    const { request, auditThemePreference } = await startApi();
+    const { request, auditThemePreference, auditChangeReportPageSize } = await startApi();
     expect((await request("/api/profile/preferences")).status).toBe(401);
     const response = await request("/api/profile/preferences", {
       method: "PATCH",
@@ -167,7 +175,7 @@ describe("self profile routes", () => {
       body: JSON.stringify({ themePreference: "hybrid-navy" }),
     });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ themePreference: "hybrid-navy" });
+    expect(await response.json()).toEqual({ themePreference: "hybrid-navy", changeReportPageSize: null });
     expect(auditThemePreference).toHaveBeenCalledWith(expect.anything(), null, "hybrid-navy");
 
     const invalid = await request("/api/profile/preferences", {
@@ -176,6 +184,39 @@ describe("self profile routes", () => {
       body: JSON.stringify({ themePreference: "os-default" }),
     });
     expect(invalid.status).toBe(400);
+
+    const savedPageSize = await request("/api/profile/preferences", {
+      method: "PATCH",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({ changeReportPageSize: 25 }),
+    });
+    expect(savedPageSize.status).toBe(200);
+    expect(await savedPageSize.json()).toEqual({
+      themePreference: "hybrid-navy",
+      changeReportPageSize: 25,
+    });
+    expect(auditChangeReportPageSize).toHaveBeenCalledWith(expect.anything(), null, 25);
+    expect(await (await request("/api/profile/preferences", {
+      headers: { "x-user-id": "user-1" },
+    })).json()).toEqual({
+      themePreference: "hybrid-navy",
+      changeReportPageSize: 25,
+    });
+
+    for (const unsupported of [10, 75, 101, "25"]) {
+      const invalidPageSize = await request("/api/profile/preferences", {
+        method: "PATCH",
+        headers: { "x-user-id": "user-1" },
+        body: JSON.stringify({ changeReportPageSize: unsupported }),
+      });
+      expect(invalidPageSize.status).toBe(400);
+    }
+    const conflictingPreferences = await request("/api/profile/preferences", {
+      method: "PATCH",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({ themePreference: "daylight", changeReportPageSize: 100 }),
+    });
+    expect(conflictingPreferences.status).toBe(400);
   });
 
   it("allows authenticated personas to use only the signed-in profile endpoints", () => {

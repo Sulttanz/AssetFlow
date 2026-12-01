@@ -1141,6 +1141,7 @@ export const users = pgTable("users", {
   twoFactorEnabled: boolean("two_factor_enabled").default(false),
   twoFactorSecret: text("two_factor_secret"),
   themePreference: text("theme_preference"),
+  changeReportPageSize: integer("change_report_page_size"),
 });
 
 export const changeReportLayouts = pgTable("change_report_layouts", {

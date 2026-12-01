@@ -2357,6 +2357,7 @@ export class MemStorage implements IStorage {
       twoFactorEnabled: user.twoFactorEnabled ?? false,
       twoFactorSecret: user.twoFactorSecret ?? null,
       themePreference: user.themePreference ?? null,
+      changeReportPageSize: user.changeReportPageSize ?? null,
     };
     this.users.set(id, newUser);
     return newUser;

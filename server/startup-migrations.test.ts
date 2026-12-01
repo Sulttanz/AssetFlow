@@ -118,6 +118,12 @@ describe("on-prem startup migrations", () => {
     expect(migration).toMatch(/CREATE INDEX IF NOT EXISTS service_requests_requested_for_employee_idx/i);
   });
 
+  it("accepts the additive change report page-size preference", async () => {
+    const migration = await readFile("migrations/onprem/20261224_change_report_page_size_preference.sql", "utf8");
+    expect(() => assertAdditiveMigration(migration, "20261224_change_report_page_size_preference.sql")).not.toThrow();
+    expect(migration).toMatch(/ALTER TABLE users\s+ADD COLUMN IF NOT EXISTS change_report_page_size integer/i);
+  });
+
   it("reports a blocked migration with a credential-safe startup failure signal", async () => {
     tempDirectory = await mkdtemp(path.join(os.tmpdir(), "onprem-migration-failure-test-"));
     const filename = "20261208_blocked_upgrade.sql";
