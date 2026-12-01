@@ -1239,6 +1239,38 @@ describe("change report page", () => {
     }
   });
 
+  it.each(["Excel", "PDF"])("shows a retry when %s generation fails after all rows load", async exportType => {
+    const user = userEvent.setup();
+    const generationError = new Error(`${exportType} generation failed.`);
+    if (exportType === "Excel") {
+      vi.mocked(exportToExcel).mockRejectedValueOnce(generationError);
+    } else {
+      vi.mocked(exportToPDF).mockImplementationOnce(() => {
+        throw generationError;
+      });
+    }
+
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: exportType }));
+
+    const errorNotice = await screen.findByRole("alert");
+    expect(errorNotice.textContent).toContain(`${exportType} report failed: ${generationError.message}`);
+    expect(within(errorNotice).getByRole("button", { name: `Retry ${exportType}` })).toBeTruthy();
+    expect(screen.queryByText(`${exportType} report is ready.`)).toBeNull();
+    expect(requests.some(url =>
+      new URL(url, "http://report.test").searchParams.has("exportChangeIds"),
+    )).toBe(true);
+
+    await user.click(within(errorNotice).getByRole("button", { name: `Retry ${exportType}` }));
+    await waitFor(() => {
+      if (exportType === "Excel") expect(exportToExcel).toHaveBeenCalledTimes(2);
+      if (exportType === "PDF") expect(exportToPDF).toHaveBeenCalledTimes(2);
+    });
+    expect(await screen.findByText(`${exportType} report is ready.`)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it.each(["Excel", "PDF", "Print"])("stops oversized %s exports before loading change rows", async exportType => {
     reportRows = Array.from({ length: CHANGE_REPORT_EXPORT_MAX_ROWS + 1 }, (_, index) => ({
       id: `large-change-${index + 1}`,
