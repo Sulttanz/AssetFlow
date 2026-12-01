@@ -577,29 +577,44 @@ describe("CAB route notifications across signed-in sessions", () => {
     }
   });
 
-  it.each(["expired", "missing"] as const)("closes a stream when its shared lease is %s", async leaseState => {
+  it.each(["expired", "missing"] as const)(
+    "closes only the stream whose shared lease is %s and keeps its sibling receiving CAB events",
+    async leaseState => {
     const realSetTimeout = setTimeout;
     const timeoutSpy = vi.spyOn(global, "setTimeout").mockImplementation(
       ((callback: (...args: any[]) => void, delay?: number, ...args: any[]) =>
         realSetTimeout(callback, delay === 25_000 ? 10 : delay, ...args)) as typeof setTimeout,
     );
+    let siblingStream: Awaited<ReturnType<typeof openStream>> | undefined;
     try {
-      const cookie = await login("alice");
-      const stream = await openStream(cookie);
-      const lease = cabLeases.find(item => item.userId === "alice");
-      expect(lease).toBeDefined();
-      if (leaseState === "expired") {
-        lease!.expiresAt = new Date(Date.now() - 1);
-      } else {
-        cabLeases.splice(cabLeases.indexOf(lease!), 1);
-      }
+        const cookie = await login("alice");
+        const stream = await openStream(cookie);
+        siblingStream = await openStream(cookie);
+        const [lease] = cabLeases.filter(item => item.userId === "alice");
+        expect(lease).toBeDefined();
+        expect(cabLeases.filter(item => item.userId === "alice")).toHaveLength(2);
+        if (leaseState === "expired") {
+          lease!.expiresAt = new Date(Date.now() - 1);
+        } else {
+          cabLeases.splice(cabLeases.indexOf(lease!), 1);
+        }
 
-      await Promise.race([
-        stream.closed,
-        new Promise((_, reject) => realSetTimeout(() => reject(new Error("CAB stream with an invalid lease stayed open")), 1000)),
-      ]);
-      expect(leaseQuery).toHaveBeenCalled();
+        await Promise.race([
+          stream.closed,
+          new Promise((_, reject) => realSetTimeout(() => reject(new Error("CAB stream with an invalid lease stayed open")), 1000)),
+        ]);
+        let siblingClosed = false;
+        void siblingStream.closed.then(() => { siblingClosed = true; });
+        expect(siblingClosed).toBe(false);
+
+        await publishCabChange();
+        await siblingStream.next();
+        expect(siblingStream.count).toBe(1);
+        expect(siblingClosed).toBe(false);
+        expect(leaseQuery).toHaveBeenCalled();
     } finally {
+      siblingStream?.abort();
+      if (siblingStream) await siblingStream.closed;
       timeoutSpy.mockRestore();
     }
   });
