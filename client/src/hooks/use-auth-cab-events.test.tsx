@@ -555,6 +555,70 @@ it("keeps a protected page available through a temporary session-check outage an
   expect(screen.queryByText("Sign-in page")).toBeNull();
 });
 
+it("deduplicates session checks when focus and visibility return together", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  let resolveFirstCheck!: (value: Response) => void;
+  let resolveSecondCheck!: (value: Response) => void;
+  const fetchSession = vi.fn()
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+      resolveFirstCheck = resolve;
+    }))
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+      resolveSecondCheck = resolve;
+    }));
+  vi.stubGlobal("fetch", fetchSession);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "private page data" });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <ProtectedRoute path="/" component={PrivatePage} />
+        <Route path="/auth"><div>Sign-in page</div></Route>
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await waitFor(() => expect(fetchSession).toHaveBeenCalledTimes(1));
+
+  expect(queryClient.getQueryData(["/api/user"])).toEqual({ id: "alice", isActive: true });
+  expect(screen.getByText("private page data")).toBeTruthy();
+  expect(screen.queryByText("Sign-in page")).toBeNull();
+
+  await act(async () => {
+    resolveFirstCheck(response(200, { id: "alice", isActive: true, username: "alice" }));
+    await flushAsyncWork();
+  });
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+  expect(queryClient.getQueryData(["/api/user"])).toEqual({
+    id: "alice",
+    isActive: true,
+    username: "alice",
+  });
+  expect(screen.getByText("private page data")).toBeTruthy();
+  expect(screen.queryByText("Sign-in page")).toBeNull();
+
+  act(() => window.dispatchEvent(new Event("focus")));
+  await waitFor(() => expect(fetchSession).toHaveBeenCalledTimes(2));
+
+  await act(async () => {
+    resolveSecondCheck(response(200, { id: "alice", isActive: true, username: "alice" }));
+    await flushAsyncWork();
+  });
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+  expect(fetchSession).toHaveBeenCalledTimes(2);
+  expect(queryClient.getQueryData(["/api/private"])).toEqual({ secret: "private page data" });
+  expect(screen.getByText("private page data")).toBeTruthy();
+  expect(screen.queryByText("Sign-in page")).toBeNull();
+});
+
 it.each([
   {
     name: "keeps the protected page usable after recovery",
