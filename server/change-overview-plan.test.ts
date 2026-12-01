@@ -150,6 +150,118 @@ describe("CAB overview pending count plan", () => {
     }
   });
 
+  it.skipIf(!databaseIntegrationEnabled)("rolls back a failed concurrent CAB vote batch without losing other writers", async () => {
+    if (!plannerPool) throw new Error("CAB overview planner database was not initialized");
+
+    const table = "cab_vote_batch_failure";
+    const writerCount = 8;
+    const votesPerWriter = 8;
+    const blocker = await plannerPool.connect();
+    const clients = await Promise.all(
+      Array.from({ length: writerCount }, () => plannerPool!.connect()),
+    );
+    let lockHeld = false;
+    let workerPromises: Promise<void>[] = [];
+
+    try {
+      await plannerPool.query(`
+        CREATE TABLE ${table} (id text PRIMARY KEY, writer_no int NOT NULL, decision text NOT NULL);
+        INSERT INTO ${table} (id, writer_no, decision)
+        SELECT
+          'batch-' || lpad(writer_no::text, 2, '0') || '-' || lpad(vote_no::text, 2, '0'),
+          writer_no,
+          'pending'
+        FROM generate_series(0, ${writerCount - 1}) AS writers(writer_no)
+        CROSS JOIN generate_series(1, ${votesPerWriter}) AS votes(vote_no);
+        CREATE FUNCTION "${schema}".fail_final_vote_in_batch() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          IF OLD.id = 'batch-00-${String(votesPerWriter).padStart(2, "0")}' THEN
+            RAISE EXCEPTION 'simulated CAB batch writer failure';
+          END IF;
+          RETURN NEW;
+        END
+        $$;
+        CREATE TRIGGER fail_final_vote_in_batch
+        BEFORE UPDATE OF decision ON ${table}
+        FOR EACH ROW EXECUTE FUNCTION "${schema}".fail_final_vote_in_batch();
+      `);
+
+      await blocker.query("SELECT pg_advisory_lock($1, $2)", [269, 1]);
+      lockHeld = true;
+      workerPromises = clients.map(async (client, writer) => {
+        await client.query("BEGIN");
+        try {
+          await client.query("SELECT pg_advisory_xact_lock_shared($1, $2)", [269, 1]);
+          for (let vote = 1; vote <= votesPerWriter; vote += 1) {
+            const id = `batch-${String(writer).padStart(2, "0")}-${String(vote).padStart(2, "0")}`;
+            await client.query(`UPDATE ${table} SET decision = 'approved' WHERE id = $1`, [id]);
+          }
+          await client.query("COMMIT");
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        }
+      });
+
+      const lockWaitDeadline = Date.now() + 10_000;
+      let waitingWriters = 0;
+      while (Date.now() < lockWaitDeadline) {
+        const result = await plannerPool.query<{ waiting: number }>(`
+          SELECT count(*)::int AS waiting
+          FROM pg_stat_activity
+          WHERE wait_event_type = 'Lock'
+            AND query ILIKE '%pg_advisory_xact_lock_shared%'
+        `);
+        waitingWriters = Number(result.rows[0]?.waiting ?? 0);
+        if (waitingWriters === writerCount) break;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(waitingWriters).toBe(writerCount);
+
+      await blocker.query("SELECT pg_advisory_unlock($1, $2)", [269, 1]);
+      lockHeld = false;
+      const results = await Promise.allSettled(workerPromises);
+      expect(results.filter(result => result.status === "fulfilled")).toHaveLength(writerCount - 1);
+      const failed = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+      expect(failed).toHaveLength(1);
+      expect(String(failed[0]?.reason)).toContain("simulated CAB batch writer failure");
+
+      const counts = await plannerPool.query<{
+        writer_no: number;
+        approved: number;
+        pending: number;
+      }>(`
+        SELECT
+          writer_no,
+          count(*) FILTER (WHERE decision = 'approved')::int AS approved,
+          count(*) FILTER (WHERE decision = 'pending')::int AS pending
+        FROM ${table}
+        GROUP BY writer_no
+        ORDER BY writer_no
+      `);
+      expect(counts.rows).toEqual([
+        { writer_no: 0, approved: 0, pending: votesPerWriter },
+        ...Array.from({ length: writerCount - 1 }, (_, index) => ({
+          writer_no: index + 1,
+          approved: votesPerWriter,
+          pending: 0,
+        })),
+      ]);
+      const pendingCount = await plannerPool.query<{ count: number }>(`
+        SELECT count(*)::int AS count FROM ${table} WHERE decision = 'pending'
+      `);
+      expect(pendingCount.rows[0]?.count).toBe(votesPerWriter);
+    } finally {
+      if (lockHeld) await blocker.query("SELECT pg_advisory_unlock($1, $2)", [269, 1]);
+      await Promise.allSettled(workerPromises);
+      clients.forEach(client => client.release());
+      blocker.release();
+      await plannerPool.query(`DROP TABLE IF EXISTS ${table}`);
+      await plannerPool.query(`DROP FUNCTION IF EXISTS "${schema}".fail_final_vote_in_batch()`);
+    }
+  }, 20_000);
+
   it.skipIf(!databaseIntegrationEnabled)("uses the strict pending-count index without changing the overview count", async () => {
     if (!plannerPool) throw new Error("CAB overview planner database was not initialized");
 
