@@ -1086,6 +1086,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 ...(errorCode ? { errorCode } : {}),
               });
               try {
+                await storage.createAuditLog({
+                  userId: req.user?.id ?? null,
+                  action: "UPDATE",
+                  tableName: "users",
+                  recordId: req.params.id,
+                  recordName: oldUser.username,
+                  oldValues: null,
+                  newValues: JSON.stringify({
+                    operation: "deactivate_account",
+                    outcome: "blocked",
+                    reason: "session_revocation_failed",
+                  }),
+                });
+              } catch {
+                console.error("Account deactivation failure audit could not be recorded", {
+                  operation: "deactivate_account",
+                  actorUserId: req.user?.id,
+                  targetUserId: req.params.id,
+                });
+              }
+              try {
                 const adminRecipients = await db.selectDistinct({ userId: userRoles.userId })
                   .from(userRoles)
                   .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoles.roleId))

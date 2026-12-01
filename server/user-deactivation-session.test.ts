@@ -11,8 +11,10 @@ const authTestState = vi.hoisted(() => ({
   userUpdateError: null as Error | null,
   sessionSaveError: null as Error | null,
   notificationInsertError: null as Error | null,
+  auditLogInsertError: null as Error | null,
   adminRecipients: ["admin"] as string[],
   notifications: [] as Array<Record<string, unknown>>,
+  auditLogs: [] as Array<Record<string, unknown>>,
   lookupGate: null as null | { username: string; entered: () => void; wait: Promise<void> },
   sessionSaveGate: null as null | { entered: () => void; wait: Promise<void>; saved: () => void },
   lockWaitEntered: null as null | (() => void),
@@ -73,7 +75,11 @@ vi.mock("./storage", () => ({
     getUserPermissions: vi.fn(async () => ["user_update", "user_view"]),
     getPermissions: vi.fn(async () => []),
     getRolesWithDetails: vi.fn(async () => []),
-    createAuditLog: vi.fn(async () => undefined),
+    createAuditLog: vi.fn(async (log: Record<string, unknown>) => {
+      if (authTestState.auditLogInsertError) throw authTestState.auditLogInsertError;
+      authTestState.auditLogs.push(log);
+      return log;
+    }),
     updateUser: vi.fn(async (id: string, update: Record<string, unknown>) => {
       if (authTestState.userUpdateError) throw authTestState.userUpdateError;
       const user = authTestState.users.get(id);
@@ -200,8 +206,10 @@ describe("user deactivation session revocation", () => {
     authTestState.userUpdateError = null;
     authTestState.sessionSaveError = null;
     authTestState.notificationInsertError = null;
+    authTestState.auditLogInsertError = null;
     authTestState.adminRecipients = ["admin"];
     authTestState.notifications.length = 0;
+    authTestState.auditLogs.length = 0;
     authTestState.advisoryLocks.clear();
     authTestState.lookupGate = null;
     authTestState.sessionSaveGate = null;
@@ -319,6 +327,46 @@ describe("user deactivation session revocation", () => {
         relatedId: "target",
       });
       expect(JSON.stringify(authTestState.notifications)).not.toContain("private-session-content");
+      expect(authTestState.auditLogs).toHaveLength(1);
+      expect(authTestState.auditLogs[0]).toMatchObject({
+        userId: "admin",
+        action: "UPDATE",
+        tableName: "users",
+        recordId: "target",
+        recordName: "target",
+        oldValues: null,
+        newValues: JSON.stringify({
+          operation: "deactivate_account",
+          outcome: "blocked",
+          reason: "session_revocation_failed",
+        }),
+      });
+      expect(JSON.stringify(authTestState.auditLogs)).not.toContain("private-session-content");
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("keeps deactivation blocked and the response generic when failure auditing cannot be saved", async () => {
+    const targetSession = await signIn("target");
+    const adminSession = await signIn("admin");
+    authTestState.sessionDeleteError = new Error("Session store unavailable: private-session-content");
+    authTestState.auditLogInsertError = new Error("Audit store unavailable: private-audit-content");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const deactivation = await setAccountActive(adminSession, false);
+
+      expect(deactivation.status).toBe(500);
+      expect(await deactivation.json()).toEqual({
+        message: "Failed to update user", code: "INTERNAL_SERVER_ERROR", requestId: expect.any(String),
+      });
+      expect(authTestState.users.get("target")?.isActive).toBe(true);
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: targetSession } })).status).toBe(200);
+      expect(authTestState.auditLogs).toHaveLength(0);
+      expect(authTestState.notifications).toHaveLength(1);
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain("private-audit-content");
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain("private-session-content");
     } finally {
       errorLog.mockRestore();
     }
