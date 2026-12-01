@@ -82,6 +82,11 @@ function LogoutButton() {
   return <button onClick={() => logoutMutation.mutate()}>Log out</button>;
 }
 
+function AuthStatus() {
+  const { user } = useAuth();
+  return <div>{user ? "Signed in" : "Signed out"}</div>;
+}
+
 async function flushAsyncWork() {
   await act(async () => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -148,7 +153,10 @@ it("refreshes the cached user on stream failure and stops retrying after sign-ou
   stream.dispatchEvent(new Event("error"));
 
   await waitFor(() => expect(stream.close).toHaveBeenCalled());
-  expect(fetchUser).toHaveBeenCalledWith("/api/user", { credentials: "include" });
+  expect(fetchUser).toHaveBeenCalledWith("/api/user", expect.objectContaining({
+    method: "GET",
+    credentials: "include",
+  }));
   expect(queryClient.getQueryData(["/api/user"])).toBeNull();
   expect(FakeEventSource.instances).toHaveLength(1);
 });
@@ -871,6 +879,50 @@ it("reopens the CAB stream promptly after an ITSM-enabled signal", async () => {
   expect(FakeEventSource.instances[2].url).toBe("/api/changes/events");
 });
 
+it("does not reopen CAB alerts when an access check finishes after sign-out", async () => {
+  let resolveCurrentUser!: (result: Response) => void;
+  const currentUserResponse = new Promise<Response>((resolve) => {
+    resolveCurrentUser = resolve;
+  });
+  const fetchAccess = vi.fn()
+    .mockResolvedValueOnce(response(200, { id: "alice", isActive: true }))
+    .mockResolvedValueOnce(response(200, [{ key: "itsm", enabled: false }]))
+    .mockResolvedValueOnce(response(200, [{ key: "itsm", enabled: true }]))
+    .mockImplementationOnce(() => currentUserResponse);
+  vi.stubGlobal("fetch", fetchAccess);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  vi.stubGlobal("EventSource", FakeEventSource);
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><AuthStatus /></AuthProvider>
+    </QueryClientProvider>,
+  );
+  const cabStream = FakeEventSource.instances[0];
+
+  cabStream.dispatchEvent(new Event("error"));
+  await flushAsyncWork();
+  const accessStream = FakeEventSource.instances[1];
+  expect(accessStream.url).toBe("/api/module-settings/events");
+
+  accessStream.dispatchEvent(new Event("itsm-enabled"));
+  await flushAsyncWork();
+  expect(fetchAccess).toHaveBeenCalledTimes(4);
+
+  queryClient.setQueryData(["/api/user"], null);
+  await waitFor(() => expect(screen.getByText("Signed out")).toBeTruthy());
+  expect(cabStream.close).toHaveBeenCalledOnce();
+  expect(accessStream.close).toHaveBeenCalledOnce();
+
+  await act(async () => {
+    resolveCurrentUser(response(200, { id: "alice", isActive: true }));
+    await flushAsyncWork();
+  });
+
+  expect(queryClient.getQueryData(["/api/user"])).toBeNull();
+  expect(screen.getByText("Signed out")).toBeTruthy();
+  expect(FakeEventSource.instances).toHaveLength(2);
+});
+
 it("opens one CAB stream when polling and repeated ITSM-enabled signals overlap", async () => {
   vi.useFakeTimers();
   let resolveEnabledModules!: (result: Response) => void;
@@ -899,7 +951,7 @@ it("opens one CAB stream when polling and repeated ITSM-enabled signals overlap"
   await flushAsyncWork();
 
   expect(fetchAccess).toHaveBeenCalledTimes(3);
-  expect(fetchQuery).toHaveBeenCalledTimes(3);
+  expect(fetchQuery).toHaveBeenCalledTimes(2);
 
   await act(async () => {
     resolveEnabledModules(response(200, [{ key: "itsm", enabled: true }]));
@@ -912,7 +964,7 @@ it("opens one CAB stream when polling and repeated ITSM-enabled signals overlap"
     "/api/module-settings",
     "/api/user",
   ]);
-  expect(fetchQuery).toHaveBeenCalledTimes(4);
+  expect(fetchQuery).toHaveBeenCalledTimes(2);
   expect(accessStream.close).toHaveBeenCalledOnce();
   expect(cabStream.close).toHaveBeenCalledOnce();
   expect(FakeEventSource.instances).toHaveLength(3);
@@ -922,7 +974,7 @@ it("opens one CAB stream when polling and repeated ITSM-enabled signals overlap"
   accessStream.dispatchEvent(new Event("itsm-enabled"));
   await flushAsyncWork();
   expect(fetchAccess).toHaveBeenCalledTimes(4);
-  expect(fetchQuery).toHaveBeenCalledTimes(4);
+  expect(fetchQuery).toHaveBeenCalledTimes(2);
   expect(FakeEventSource.instances).toHaveLength(3);
 });
 

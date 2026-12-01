@@ -120,6 +120,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       queryClient.invalidateQueries({ queryKey: ["/api/alerts"] });
     };
 
+    const fetchCurrentUser = async () => {
+      const response = await apiRequest("GET", "/api/user");
+      const currentUser = await response.json() as UserWithDetails | null;
+      const cachedUser = queryClient.getQueryData<{ id?: string } | null>(["/api/user"]);
+      if (!disposed && cachedUser?.id === user.id) {
+        queryClient.setQueryData(["/api/user"], currentUser);
+      }
+      return currentUser;
+    };
+
     const closeEvents = () => {
       if (!events) return;
       events.removeEventListener("open", refreshCab);
@@ -186,11 +196,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         // Access may have changed while the CAB stream was paused. Confirm the
         // same active user is still signed in before starting another stream.
-        const currentUser = await queryClient.fetchQuery<UserWithDetails | null>({
-          queryKey: ["/api/user"],
-          queryFn: getQueryFn({ on401: "returnNull" }),
-          staleTime: 0,
-        });
+        const currentUser = await fetchCurrentUser();
         if (disposed || !itsmDisabled) return;
         if (!currentUser || !currentUser.isActive || currentUser.id !== user.id) {
           itsmDisabled = false;
@@ -222,11 +228,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         // The normal auth query is cached for five minutes; a failed stream needs
         // a fresh server answer before EventSource is allowed to keep retrying.
-        const currentUser = await queryClient.fetchQuery<UserWithDetails | null>({
-          queryKey: ["/api/user"],
-          queryFn: getQueryFn({ on401: "returnNull" }),
-          staleTime: 0,
-        });
+        const currentUser = await fetchCurrentUser();
         if (disposed || source !== events) return;
         if (!currentUser || !currentUser.isActive || currentUser.id !== user.id) {
           closeEvents();
