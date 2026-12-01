@@ -16,6 +16,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Settings, Save, RotateCcw, Info, Trash2, AlertTriangle, RefreshCw } from "lucide-react";
 import { DEFAULT_RESET_OPTIONS } from "@shared/system-data-reset";
 import { SystemResetOptions } from "@/components/system-reset-options";
+import { DocumentStorageCard } from "@/components/system-settings/document-storage-card";
 
 const systemSettingsSchema = z.object({
   assetIdPrefix: z.string().min(1, "Asset ID prefix is required").max(10, "Prefix must be 10 characters or less"),
@@ -391,6 +392,8 @@ export default function SystemSettings() {
           </div>
         </form>
       </Form>
+
+      <DocumentStorageCard />
 
       <Card data-testid="card-system-update">
         <CardHeader>

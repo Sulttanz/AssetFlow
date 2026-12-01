@@ -2,12 +2,12 @@
 import express, { type RequestHandler } from "express";
 import type { Server } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
-import { unlink, writeFile } from "node:fs/promises";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as s from "@shared/schema";
 import { db, pool } from "./db";
 import { registerBackupGovernanceRoutes } from "./backup-governance";
+import { getBackupEvidenceObjectName, type BackupEvidenceStore } from "./backup-evidence-storage";
 
 const url = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL) : undefined;
 const enabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" &&
@@ -23,6 +23,23 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
   const runId = randomUUID();
   const restoreTestId = randomUUID();
   const createdRoleIds: string[] = [];
+  const storedObjects = new Map<string, Buffer>();
+  const evidenceStore: BackupEvidenceStore = {
+    async upload(objectName, contents) {
+      storedObjects.set(objectName, Buffer.from(contents));
+      return `replit-app-storage://${objectName}`;
+    },
+    async download(reference) {
+      const objectName = getBackupEvidenceObjectName(reference);
+      const contents = objectName ? storedObjects.get(objectName) : undefined;
+      if (!contents) throw new Error("Evidence object is unavailable");
+      return Buffer.from(contents);
+    },
+    async delete(reference) {
+      const objectName = getBackupEvidenceObjectName(reference);
+      if (objectName) storedObjects.delete(objectName);
+    },
+  };
   let server: Server | undefined;
   let base = "";
 
@@ -44,7 +61,7 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
       next();
     };
     const enabledModule: RequestHandler = (_req, _res, next) => next();
-    registerBackupGovernanceRoutes(app, auth, enabledModule);
+    registerBackupGovernanceRoutes(app, auth, enabledModule, evidenceStore);
     server = await new Promise<Server>(resolve => {
       const instance = app.listen(0, "127.0.0.1", () => resolve(instance));
     });
@@ -84,13 +101,7 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
 
   afterAll(async () => {
     try {
-      const files = await db.select().from(s.backupEvidenceAttachments).where(inArray(
-        s.backupEvidenceAttachments.jobRunId, [runId],
-      ));
-      const restoreFiles = await db.select().from(s.backupEvidenceAttachments).where(eq(
-        s.backupEvidenceAttachments.restoreTestId, restoreTestId,
-      ));
-      for (const file of [...files, ...restoreFiles]) await unlink(file.filePath).catch(() => {});
+      storedObjects.clear();
       await db.delete(s.auditLogs).where(inArray(s.auditLogs.userId, [managerId, auditorId]));
       await db.delete(s.backupEvidenceAttachments).where(inArray(
         s.backupEvidenceAttachments.jobRunId, [runId],
@@ -135,11 +146,13 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
     expect(JSON.parse(audit.newValues).sha256Digest).toBe(expectedDigest);
     const [storedFile] = await db.select({ filePath: s.backupEvidenceAttachments.filePath })
       .from(s.backupEvidenceAttachments).where(eq(s.backupEvidenceAttachments.id, firstFile.id)).limit(1);
+    expect(storedFile.filePath).toBe(`replit-app-storage://backup-evidence/${firstFile.id}.pdf`);
 
     const download = await request(`${path}/${firstFile.id}`, auditorId);
     expect(download.status).toBe(200);
     expect(await download.text()).toBe("%PDF-1.7 first");
-    await writeFile(storedFile.filePath, "%PDF-1.7 changed");
+    const objectName = getBackupEvidenceObjectName(storedFile.filePath)!;
+    storedObjects.set(objectName, Buffer.from("%PDF-1.7 changed"));
     const tamperedDownload = await request(`${path}/${firstFile.id}`, auditorId);
     expect(tamperedDownload.status).toBe(500);
     expect(await tamperedDownload.json()).toMatchObject({

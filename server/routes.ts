@@ -13,6 +13,7 @@ import { storage, computeTicketSlaDates } from "./storage";
 import { setupAuth, requireAuth, requirePermission, requireAnyPermission, hashPassword, comparePasswords, cabStreamHasAccess, cabStreamHasActiveAccount, invalidateUserSessions, withUserSessionLock } from "./auth";
 import { registerSystemClearDataRoute } from "./system-clear-data-route";
 import multer from "multer";
+import { deleteStoredFile, persistUploadedFile, sendStoredFile } from "./file-storage";
 import rateLimit from "express-rate-limit";
 import ExcelJS from "exceljs";
 import type { PoolClient } from "pg";
@@ -90,6 +91,7 @@ import { registerChangeReportLayoutRoutes } from "./change-report-layout-routes"
 import { getServiceRequestMetrics } from "./dashboard-service-requests";
 import { getSignedInPresence } from "./dashboard-presence";
 import { getIncidentMetrics } from "./dashboard-incidents";
+import { registerStorageConfigurationRoutes } from "./storage-configuration";
 
 // Column order is part of the import format; both template and export use it.
 const assetSpreadsheetColumns = [
@@ -3673,6 +3675,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  registerStorageConfigurationRoutes(app, requireAuth, requirePermission("system_admin"));
+
   app.get("/api/system/version", async (_req, res) => {
     try {
       const modules = await storage.getModuleSettings();
@@ -4282,15 +4286,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Asset Attachments
   const supportedAttachmentExtensions = new Set(["pdf", "docx", "xlsx", "png", "jpg", "jpeg", "conf", "ini", "txt", "log"]);
   const diskUpload = multer({
-    storage: multer.diskStorage({
-      destination: (_req, _file, cb) => cb(null, 'server/uploads/'),
-      filename: (_req, file, cb) => {
-        const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-        const baseName = file.originalname.replace(/\\/g, "/").split("/").pop() ?? "";
-        const extension = baseName.match(/\.[a-zA-Z0-9]{1,10}$/)?.[0].toLowerCase() ?? "";
-        cb(null, `${unique}${extension}`);
-      },
-    }),
+    storage: multer.memoryStorage(),
     fileFilter: (_req, file, cb) => {
       const extension = file.originalname.split(".").pop()?.toLowerCase() ?? "";
       if (!supportedAttachmentExtensions.has(extension)) {
@@ -4585,19 +4581,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       respondWithApiError(res, error, "Failed to authorize service request attachment upload");
     }
   }, diskUpload.single("file"), async (req: any, res) => {
+    let storedFilePath: string | undefined;
     try {
       if (!req.file) return res.status(400).json({ message: "No file uploaded" });
       const request = (await storage.getServiceRequests()).find(row => row.id === req.params.id);
       if (!request) return res.status(404).json({ message: "Service request not found" });
+      const stored = await persistUploadedFile(req.file.buffer, req.file.originalname, "attachments");
+      storedFilePath = stored.filePath;
       const values = insertTicketAttachmentSchema.parse({
         ticketId: null,
         incidentId: null,
         serviceRequestId: request.id,
-        fileName: req.file.filename,
+        fileName: stored.fileName,
         originalName: req.file.originalname,
         fileType: req.file.mimetype,
         fileSize: req.file.size,
-        filePath: req.file.path,
+        filePath: stored.filePath,
         description: null,
         uploadedBy: req.user.id,
       });
@@ -4611,10 +4610,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { filePath: _filePath, ...safeRow } = row;
       res.status(201).json(safeRow);
     } catch (error) {
-      if (req.file?.path) {
-        const fs = await import("fs");
-        try { fs.unlinkSync(req.file.path); } catch {}
-      }
+      if (storedFilePath) await deleteStoredFile(storedFilePath).catch(() => {});
       if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid attachment data", errors: error.issues });
       respondWithApiError(res, error, "Failed to upload service request attachment");
     }
@@ -4632,7 +4628,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         eq(ticketAttachments.serviceRequestId, request.id),
       ));
       if (!attachment) return res.status(404).json({ message: "Attachment not found" });
-      res.download(attachment.filePath, attachment.originalName);
+      await sendStoredFile(res, attachment.filePath, attachment.originalName);
     } catch (error) {
       respondWithApiError(res, error, "Failed to download service request attachment");
     }
@@ -4664,19 +4660,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       respondWithApiError(res, error, "Failed to authorize incident attachment upload");
     }
   }, diskUpload.single("file"), async (req: any, res) => {
+    let storedFilePath: string | undefined;
     try {
       if (!req.file) return res.status(400).json({ message: "No file uploaded" });
       const [incident] = await db.select().from(incidents).where(eq(incidents.id, req.params.id)).limit(1);
       if (!incident) return res.status(404).json({ message: "Incident not found" });
+      const stored = await persistUploadedFile(req.file.buffer, req.file.originalname, "attachments");
+      storedFilePath = stored.filePath;
       const values = insertTicketAttachmentSchema.parse({
         ticketId: null,
         incidentId: incident.id,
         serviceRequestId: null,
-        fileName: req.file.filename,
+        fileName: stored.fileName,
         originalName: req.file.originalname,
         fileType: req.file.mimetype,
         fileSize: req.file.size,
-        filePath: req.file.path,
+        filePath: stored.filePath,
         description: null,
         uploadedBy: req.user.id,
       });
@@ -4690,10 +4689,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { filePath: _filePath, ...safeRow } = row;
       res.status(201).json(safeRow);
     } catch (error) {
-      if (req.file?.path) {
-        const fs = await import("fs");
-        try { fs.unlinkSync(req.file.path); } catch {}
-      }
+      if (storedFilePath) await deleteStoredFile(storedFilePath).catch(() => {});
       if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid attachment data", errors: error.issues });
       respondWithApiError(res, error, "Failed to upload incident attachment");
     }
@@ -4711,7 +4707,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         eq(ticketAttachments.incidentId, incident.id),
       )).limit(1);
       if (!attachment) return res.status(404).json({ message: "Attachment not found" });
-      res.download(attachment.filePath, attachment.originalName);
+      await sendStoredFile(res, attachment.filePath, attachment.originalName);
     } catch (error) {
       respondWithApiError(res, error, "Failed to download incident attachment");
     }
@@ -4720,7 +4716,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/assets/:id/attachments", requireAuth, async (req, res) => {
     try {
       const rows = await db.select().from(assetAttachments).where(eq(assetAttachments.assetId, req.params.id));
-      res.json(rows);
+      res.json(rows.map(({ filePath: _filePath, ...row }) => row));
     } catch (error) {
       console.error("Fetch attachments error:", error);
       respondWithApiError(res, error, "Failed to fetch attachments");
@@ -4737,21 +4733,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       respondWithApiError(res, error, "Failed to verify asset");
     }
   }, diskUpload.single('file'), async (req, res) => {
+    let storedFilePath: string | undefined;
     try {
       if (!req.file) return res.status(400).json({ message: "No file uploaded" });
+      const stored = await persistUploadedFile(req.file.buffer, req.file.originalname, "attachments");
+      storedFilePath = stored.filePath;
       const { description } = req.body;
       const [row] = await db.insert(assetAttachments).values({
         assetId: req.params.id,
-        fileName: req.file.filename,
+        fileName: stored.fileName,
         originalName: req.file.originalname,
         fileType: req.file.mimetype,
         fileSize: req.file.size,
-        filePath: req.file.path,
+        filePath: stored.filePath,
         description: description || null,
         uploadedBy: req.user?.id || null,
       }).returning();
-      res.json(row);
+      const { filePath: _filePath, ...safeRow } = row;
+      res.json(safeRow);
     } catch (error) {
+      if (storedFilePath) await deleteStoredFile(storedFilePath).catch(() => {});
       console.error("Upload attachment error:", error);
       respondWithApiError(res, error, "Failed to upload attachment");
     }
@@ -4762,10 +4763,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [deleted] = await db.delete(assetAttachments)
         .where(and(eq(assetAttachments.id, req.params.attachId), eq(assetAttachments.assetId, req.params.id)))
         .returning();
-      if (deleted?.filePath) {
-        const fs = await import('fs');
-        try { fs.unlinkSync(deleted.filePath); } catch (_) {}
-      }
+      if (deleted?.filePath) await deleteStoredFile(deleted.filePath).catch(() => {});
       res.status(204).send();
     } catch (error) {
       console.error("Delete attachment error:", error);
@@ -4806,18 +4804,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   const uploadConfigurationDocument = async (parentType: "application" | "server", id: string, req: any, res: any) => {
     if (!req.file) return res.status(400).json({ message: "Choose a file to upload" });
+    let storedFilePath: string | undefined;
     try {
       const documentType = String(req.body.documentType ?? "").trim();
       if (!documentType || !(await hasActiveDropdownValue("configuration_document_type", documentType))) {
-        const fs = await import("fs");
-        try { fs.unlinkSync(req.file.path); } catch {}
         return res.status(400).json({ message: "Select an active document type from System Dropdowns" });
       }
       if (!(await configurationDocumentParentExists(parentType, id))) {
-        const fs = await import("fs");
-        try { fs.unlinkSync(req.file.path); } catch {}
         return res.status(404).json({ message: `${parentType === "application" ? "Application" : "Server"} not found` });
       }
+      const stored = await persistUploadedFile(req.file.buffer, req.file.originalname, "project-documents");
+      storedFilePath = stored.filePath;
       const row = await db.transaction(async tx => {
         if (parentType === "application") {
           await tx.select({ id: cmdbApplications.id }).from(cmdbApplications)
@@ -4841,10 +4838,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           documentType,
           version: (latest?.version ?? 0) + 1,
           originalName: req.file.originalname,
-          fileName: req.file.filename,
+          fileName: stored.fileName,
           fileType: req.file.mimetype,
           fileSize: req.file.size,
-          filePath: req.file.path,
+          filePath: stored.filePath,
           uploadedBy: req.user?.id ?? null,
         }).returning();
         return created;
@@ -4862,8 +4859,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { filePath: _filePath, fileName: _fileName, ...safeRow } = row;
       return res.status(201).json(safeRow);
     } catch (error: any) {
-      const fs = await import("fs");
-      try { fs.unlinkSync(req.file.path); } catch {}
+      if (storedFilePath) await deleteStoredFile(storedFilePath).catch(() => {});
       if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid document metadata", errors: error.issues });
       if (error?.code === "23505") return res.status(409).json({ message: "A newer version was uploaded at the same time. Please retry." });
       return respondWithApiError(res, error, "Failed to upload configuration document");
@@ -4884,7 +4880,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       eq(configurationDocuments.id, documentId),
     )).limit(1);
     if (!document) return res.status(404).json({ message: "Configuration document not found" });
-    return res.download(document.filePath, document.originalName);
+    return sendStoredFile(res, document.filePath, document.originalName);
   };
 
   app.get("/api/applications/:id/documents", requireAuth, requireModule("cmdb"), requirePermission("asset_update"), async (req, res) => {
@@ -4921,7 +4917,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Insufficient permissions" });
       }
       const rows = await db.select().from(ticketAttachments).where(eq(ticketAttachments.ticketId, req.params.id));
-      res.json(rows);
+      res.json(rows.map(({ filePath: _filePath, ...row }) => row));
     } catch (error) {
       console.error("Fetch ticket attachments error:", error);
       respondWithApiError(res, error, "Failed to fetch attachments");
@@ -4941,6 +4937,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       respondWithApiError(res, error, "Failed to authorize upload");
     }
   }, diskUpload.single('file'), async (req, res) => {
+    let storedFilePath: string | undefined;
     try {
       const user = req.user as any;
       const ticket = await storage.getTicket(req.params.id);
@@ -4950,20 +4947,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Insufficient permissions" });
       }
       if (!req.file) return res.status(400).json({ message: "No file uploaded" });
+      const stored = await persistUploadedFile(req.file.buffer, req.file.originalname, "attachments");
+      storedFilePath = stored.filePath;
       const validatedData = insertTicketAttachmentSchema.parse({
         ticketId: req.params.id,
-        fileName: req.file.filename,
+        fileName: stored.fileName,
         originalName: req.file.originalname,
         fileType: req.file.mimetype,
         fileSize: req.file.size,
-        filePath: req.file.path,
+        filePath: stored.filePath,
         description: req.body.description || null,
         uploadedBy: user.id,
       });
       const [row] = await db.insert(ticketAttachments).values(validatedData).returning();
-      await logAudit(user.id, 'CREATE', 'ticket_attachments', row.id, req.file.originalname, null, row, req);
-      res.status(201).json(row);
+      await logAudit(user.id, 'CREATE', 'ticket_attachments', row.id, req.file.originalname, null, {
+        ...row,
+        filePath: undefined,
+      }, req);
+      const { filePath: _filePath, ...safeRow } = row;
+      res.status(201).json(safeRow);
     } catch (error) {
+      if (storedFilePath) await deleteStoredFile(storedFilePath).catch(() => {});
       if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid attachment data", errors: error.issues });
       console.error("Upload ticket attachment error:", error);
       respondWithApiError(res, error, "Failed to upload attachment");
@@ -4982,10 +4986,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [deleted] = await db.delete(ticketAttachments)
         .where(and(eq(ticketAttachments.id, req.params.attachId), eq(ticketAttachments.ticketId, req.params.id)))
         .returning();
-      if (deleted?.filePath) {
-        const fs = await import('fs');
-        try { fs.unlinkSync(deleted.filePath); } catch (_) {}
-      }
+      if (deleted?.filePath) await deleteStoredFile(deleted.filePath).catch(() => {});
       if (deleted) await logAudit(user.id, 'DELETE', 'ticket_attachments', deleted.id, deleted.originalName, deleted, null, req);
       res.status(204).send();
     } catch (error) {
@@ -4997,7 +4998,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/uploads/:filename", requireAuth, async (req, res) => {
     try {
       const path = await import('path');
-      const fs = await import('fs');
       // Sanitize: strip any directory components to prevent path traversal
       const filename = path.basename(req.params.filename);
       if (!filename || filename !== req.params.filename || filename.startsWith('.')) {
@@ -5017,17 +5017,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       } else if (!assetFile) {
         return res.status(404).json({ message: "File not found" });
       }
-      const uploadsDir = path.join(process.cwd(), 'server/uploads');
-      const filePath = path.join(uploadsDir, filename);
-      // Double-check resolved path is still inside the uploads directory
-      if (!filePath.startsWith(uploadsDir + path.sep) && filePath !== uploadsDir) {
-        return res.status(403).json({ message: "Access denied" });
-      }
-      if (!fs.existsSync(filePath)) {
-        return res.status(404).json({ message: "File not found" });
-      }
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.download(filePath, ticketFile?.originalName || assetFile?.originalName || filename);
+      await sendStoredFile(
+        res,
+        ticketFile?.filePath || assetFile!.filePath,
+        ticketFile?.originalName || assetFile?.originalName || filename,
+      );
     } catch (error) {
       res.status(404).json({ message: "File not found" });
     }

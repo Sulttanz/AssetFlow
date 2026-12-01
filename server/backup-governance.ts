@@ -1,9 +1,8 @@
 import { respondWithApiError } from "./api-error-handler";
 import type { Express, Request, RequestHandler, Response } from "express";
 import multer from "multer";
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { basename, extname, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { basename, extname } from "node:path";
 import { asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -13,6 +12,12 @@ import {
 import { getPersonaRoleKeys, isSystemAdministrator } from "@shared/personas";
 import { db } from "./db";
 import { storage } from "./storage";
+import {
+  appStorageBackupEvidenceStore,
+  type BackupEvidenceStore,
+} from "./backup-evidence-storage";
+import { matchesEvidenceDigest } from "./backup-evidence-integrity";
+import { deleteStoredFile, persistUploadedFile, readStoredFile } from "./file-storage";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Viewer = { id: string; roles: { name: string }[]; permissions: string[] };
@@ -22,7 +27,6 @@ class BackupError extends Error {
 }
 
 const evidenceUploadLimit = 10 * 1024 * 1024;
-const evidenceRoot = resolve(process.env.BACKUP_EVIDENCE_UPLOAD_DIR || "server/uploads/backup-evidence");
 const evidenceExtensions = new Set(["pdf", "docx", "xlsx", "png", "jpg", "jpeg", "txt", "csv", "log"]);
 const evidenceMimeTypes: Record<string, string[]> = {
   pdf: ["application/pdf"],
@@ -75,11 +79,6 @@ function safeEvidenceName(value: string) {
 
 function sha256Digest(contents: Buffer): string {
   return createHash("sha256").update(contents).digest("hex");
-}
-
-function matchesEvidenceDigest(contents: Buffer, expectedDigest: string | null): boolean {
-  if (!expectedDigest || !/^[a-f0-9]{64}$/.test(expectedDigest)) return false;
-  return timingSafeEqual(createHash("sha256").update(contents).digest(), Buffer.from(expectedDigest, "hex"));
 }
 
 const isoDateTime = z.string().datetime({ offset: true });
@@ -220,6 +219,7 @@ export function registerBackupGovernanceRoutes(
   app: Express,
   requireAuth: RequestHandler,
   requireAssetManagement: RequestHandler,
+  evidenceStore: BackupEvidenceStore = appStorageBackupEvidenceStore,
 ) {
   const route = (
     write: boolean,
@@ -288,12 +288,19 @@ export function registerBackupGovernanceRoutes(
         validateEvidenceFile(file);
         const originalName = safeEvidenceName(file.originalname);
         const id = randomUUID();
-        const extension = extname(originalName).toLowerCase();
-        const fileName = `${id}${extension}`;
-        const filePath = resolve(evidenceRoot, fileName);
+        const fileName = `${id}${extname(originalName).toLowerCase()}`;
+        let filePath: string | undefined;
         try {
-          await mkdir(evidenceRoot, { recursive: true });
-          await writeFile(filePath, file.buffer, { flag: "wx" });
+          let storedUpload: { fileName: string; filePath: string };
+          try {
+            storedUpload = await persistUploadedFile(file.buffer, originalName, "backup-evidence", {
+              store: evidenceStore,
+              fileName,
+            });
+          } catch {
+            throw new BackupError(503, "Evidence storage is unavailable.");
+          }
+          filePath = storedUpload.filePath;
           const attachment = await db.transaction(async tx => {
             const parent = await getEvidenceParent(kind, req.params.id, tx);
             if (!parent) throw new BackupError(404, "Backup record not found");
@@ -317,10 +324,10 @@ export function registerBackupGovernanceRoutes(
               ...(kind === "runs" ? { jobRunId: parent.id } : { restoreTestId: parent.id }),
               version,
               originalName,
-              fileName,
+              fileName: storedUpload.fileName,
               fileType: file.mimetype,
               fileSize: file.size,
-              filePath,
+              filePath: storedUpload.filePath,
               sha256Digest: sha256Digest(file.buffer),
               uploadedBy: user.id,
             }).returning();
@@ -339,7 +346,7 @@ export function registerBackupGovernanceRoutes(
           });
           res.status(201).json(attachment);
         } catch (error) {
-          await unlink(filePath).catch(() => {});
+          if (filePath) await deleteStoredFile(filePath, evidenceStore).catch(() => {});
           throw error;
         }
       }));
@@ -352,9 +359,11 @@ export function registerBackupGovernanceRoutes(
       if (!attachment || attachment.id !== req.params.attachmentId) throw new BackupError(404, "Evidence file not found");
       let contents: Buffer;
       try {
-        contents = await readFile(attachment.filePath);
-      } catch {
-        throw new BackupError(404, "Evidence file is unavailable.");
+        contents = await readStoredFile(attachment.filePath, evidenceStore);
+      } catch (error) {
+        const status = (error as any)?.code === "ENOENT" || (error as any)?.status === 404 || (error as any)?.statusCode === 404 ||
+          (error as any)?.error?.statusCode === 404 ? 404 : 503;
+        throw new BackupError(status, status === 404 ? "Evidence file is unavailable." : "Evidence storage is unavailable.");
       }
       if (!matchesEvidenceDigest(contents, attachment.sha256Digest)) {
         throw new BackupError(500, "Evidence file integrity verification failed; download blocked.");

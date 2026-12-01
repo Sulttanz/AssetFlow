@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 const managed = new Set([
   "DATABASE_URL", "ASSETFLOW_DB_NAME", "ASSETFLOW_DB_USER", "ASSETFLOW_DB_PASSWORD",
   "SESSION_SECRET", "SESSION_IDLE_TIMEOUT_MS", "NODE_ENV", "PORT", "HOST", "BIND_PORT", "BIND_HOST", "TRUST_PROXY", "COOKIE_SECURE",
+  "UPLOAD_DIR",
 ]);
 
 export function parseEnvLine(line) {

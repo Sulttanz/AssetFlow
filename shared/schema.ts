@@ -1641,7 +1641,7 @@ export const backupEvidenceAttachments = pgTable("backup_evidence_attachments", 
   fileName: text("file_name").notNull(),
   fileType: text("file_type").notNull(),
   fileSize: integer("file_size").notNull(),
-  filePath: text("file_path").notNull(),
+  filePath: text("file_path").notNull(), // Legacy local path or private App Storage reference during migration.
   sha256Digest: text("sha256_digest"),
   uploadedBy: varchar("uploaded_by").references(() => users.id, { onDelete: "set null" }),
   uploadedAt: timestamp("uploaded_at").notNull().default(sql`now()`),

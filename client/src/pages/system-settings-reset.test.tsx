@@ -9,6 +9,7 @@ vi.mock("@/lib/queryClient", () => ({
   queryClient: { invalidateQueries: (...args: unknown[]) => mocks.invalidate(...args) },
 }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock("@/hooks/use-auth", () => ({ useHasPermission: () => true }));
 vi.mock("@tanstack/react-query", async importOriginal => ({
   ...await importOriginal<typeof import("@tanstack/react-query")>(),
   useQuery: () => ({ data: undefined, isLoading: false }),

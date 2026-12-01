@@ -2,8 +2,7 @@ import { respondWithApiError } from "./api-error-handler";
 import type { Express, Request, RequestHandler, Response } from "express";
 import multer from "multer";
 import { randomUUID } from "node:crypto";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
-import { basename, extname, resolve } from "node:path";
+import { basename, extname } from "node:path";
 import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -36,12 +35,12 @@ import {
 import { isPersonaApiAllowed, isSystemAdministrator } from "@shared/personas";
 import { db } from "./db";
 import { storage } from "./storage";
+import { deleteStoredFile, persistUploadedFile, sendStoredFile } from "./file-storage";
 
 type ProjectRequest = Request & { user?: { id?: string } };
 type ProjectTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 const uploadExtensions = new Set(["pdf", "docx", "xlsx", "png", "jpg", "jpeg", "txt", "md", "csv", "conf", "ini"]);
-const documentRoot = resolve(process.env.PROJECT_DOCUMENT_UPLOAD_DIR || "server/uploads/project-documents");
 const documentUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 20 * 1024 * 1024 },
@@ -804,12 +803,11 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
     } catch (error) { return sendError(error, res); }
     const id = randomUUID();
     const originalName = safeFileName(file.originalname);
-    const extension = extname(originalName).toLowerCase();
-    const storedPath = resolve(documentRoot, `${id}${extension}`);
     const fileUrl = `/api/projects/${req.params.id}/documents/${id}/download`;
+    let storedPath: string | undefined;
     try {
-      await mkdir(documentRoot, { recursive: true });
-      await writeFile(storedPath, file.buffer, { flag: "wx" });
+      const stored = await persistUploadedFile(file.buffer, originalName, "project-documents");
+      storedPath = stored.filePath;
       const document = await db.transaction(async tx => {
         const [row] = await tx.insert(projectDocuments).values({
           id,
@@ -819,7 +817,7 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
           fileUrl,
           category: input.category,
           uploadedBy: actorId!,
-          filePath: storedPath,
+          filePath: stored.filePath,
           originalName,
           mimeType: file.mimetype || "application/octet-stream",
           fileSize: file.size,
@@ -832,7 +830,7 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
       });
       res.status(201).json(projectDocumentView(document, null));
     } catch (error) {
-      await unlink(storedPath).catch(() => {});
+      if (storedPath) await deleteStoredFile(storedPath).catch(() => {});
       sendError(error, res);
     }
   });
@@ -864,9 +862,7 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
         eq(projectDocuments.id, req.params.documentId), eq(projectDocuments.projectId, req.params.id),
       )).limit(1);
       if (!document) return res.status(404).json({ message: "Project document not found." });
-      res.download(document.filePath, document.originalName, error => {
-        if (error && !res.headersSent) res.status(404).json({ message: "Project document file is unavailable." });
-      });
+      await sendStoredFile(res, document.filePath, document.originalName);
     } catch (error) { sendError(error, res); }
   });
 
@@ -885,7 +881,7 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
           filePath: undefined,
         });
       });
-      await unlink(current.filePath).catch(error => console.warn("Could not remove project document file:", error));
+      await deleteStoredFile(current.filePath).catch(error => console.warn("Could not remove project document file:", error));
       res.json({ success: true });
     } catch (error) { sendError(error, res); }
   });

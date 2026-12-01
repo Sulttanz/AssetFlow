@@ -93,7 +93,16 @@ async function withIsolatedCabLeaseDatabase(
     await run(isolatedPool);
   } finally {
     await isolatedPool?.end();
-    await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+    const connectionDeadline = Date.now() + 5000;
+    while (Date.now() < connectionDeadline) {
+      const { rows } = await adminPool.query(
+        "SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = $1",
+        [databaseName],
+      );
+      if (Number(rows[0]?.count ?? 0) === 0) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}"`);
     await adminPool.end();
   }
 }

@@ -2,7 +2,6 @@ import { respondWithApiError } from "./api-error-handler";
 import type { Express, Request, RequestHandler, Response } from "express";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import { unlink } from "node:fs/promises";
 import { and, desc, eq, getTableColumns, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -19,6 +18,7 @@ import {
 import { isSystemAdministrator } from "@shared/personas";
 import { db } from "./db";
 import { storage } from "./storage";
+import { deleteStoredFile, persistUploadedFile, sendStoredFile, StoredFileError } from "./file-storage";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Viewer = { id: string; roles: { name: string }[]; permissions: string[] };
@@ -348,11 +348,13 @@ export function registerKnowledgeRoutes(
         documentType: z.string().trim().min(1).max(100).default("official_policy"),
       }).strict().parse(req.body);
     } catch (error) {
-      await unlink(file.path).catch(() => {});
       throw error;
     }
     const originalName = basename(file.originalname.replace(/\\/g, "/")).slice(0, 255);
+    let storedFilePath: string | undefined;
     try {
+      const stored = await persistUploadedFile(file.buffer, originalName, "knowledge");
+      storedFilePath = stored.filePath;
       const attachment = await db.transaction(async tx => {
         const [article] = await tx.select().from(kbArticles)
           .where(eq(kbArticles.id, req.params.id)).for("update");
@@ -373,10 +375,10 @@ export function registerKnowledgeRoutes(
           documentType: body.documentType,
           version: (latest?.version ?? 0) + 1,
           originalName,
-          fileName: basename(file.filename),
+          fileName: stored.fileName,
           fileType: file.mimetype,
           fileSize: file.size,
-          filePath: file.path,
+          filePath: stored.filePath,
           uploadedBy: user.id,
         }).returning();
         await tx.insert(auditLogs).values({
@@ -390,7 +392,7 @@ export function registerKnowledgeRoutes(
       const { filePath: _filePath, fileName: _fileName, ...safeAttachment } = attachment;
       res.status(201).json(safeAttachment);
     } catch (error) {
-      await unlink(file.path).catch(() => {});
+      if (storedFilePath) await deleteStoredFile(storedFilePath).catch(() => {});
       throw error;
     }
   }));
@@ -410,7 +412,12 @@ export function registerKnowledgeRoutes(
         )).orderBy(desc(kbArticleAttachments.version)).limit(1);
       if (!latest || latest.id !== attachment.id) throw new KnowledgeError(404, "Policy document not found");
     }
-    return res.download(attachment.filePath, attachment.originalName);
+    try {
+      return await sendStoredFile(res, attachment.filePath, attachment.originalName);
+    } catch (error) {
+      if (error instanceof StoredFileError) throw new KnowledgeError(error.status, error.message);
+      throw error;
+    }
   }));
 
   app.get("/api/kb/articles/:id/controls", requireAuth, route(async (req, res, user) => {

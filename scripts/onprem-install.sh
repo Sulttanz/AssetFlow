@@ -115,7 +115,10 @@ else
   getent group assetflow >/dev/null 2>&1 || groupadd --system assetflow
   usermod --home /var/lib/assetflow --gid assetflow --shell /usr/sbin/nologin assetflow
 fi
-install -d -o assetflow -g assetflow -m 0750 /var/lib/assetflow
+install -d -o assetflow -g assetflow -m 0750 \
+  /var/lib/assetflow \
+  /var/lib/assetflow/uploads \
+  /var/lib/assetflow/uploads/backup-evidence
 
 # BEGIN installer update helpers (also exercised with disposable Git repositories).
 update_assetflow_checkout() {
@@ -267,6 +270,14 @@ APP_COOKIE_SECURE="${APP_COOKIE_SECURE:-auto}"
 APP_COOKIE_SECURE="${APP_COOKIE_SECURE,,}"
 APP_SESSION_IDLE_TIMEOUT_MS="${SESSION_IDLE_TIMEOUT_MS:-$(read_env_value SESSION_IDLE_TIMEOUT_MS)}"
 APP_SESSION_IDLE_TIMEOUT_MS="${APP_SESSION_IDLE_TIMEOUT_MS:-28800000}"
+APP_UPLOAD_DIR="$(read_env_value UPLOAD_DIR)"
+APP_UPLOAD_DIR="${APP_UPLOAD_DIR:-${UPLOAD_DIR:-/var/lib/assetflow/uploads}}"
+if [[ "$APP_UPLOAD_DIR" != /* || "$APP_UPLOAD_DIR" == *$'\n'* || "$APP_UPLOAD_DIR" == *$'\r'* ]]; then
+  echo "UPLOAD_DIR must be an absolute, single-line POSIX path." >&2
+  exit 1
+fi
+UPLOAD_DIR_ENV="${APP_UPLOAD_DIR//\\/\\\\}"
+UPLOAD_DIR_ENV="${UPLOAD_DIR_ENV//\"/\\\"}"
 if [[ "$ENABLE_HTTPS" == "true" ]]; then
   APP_HOST="${BIND_HOST:-${HOST:-127.0.0.1}}"
   if [[ "$APP_HOST" != "127.0.0.1" && "$APP_HOST" != "0.0.0.0" ]]; then
@@ -371,6 +382,7 @@ ASSETFLOW_DB_USER=${APP_DB_USER}
 ASSETFLOW_DB_PASSWORD=${DB_PASSWORD}
 DATABASE_URL=postgresql://${APP_DB_USER}:${DB_PASSWORD}@127.0.0.1:5432/${APP_DB_NAME}
 SESSION_SECRET="${SESSION_SECRET_ENV}"
+UPLOAD_DIR="${UPLOAD_DIR_ENV}"
 NODE_ENV=production
 PORT=${APP_PORT}
 HOST=${APP_HOST}
@@ -409,6 +421,8 @@ find "$APP_DIR" -path "$ENV_FILE" -prune -o -type f ! -perm /111 -exec chmod 064
 chown root:root "$ENV_FILE"
 chmod 0600 "$ENV_FILE"
 install -d -o assetflow -g assetflow -m 0750 \
+  /var/lib/assetflow/uploads \
+  /var/lib/assetflow/uploads/backup-evidence \
   "$APP_DIR/server/uploads" \
   "$APP_DIR/server/uploads/project-documents" \
   "$APP_DIR/server/uploads/backup-evidence"

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { Pool } from "pg";
@@ -110,6 +111,10 @@ describe("on-prem deployment safeguards", () => {
     expect(installer).toContain('"$NODE_MAJOR" -lt 22');
     expect(installer).toContain('"$INSTALLED_NODE_MAJOR" -ge 22');
     expect(installer).toContain("TimeoutStopSec=30");
+    expect(installer).toContain('APP_UPLOAD_DIR="$(read_env_value UPLOAD_DIR)"');
+    expect(installer).toContain('${UPLOAD_DIR:-/var/lib/assetflow/uploads}');
+    expect(installer).toContain('/var/lib/assetflow/uploads/backup-evidence');
+    expect(installer).toContain('UPLOAD_DIR="${UPLOAD_DIR_ENV}"');
     expect(installer).toContain("systemctl start assetflow.service");
     expect(installer).not.toContain("systemctl restart assetflow.service");
     expect(installer).not.toContain("systemctl enable --now assetflow.service");
@@ -121,6 +126,16 @@ describe("on-prem deployment safeguards", () => {
     expect(upgrade).toContain("mktemp -d");
     expect(upgrade).toContain("set -o noclobber");
     expect(upgrade).toContain('dist/onprem-bootstrap.sql');
+  });
+
+  it("preserves configured UPLOAD_DIR values and adds only the durable default when absent", () => {
+    const existing = 'UPLOAD_DIR="/mnt/assetflow-storage"\nCUSTOM_SETTING=kept';
+    expect(readEnvValue(existing, "UPLOAD_DIR")).toBe("/mnt/assetflow-storage");
+    expect(unmanagedEnv(existing)).toBe("CUSTOM_SETTING=kept\n");
+    const installer = readFileSync("scripts/onprem-install.sh", "utf8");
+    expect(installer).toContain('APP_UPLOAD_DIR="${APP_UPLOAD_DIR:-${UPLOAD_DIR:-/var/lib/assetflow/uploads}}"');
+    expect(installer).toContain('install -d -o assetflow -g assetflow -m 0750');
+    expect(installer).toContain('chown -R assetflow:assetflow "$APP_DIR/server/uploads"');
   });
 
   it("keeps host-native TLS optional and constrains the generated proxy and private key", async () => {
