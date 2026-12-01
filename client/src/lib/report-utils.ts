@@ -245,8 +245,30 @@ export function exportToPDF(
       filters.map(filter => `${filter.label}: ${filter.value}`).join(" | "),
       doc.internal.pageSize.getWidth() - 28,
     );
-    doc.text(filterLines, 14, 36);
-    tableStartY = 42 + filterLines.length * 5;
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const pageBottomMargin = 14;
+    const filterLineHeight = 5;
+    let filterLineY = 36;
+
+    doc.setFont("helvetica", "normal");
+    for (const filterLine of filterLines) {
+      if (filterLineY > pageHeight - pageBottomMargin) {
+        doc.addPage();
+        doc.setFontSize(10);
+        doc.setFont("helvetica", "bold");
+        doc.text("Applied filters (continued)", 14, 14);
+        doc.setFont("helvetica", "normal");
+        filterLineY = 20;
+      }
+      doc.text(filterLine, 14, filterLineY);
+      filterLineY += filterLineHeight;
+    }
+
+    tableStartY = filterLineY + 6;
+    if (tableStartY > pageHeight - 35) {
+      doc.addPage();
+      tableStartY = 30;
+    }
   }
 
   // Add table

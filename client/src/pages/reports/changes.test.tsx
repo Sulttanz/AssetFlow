@@ -560,6 +560,31 @@ describe("change report page", () => {
     }
   });
 
+  it("passes a long active search through to the PDF filter summary", async () => {
+    const longSearch = "Database maintenance window ".repeat(20).trim();
+    reportRows = [{ ...history[0], title: longSearch }];
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+
+    expect(await screen.findByText(longSearch)).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText("Search change #, title..."), {
+      target: { value: longSearch },
+    });
+    await waitFor(() => {
+      expect(requests.some(url =>
+        new URL(url, "http://report.test").searchParams.get("search") === longSearch,
+      )).toBe(true);
+      expect(queryClient.isFetching()).toBe(0);
+      expect(screen.getByText(longSearch)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText("PDF", { selector: "button" }));
+
+    await waitFor(() => expect(exportToPDF).toHaveBeenCalledOnce());
+    expect(vi.mocked(exportToPDF).mock.calls[0][5]).toEqual([
+      { label: "Search change #, title...", value: longSearch },
+    ]);
+  });
+
   it.each(["Excel", "PDF", "Print"])("retains linked services and assets in the table and %s export", async exportType => {
     const services = "Impact Payroll, Impact Reporting";
     const assets = "impact-hosting-server, IMP-01 — Impact Router, IMP-02 — Impact Switch";

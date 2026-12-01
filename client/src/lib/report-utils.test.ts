@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { pdfDocument, createPdf, autoTable } = vi.hoisted(() => {
   const document = {
-    internal: { pageSize: { getWidth: vi.fn(() => 600) } },
+    internal: { pageSize: { getWidth: vi.fn(() => 600), getHeight: vi.fn(() => 297) } },
     setFontSize: vi.fn(),
     setFont: vi.fn(),
     text: vi.fn(),
     splitTextToSize: vi.fn((text: string) => [text]),
+    addPage: vi.fn(),
     save: vi.fn(),
   };
   return {
@@ -29,6 +30,8 @@ describe("change report file generation", () => {
     pdfDocument.setFont.mockClear();
     pdfDocument.text.mockClear();
     pdfDocument.splitTextToSize.mockClear();
+    pdfDocument.splitTextToSize.mockImplementation((text: string) => [text]);
+    pdfDocument.addPage.mockClear();
     pdfDocument.save.mockClear();
   });
 
@@ -113,12 +116,56 @@ describe("change report file generation", () => {
     expect(createPdf).toHaveBeenCalledWith({ orientation: "landscape" });
     expect(pdfDocument.text).toHaveBeenCalledWith("Change Management Report", 14, 15);
     expect(pdfDocument.text).toHaveBeenCalledWith("Applied filters", 14, 30);
-    expect(pdfDocument.text).toHaveBeenCalledWith(["Status: In Progress"], 14, 36);
+    expect(pdfDocument.text).toHaveBeenCalledWith("Status: In Progress", 14, 36);
     expect(autoTable).toHaveBeenCalledWith(pdfDocument, expect.objectContaining({
       head: [["Change #", "Title", "Status", "Affected Services", "Affected Assets"]],
       body: [["CHG-2026-042", "Database failover", "In Progress", "Impact Payroll, Impact Reporting", "impact-hosting-server, IMP-01 — Impact Router, IMP-02 — Impact Switch"]],
       startY: 47,
     }));
     expect(pdfDocument.save).toHaveBeenCalledWith("changes-report.pdf");
+  });
+
+  it("paginates long filter summaries within page bounds and starts the table after them", async () => {
+    const { exportToPDF } = await reportUtils;
+    const wrappedLines = Array.from({ length: 60 }, (_, index) => `Search text line ${index + 1}`);
+    pdfDocument.splitTextToSize.mockReturnValue(wrappedLines);
+
+    exportToPDF(
+      [["CHG-2026-042", "Database failover"]],
+      ["Change #", "Title"],
+      "Change Management Report",
+      "changes-report",
+      "portrait",
+      [{ label: "Search change #, title...", value: "a very long active search" }],
+    );
+
+    expect(pdfDocument.addPage).toHaveBeenCalledOnce();
+    for (const line of wrappedLines) {
+      const lineCall = pdfDocument.text.mock.calls.find(([text]) => text === line);
+      expect(lineCall).toBeTruthy();
+      expect(lineCall?.[2]).toBeLessThanOrEqual(297 - 14);
+    }
+    expect(pdfDocument.text).toHaveBeenCalledWith("Applied filters (continued)", 14, 14);
+
+    const lastFilterLineCall = pdfDocument.text.mock.calls.find(([text]) => text === wrappedLines.at(-1));
+    const tableOptions = autoTable.mock.calls[0][1] as { startY: number; body: string[][] };
+    expect(tableOptions.startY).toBeGreaterThan(lastFilterLineCall?.[2] as number);
+    expect(tableOptions.startY).toBeLessThan(297 - 35);
+    expect(tableOptions.body).toEqual([["CHG-2026-042", "Database failover"]]);
+  });
+
+  it("keeps the compact table position when there are no active filters", async () => {
+    const { exportToPDF } = await reportUtils;
+
+    exportToPDF(
+      [["CHG-2026-042", "Database failover"]],
+      ["Change #", "Title"],
+      "Change Management Report",
+      "changes-report",
+    );
+
+    expect(pdfDocument.addPage).not.toHaveBeenCalled();
+    expect(autoTable).toHaveBeenCalledWith(pdfDocument, expect.objectContaining({ startY: 30 }));
+    expect(pdfDocument.text).not.toHaveBeenCalledWith("Applied filters", 14, 30);
   });
 });
