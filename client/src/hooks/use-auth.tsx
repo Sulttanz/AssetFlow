@@ -177,7 +177,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           staleTime: 0,
         });
         if (disposed || !itsmDisabled) return;
-        if (modules.some((module) => module.key === "itsm" && !module.enabled)) {
+        const itsmModule = modules.find((module) => module.key === "itsm");
+        if (!itsmModule?.enabled) {
           scheduleAccessRecheck();
           startAccessEvents();
           return;

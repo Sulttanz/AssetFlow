@@ -805,6 +805,48 @@ it("reopens the CAB stream after ITSM is restored without retrying while disable
   expect(FakeEventSource.instances[2].url).toBe("/api/changes/events");
 });
 
+it("keeps CAB alerts paused until module status explicitly enables ITSM", async () => {
+  vi.useFakeTimers();
+  const fetchAccess = vi.fn()
+    .mockResolvedValueOnce(response(200, { id: "alice", isActive: true }))
+    .mockResolvedValueOnce(response(200, [{ key: "itsm", enabled: false }]))
+    .mockResolvedValueOnce(response(200, []))
+    .mockResolvedValueOnce(response(200, []))
+    .mockResolvedValueOnce(response(200, [{ key: "itsm", enabled: true }]))
+    .mockResolvedValueOnce(response(200, { id: "alice", isActive: true }));
+  vi.stubGlobal("fetch", fetchAccess);
+  const cabStream = renderAuthWithStream();
+
+  cabStream.dispatchEvent(new Event("error"));
+  await flushAsyncWork();
+  const accessStream = FakeEventSource.instances[1];
+  expect(accessStream.url).toBe("/api/module-settings/events");
+  expect(cabStream.close).toHaveBeenCalledOnce();
+
+  accessStream.dispatchEvent(new Event("itsm-enabled"));
+  await flushAsyncWork();
+  expect(fetchAccess).toHaveBeenCalledTimes(3);
+  expect(FakeEventSource.instances).toHaveLength(2);
+  expect(accessStream.close).not.toHaveBeenCalled();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  await flushAsyncWork();
+  expect(fetchAccess).toHaveBeenCalledTimes(4);
+  expect(FakeEventSource.instances).toHaveLength(2);
+  expect(accessStream.close).not.toHaveBeenCalled();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  await flushAsyncWork();
+  expect(fetchAccess).toHaveBeenCalledTimes(6);
+  expect(accessStream.close).toHaveBeenCalledOnce();
+  expect(FakeEventSource.instances).toHaveLength(3);
+  expect(FakeEventSource.instances[2].url).toBe("/api/changes/events");
+});
+
 it("reopens the CAB stream promptly after an ITSM-enabled signal", async () => {
   const fetchAccess = vi.fn()
     .mockResolvedValueOnce(response(200, { id: "alice", isActive: true }))
