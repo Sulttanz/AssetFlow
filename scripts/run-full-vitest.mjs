@@ -1,17 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const tempRoot = await mkdtemp(path.join(os.tmpdir(), "full-vitest-postgres-"));
+const tempRoot = mkdtempSync(path.join(os.tmpdir(), "full-vitest-postgres-"));
 const dataDirectory = path.join(tempRoot, "postgres-data");
 const postgresLog = path.join(tempRoot, "postgres.log");
 const schemaName = `test_full_${randomUUID().replaceAll("-", "").slice(0, 20)}`;
 let postgresStarted = false;
+let cleanupStarted = false;
 let reportSequence = 0;
 
 function run(command, args, options = {}) {
@@ -21,6 +23,11 @@ function run(command, args, options = {}) {
     ...options,
   });
   if (result.error) throw result.error;
+  if (result.signal) {
+    const error = new Error(`${command} was interrupted by ${result.signal}.`);
+    error.exitCode = 128 + (result.signal === "SIGINT" ? 2 : 15);
+    throw error;
+  }
   if (result.status !== 0) {
     throw new Error(`${command} failed: ${result.stderr || `exit code ${result.status}`}`);
   }
@@ -51,6 +58,31 @@ function testEnvironment(extra = {}) {
   return { ...env, NODE_ENV: "test", ...extra };
 }
 
+function cleanupTemporaryPostgres() {
+  if (cleanupStarted) return;
+  cleanupStarted = true;
+  try {
+    if (postgresStarted) {
+      run("pg_ctl", ["-D", dataDirectory, "-m", "fast", "-w", "stop"], {
+        env: testEnvironment(),
+      });
+    }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    try {
+      cleanupTemporaryPostgres();
+    } catch (error) {
+      console.error(`Failed to clean up the temporary PostgreSQL cluster after ${signal}:`, error);
+    }
+    process.exit(128 + (signal === "SIGINT" ? 2 : 15));
+  });
+}
+
 try {
   const port = await findAvailablePort();
   run("initdb", [
@@ -63,6 +95,9 @@ try {
     "--no-instructions",
   ], { stdio: "inherit", env: testEnvironment() });
 
+  // Treat startup as possibly successful even when an interruption stops
+  // pg_ctl after PostgreSQL has begun starting in the background.
+  postgresStarted = true;
   run("pg_ctl", [
     "-D", dataDirectory,
     "-l", postgresLog,
@@ -70,8 +105,6 @@ try {
     "-w",
     "start",
   ], { stdio: "inherit", env: testEnvironment() });
-  postgresStarted = true;
-
   const adminUrl = `postgresql://postgres@127.0.0.1:${port}/postgres`;
   run("psql", [
     "--host", "127.0.0.1",
@@ -132,6 +165,11 @@ try {
         env: { ...vitestEnvironment, ...extraEnvironment },
       },
     );
+    if (result.signal) {
+      const error = new Error(`Vitest was interrupted by ${result.signal}.`);
+      error.exitCode = 128 + (result.signal === "SIGINT" ? 2 : 15);
+      throw error;
+    }
     if (result.error) throw result.error;
 
     const report = JSON.parse(await readFile(reportPath, "utf8"));
@@ -224,14 +262,9 @@ try {
       }
     }
   }
+} catch (error) {
+  if (error?.exitCode) process.exitCode = error.exitCode;
+  else throw error;
 } finally {
-  try {
-    if (postgresStarted) {
-      run("pg_ctl", ["-D", dataDirectory, "-m", "fast", "-w", "stop"], {
-        env: testEnvironment(),
-      });
-    }
-  } finally {
-    await rm(tempRoot, { recursive: true, force: true });
-  }
+  cleanupTemporaryPostgres();
 }

@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cab-schema-sync-test-"));
+const tempRoot = mkdtempSync(path.join(os.tmpdir(), "cab-schema-sync-test-"));
 const dataDirectory = path.join(tempRoot, "postgres-data");
 const postgresLog = path.join(tempRoot, "postgres.log");
 const reportPath = path.join(tempRoot, "vitest-report.json");
 let postgresStarted = false;
+let cleanupStarted = false;
 const testEnvironment = {};
 for (const key of ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "CI"]) {
   if (process.env[key]) testEnvironment[key] = process.env[key];
@@ -25,9 +27,37 @@ function run(command, args, options = {}) {
     ...options,
   });
   if (result.error) throw result.error;
+  if (result.signal) {
+    const error = new Error(`${command} was interrupted by ${result.signal}.`);
+    error.exitCode = 128 + (result.signal === "SIGINT" ? 2 : 15);
+    throw error;
+  }
   if (result.status !== 0) {
     throw new Error(`${command} ${args.join(" ")} failed with exit code ${result.status}`);
   }
+}
+
+function cleanupTemporaryPostgres() {
+  if (cleanupStarted) return;
+  cleanupStarted = true;
+  try {
+    if (postgresStarted) {
+      run("pg_ctl", ["-D", dataDirectory, "-m", "fast", "-w", "stop"]);
+    }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    try {
+      cleanupTemporaryPostgres();
+    } catch (error) {
+      console.error(`Failed to clean up the temporary PostgreSQL cluster after ${signal}:`, error);
+    }
+    process.exit(128 + (signal === "SIGINT" ? 2 : 15));
+  });
 }
 
 async function findAvailablePort() {
@@ -80,6 +110,9 @@ try {
     "--username=postgres",
     "--no-instructions",
   ]);
+  // Treat startup as possibly successful even when an interruption stops
+  // pg_ctl after PostgreSQL has begun starting in the background.
+  postgresStarted = true;
   run("pg_ctl", [
     "-D", dataDirectory,
     "-l", postgresLog,
@@ -87,8 +120,6 @@ try {
     "-w",
     "start",
   ]);
-  postgresStarted = true;
-
   run("psql", [
     "--host", "127.0.0.1",
     "--port", String(port),
@@ -128,6 +159,11 @@ try {
       },
     },
   );
+  if (result.signal) {
+    const error = new Error(`Vitest was interrupted by ${result.signal}.`);
+    error.exitCode = 128 + (result.signal === "SIGINT" ? 2 : 15);
+    throw error;
+  }
   if (result.error) throw result.error;
   const report = JSON.parse(await readFile(reportPath, "utf8"));
   if (result.status !== 0) {
@@ -141,12 +177,9 @@ try {
 
   assertNoSkippedTests(report);
   console.log("CAB schema sync PostgreSQL regression passed with no skipped tests.");
+} catch (error) {
+  if (error?.exitCode) process.exitCode = error.exitCode;
+  else throw error;
 } finally {
-  try {
-    if (postgresStarted) {
-      run("pg_ctl", ["-D", dataDirectory, "-m", "fast", "-w", "stop"]);
-    }
-  } finally {
-    await rm(tempRoot, { recursive: true, force: true });
-  }
+  cleanupTemporaryPostgres();
 }

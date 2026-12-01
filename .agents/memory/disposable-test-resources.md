@@ -17,3 +17,15 @@ tool before removing its generated temporary directory. Preserve running cluster
 all application databases. Do not indiscriminately delete temporary directories or
 terminate unrelated processes. Use the background task's completion result instead
 of starting duplicate test runs.
+
+Signal listeners do not run while a Node.js runner is blocked in `spawnSync`. Check
+the synchronous child result's `signal` as well, mark PostgreSQL as possibly started
+before invoking `pg_ctl start`, and clean the runner's exact temp root when handling
+an interrupted startup.
+
+**Why:** Interrupting `pg_ctl start` can kill the synchronous child before Node
+dispatches its signal callback, even though PostgreSQL may already be starting.
+
+**How to apply:** When a test runner uses synchronous child processes, verify both
+process-level signal handling and the child result's signal when testing interruption
+cleanup.
