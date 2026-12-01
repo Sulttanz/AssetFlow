@@ -8,7 +8,28 @@ import { fileURLToPath } from "node:url";
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packageJson = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
 const replitConfig = await readFile(path.join(projectRoot, ".replit"), "utf8");
+const scheduledAudit = await readFile(
+  path.join(projectRoot, ".github/workflows/dependency-security-audit.yml"),
+  "utf8",
+);
 const npmExecutable = execFileSync("which", ["npm"], { encoding: "utf8" }).trim();
+
+assert.equal(
+  packageJson.scripts["audit:security:all"],
+  "npm audit --audit-level=moderate",
+  "package.json must define a full locked-dependency audit that fails on moderate advisories",
+);
+assert.match(scheduledAudit, /^\s{2}schedule:\s*$/m, "dependency audit workflow must run on a schedule");
+assert.match(
+  scheduledAudit,
+  /^\s{2}workflow_dispatch:\s*$/m,
+  "dependency audit workflow must be manually runnable",
+);
+assert.match(
+  scheduledAudit,
+  /^\s+run: npm run audit:security:all\s*$/m,
+  "dependency audit workflow must invoke the full locked-dependency audit",
+);
 
 function getDeploymentCommands(configText) {
   let currentTable = [];
