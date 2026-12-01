@@ -52,6 +52,56 @@ export const CHANGE_REPORT_EXPORT_PRESETS: Record<string, ChangeReportExportFiel
   ],
 };
 
+const CHANGE_REPORT_EXPORT_FIELDS_STORAGE_KEY = "change-report-export-fields";
+
+export function getSavedChangeReportExportFieldKeys(userId?: string): ChangeReportExportFieldKey[] {
+  if (!userId || typeof window === "undefined") return [...CHANGE_REPORT_EXPORT_PRESETS.Excel];
+
+  try {
+    const savedFields = window.localStorage.getItem(`${CHANGE_REPORT_EXPORT_FIELDS_STORAGE_KEY}:${userId}`);
+    if (!savedFields) return [...CHANGE_REPORT_EXPORT_PRESETS.Excel];
+
+    const parsed: unknown = JSON.parse(savedFields);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return [...CHANGE_REPORT_EXPORT_PRESETS.Excel];
+    }
+
+    const availableFields = new Set<string>(CHANGE_REPORT_EXPORT_FIELDS.map(field => field.key));
+    const seenFields = new Set<string>();
+    const fieldKeys: ChangeReportExportFieldKey[] = [];
+    for (const fieldKey of parsed) {
+      if (typeof fieldKey !== "string" || !availableFields.has(fieldKey) || seenFields.has(fieldKey)) {
+        return [...CHANGE_REPORT_EXPORT_PRESETS.Excel];
+      }
+      seenFields.add(fieldKey);
+      fieldKeys.push(fieldKey as ChangeReportExportFieldKey);
+    }
+    return fieldKeys;
+  } catch {
+    return [...CHANGE_REPORT_EXPORT_PRESETS.Excel];
+  }
+}
+
+export function saveChangeReportExportFieldKeys(
+  userId: string | undefined,
+  fieldKeys: ChangeReportExportFieldKey[],
+) {
+  if (!userId || typeof window === "undefined" || fieldKeys.length === 0) return;
+
+  const availableFields = new Set<string>(CHANGE_REPORT_EXPORT_FIELDS.map(field => field.key));
+  if (fieldKeys.some(fieldKey => !availableFields.has(fieldKey))
+    || new Set(fieldKeys).size !== fieldKeys.length) return;
+
+  try {
+    window.localStorage.setItem(
+      `${CHANGE_REPORT_EXPORT_FIELDS_STORAGE_KEY}:${userId}`,
+      JSON.stringify(fieldKeys),
+    );
+  } catch {
+    // The report remains usable when browser storage is unavailable.
+  }
+}
+
 const statusFilterLabels: Record<string, string> = {
   draft: "Draft",
   submitted: "Submitted",

@@ -18,6 +18,8 @@ import {
   getChangeReportActiveFilters,
   getChangeReportExportField,
   getChangeReportExportValue,
+  getSavedChangeReportExportFieldKeys,
+  saveChangeReportExportFieldKeys,
   exportToExcel,
   exportToPDF,
   formatDate,
@@ -129,9 +131,13 @@ export default function ChangesReport() {
   const [scheduledStartTo, setScheduledStartTo] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(() => getSavedPageSize(user?.id));
-  const [exportFieldKeys, setExportFieldKeys] = useState<ChangeReportExportFieldKey[]>([
-    ...CHANGE_REPORT_EXPORT_PRESETS.Excel,
-  ]);
+  const [exportFieldPreference, setExportFieldPreference] = useState(() => ({
+    userId: user?.id,
+    fieldKeys: getSavedChangeReportExportFieldKeys(user?.id),
+  }));
+  const exportFieldKeys = exportFieldPreference.userId === user?.id
+    ? exportFieldPreference.fieldKeys
+    : [...CHANGE_REPORT_EXPORT_PRESETS.Excel];
   const [printChanges, setPrintChanges] = useState<ChangeReportRow[] | null>(null);
   const [printFilters, setPrintFilters] = useState<ReturnType<typeof getChangeReportActiveFilters>>([]);
   const [printFieldKeys, setPrintFieldKeys] = useState<ChangeReportExportFieldKey[]>([
@@ -147,6 +153,18 @@ export default function ChangesReport() {
     setPageSize(getSavedPageSize(user?.id));
     setPage(1);
   }, [user?.id]);
+
+  useEffect(() => {
+    setExportFieldPreference(current => current.userId === user?.id
+      ? current
+      : { userId: user?.id, fieldKeys: getSavedChangeReportExportFieldKeys(user?.id) });
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (user?.id && exportFieldPreference.userId === user.id) {
+      saveChangeReportExportFieldKeys(user.id, exportFieldPreference.fieldKeys);
+    }
+  }, [exportFieldPreference, user?.id]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -401,8 +419,19 @@ export default function ChangesReport() {
     });
   };
 
+  const updateExportFieldKeys = (
+    update: (current: ChangeReportExportFieldKey[]) => ChangeReportExportFieldKey[],
+  ) => {
+    setExportFieldPreference(currentPreference => {
+      const current = currentPreference.userId === user?.id
+        ? currentPreference.fieldKeys
+        : getSavedChangeReportExportFieldKeys(user?.id);
+      return { userId: user?.id, fieldKeys: update(current) };
+    });
+  };
+
   const toggleExportField = (key: ChangeReportExportFieldKey, checked: boolean) => {
-    setExportFieldKeys(current => {
+    updateExportFieldKeys(current => {
       if (checked) return current.includes(key) ? current : [...current, key];
       if (current.length <= 1) return current;
       return current.filter(fieldKey => fieldKey !== key);
@@ -410,7 +439,7 @@ export default function ChangesReport() {
   };
 
   const moveExportField = (key: ChangeReportExportFieldKey, direction: -1 | 1) => {
-    setExportFieldKeys(current => {
+    updateExportFieldKeys(current => {
       const index = current.indexOf(key);
       const nextIndex = index + direction;
       if (index < 0 || nextIndex < 0 || nextIndex >= current.length) return current;
@@ -458,7 +487,7 @@ export default function ChangesReport() {
                         key={preset}
                         variant="outline"
                         size="sm"
-                        onClick={() => setExportFieldKeys([...CHANGE_REPORT_EXPORT_PRESETS[preset]])}
+                        onClick={() => updateExportFieldKeys(() => [...CHANGE_REPORT_EXPORT_PRESETS[preset]])}
                       >
                         {preset} defaults
                       </Button>

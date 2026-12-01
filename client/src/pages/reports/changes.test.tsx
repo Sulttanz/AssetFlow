@@ -618,6 +618,55 @@ describe("change report page", () => {
     }
   });
 
+  it("restores export fields for each viewer without sharing their choices", async () => {
+    const user = userEvent.setup();
+    const renderReport = () => render(
+      <QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>,
+    );
+    const openFields = async () => {
+      await user.click(screen.getByRole("button", { name: /Choose export fields/ }));
+    };
+
+    const firstViewer = renderReport();
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    await openFields();
+    await user.click(screen.getByRole("button", { name: "PDF defaults" }));
+    await user.click(screen.getByRole("button", { name: "Move Title down" }));
+    await user.click(screen.getByRole("checkbox", { name: "Approvals" }));
+    await waitFor(() => expect(window.localStorage.getItem("change-report-export-fields:viewer-1")).toBe(
+      JSON.stringify([
+        "changeNumber", "type", "title", "status", "risk", "requestedBy",
+        "affectedServices", "affectedAssets", "createdAt", "approvals",
+      ]),
+    ));
+    firstViewer.unmount();
+
+    queryClient.clear();
+    authState.userId = "viewer-2";
+    const secondViewer = renderReport();
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    await openFields();
+    expect((screen.getByRole("checkbox", { name: "Assigned To" }) as HTMLButtonElement).getAttribute("data-state")).toBe("checked");
+    expect((screen.getByRole("checkbox", { name: "Approvals" }) as HTMLButtonElement).getAttribute("data-state")).toBe("unchecked");
+    await user.click(screen.getByRole("button", { name: "Print defaults" }));
+    await waitFor(() => expect(window.localStorage.getItem("change-report-export-fields:viewer-2")).not.toBeNull());
+    secondViewer.unmount();
+
+    queryClient.clear();
+    authState.userId = "viewer-1";
+    const returningViewer = renderReport();
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    await openFields();
+    expect((screen.getByRole("checkbox", { name: "Approvals" }) as HTMLButtonElement).getAttribute("data-state")).toBe("checked");
+    await user.click(screen.getByRole("button", { name: "Excel" }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledOnce());
+    expect(vi.mocked(exportToExcel).mock.calls[0][1].map(column => column.key)).toEqual([
+      "changeNumber", "type", "title", "status", "risk", "requestedBy",
+      "affectedServices", "affectedAssets", "createdAt", "approvals",
+    ]);
+    returningViewer.unmount();
+  });
+
   it("keeps export membership stable when matching and non-matching filters change between batches", async () => {
     const user = userEvent.setup();
     const initialRows = Array.from({ length: 250 }, (_, index) => ({
