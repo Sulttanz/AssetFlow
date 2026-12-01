@@ -813,6 +813,69 @@ it("reopens the CAB stream after ITSM is restored without retrying while disable
   expect(FakeEventSource.instances[2].url).toBe("/api/changes/events");
 });
 
+it("recovers one CAB stream after the restoration stream disconnects", async () => {
+  vi.useFakeTimers();
+  const fetchAccess = vi.fn()
+    .mockResolvedValueOnce(response(200, { id: "alice", isActive: true }))
+    .mockResolvedValueOnce(response(200, [{ key: "itsm", enabled: false }]))
+    .mockResolvedValueOnce(response(200, [{ key: "itsm", enabled: false }]))
+    .mockResolvedValueOnce(response(200, [{ key: "itsm", enabled: true }]))
+    .mockResolvedValueOnce(response(200, { id: "alice", isActive: true }));
+  vi.stubGlobal("fetch", fetchAccess);
+  const cabStream = renderAuthWithStream();
+
+  cabStream.dispatchEvent(new Event("error"));
+  await flushAsyncWork();
+  const failedAccessStream = FakeEventSource.instances[1];
+  expect(failedAccessStream.url).toBe("/api/module-settings/events");
+  expect(cabStream.close).toHaveBeenCalledOnce();
+
+  failedAccessStream.dispatchEvent(new Event("error"));
+  await flushAsyncWork();
+  expect(failedAccessStream.close).toHaveBeenCalledOnce();
+  expect(FakeEventSource.instances).toHaveLength(2);
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  await flushAsyncWork();
+  const replacementAccessStream = FakeEventSource.instances[2];
+  expect(fetchAccess.mock.calls.map(([url]) => url)).toEqual([
+    "/api/user",
+    "/api/module-settings",
+    "/api/module-settings",
+  ]);
+  expect(FakeEventSource.instances).toHaveLength(3);
+  expect(replacementAccessStream.url).toBe("/api/module-settings/events");
+  expect(failedAccessStream.close).toHaveBeenCalledOnce();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  await flushAsyncWork();
+
+  expect(fetchAccess.mock.calls.map(([url]) => url)).toEqual([
+    "/api/user",
+    "/api/module-settings",
+    "/api/module-settings",
+    "/api/module-settings",
+    "/api/user",
+  ]);
+  expect(replacementAccessStream.close).toHaveBeenCalledOnce();
+  expect(cabStream.close).toHaveBeenCalledOnce();
+  expect(FakeEventSource.instances).toHaveLength(4);
+  expect(FakeEventSource.instances[3].url).toBe("/api/changes/events");
+  expect(FakeEventSource.instances.filter((source) => source.url === "/api/changes/events"))
+    .toHaveLength(2);
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  await flushAsyncWork();
+  expect(fetchAccess).toHaveBeenCalledTimes(5);
+  expect(FakeEventSource.instances).toHaveLength(4);
+});
+
 it("keeps CAB alerts paused until module status explicitly enables ITSM", async () => {
   vi.useFakeTimers();
   const fetchAccess = vi.fn()
