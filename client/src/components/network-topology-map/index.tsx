@@ -148,6 +148,26 @@ export default function NetworkTopologyMap({
     });
     return counts;
   }, [links]);
+  const documentedConnectionThreshold = useMemo(() => {
+    const counts = devices.map(device => linkCountsByDevice.get(device.id) ?? 0).sort((a, b) => a - b);
+    if (counts.length === 0) return null;
+    const quantile = (value: number) => {
+      const position = (counts.length - 1) * value;
+      const lower = Math.floor(position);
+      const upper = Math.ceil(position);
+      return counts[lower] + (counts[upper] - counts[lower]) * (position - lower);
+    };
+    const median = quantile(0.5);
+    return median + (quantile(0.75) - quantile(0.25));
+  }, [devices, linkCountsByDevice]);
+  const highlyConnectedDeviceIds = useMemo(() => new Set(
+    documentedConnectionThreshold === null
+      ? []
+      : devices
+        .filter(device => (linkCountsByDevice.get(device.id) ?? 0) > documentedConnectionThreshold)
+        .map(device => device.id),
+  ), [devices, linkCountsByDevice, documentedConnectionThreshold]);
+  const visibleHighlyConnectedCount = Array.from(visibleDeviceIds).filter(id => highlyConnectedDeviceIds.has(id)).length;
   const devicesWithoutDocumentedLinks = useMemo(
     () => groups.flatMap(group => group.devices).filter(device => !linkCountsByDevice.has(device.id)).length,
     [groups, linkCountsByDevice],
@@ -177,9 +197,19 @@ export default function NetworkTopologyMap({
             >
               No links documented: {devicesWithoutDocumentedLinks}
             </span>
+            <span
+              className="rounded-full border border-[#d5ddd7] bg-[#edf2ed] px-2 py-0.5 text-[10px] font-semibold text-[#526858]"
+              aria-live="polite"
+              aria-label={`${visibleHighlyConnectedCount} matching devices have comparatively more documented connections`}
+            >
+              Higher documented connections: {visibleHighlyConnectedCount}
+            </span>
           </div>
           <p className="mt-1 max-w-3xl text-sm leading-5 text-[#637176]">
             Only documented links are drawn. Missing or unrecorded connections are not shown and should not be inferred as absent.
+          </p>
+          <p id="topology-connectivity-note" className="mt-1 max-w-3xl text-[11px] leading-4 text-[#637176]">
+            Higher documented connections are above the register median plus its interquartile range (more than {documentedConnectionThreshold === null ? "—" : Number.isInteger(documentedConnectionThreshold) ? documentedConnectionThreshold : documentedConnectionThreshold.toFixed(1)} registered connections per device). This compares registered links only; it is not traffic analysis and does not establish a bottleneck.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -280,12 +310,15 @@ export default function NetworkTopologyMap({
                 const colors = roleColor(device.deviceType);
                 const selected = selectedDeviceId === device.id;
                 const hasNoDocumentedLinks = !linkCountsByDevice.has(device.id);
+                const hasHigherDocumentedConnections = highlyConnectedDeviceIds.has(device.id);
+                const documentedConnectionCount = linkCountsByDevice.get(device.id) ?? 0;
                 return (
                   <g
                     key={device.id}
                     role="button"
                     tabIndex={0}
-                    aria-label={`${device.name}, ${labelize(device.deviceType)}, ${device.managementIp || "no management address"}, ${group.name}, ${labelize(device.status)}${hasNoDocumentedLinks ? ", no links documented" : ""}. Select to inspect details.`}
+                    aria-label={`${device.name}, ${labelize(device.deviceType)}, ${device.managementIp || "no management address"}, ${group.name}, ${labelize(device.status)}, ${documentedConnectionCount} documented connections${hasHigherDocumentedConnections ? ", above the relative registered-connection threshold" : ""}${hasNoDocumentedLinks ? ", no links documented" : ""}. Select to inspect details.`}
+                    aria-describedby={hasHigherDocumentedConnections ? "topology-connectivity-note" : undefined}
                     aria-pressed={selected}
                     onClick={() => onSelectDevice(selected ? null : device.id)}
                     onKeyDown={event => selectWithKeyboard(event, device.id)}
@@ -305,8 +338,14 @@ export default function NetworkTopologyMap({
                     />
                     {hasNoDocumentedLinks && (
                       <g aria-hidden="true">
-                        <rect x={x + 140} y={nodeY + 4} width="112" height="14" rx="7" fill="#fbf2dc" stroke="#ead6a8" />
-                        <text x={x + 196} y={nodeY + 13.5} textAnchor="middle" fill="#755b25" fontSize="6.7" fontWeight="700" letterSpacing="0.35">NO LINKS DOCUMENTED</text>
+                        <rect x={x + 128} y={nodeY + 4} width="112" height="14" rx="7" fill="#fbf2dc" stroke="#ead6a8" />
+                        <text x={x + 184} y={nodeY + 13.5} textAnchor="middle" fill="#755b25" fontSize="6.7" fontWeight="700" letterSpacing="0.35">NO LINKS DOCUMENTED</text>
+                      </g>
+                    )}
+                    {hasHigherDocumentedConnections && (
+                      <g aria-hidden="true">
+                        <rect x={x + 128} y={nodeY + 4} width="112" height="14" rx="7" fill="#e8f2ef" stroke="#b8cec5" />
+                        <text x={x + 184} y={nodeY + 13.5} textAnchor="middle" fill="#315d59" fontSize="6.2" fontWeight="700" letterSpacing="0.1">HIGH LINKS · {documentedConnectionCount}</text>
                       </g>
                     )}
                     <rect x={x + 16} y={nodeY + 10} width="3" height="48" rx="1.5" fill={colors.stroke} />
@@ -350,12 +389,17 @@ export default function NetworkTopologyMap({
                 <Detail label="Manufacturer / model" value={[selectedDevice.manufacturer, selectedDevice.model].filter(Boolean).join(" · ")} />
                 <Detail label="Firmware" value={selectedDevice.firmwareVersion} mono />
                 <Detail label="Serial number" value={selectedDevice.serialNumber} mono />
-                <Detail label="Documented links" value={selectedDeviceLinkCount === 0 ? "No links documented" : selectedDeviceLinkCount.toString()} />
+                <Detail label="Documented connections" value={selectedDeviceLinkCount === 0 ? "No links documented" : selectedDeviceLinkCount.toString()} />
                 <Detail label="Notes" value={selectedDevice.notes} />
               </dl>
               {selectedDeviceLinkCount === 0 && (
                 <p className="rounded-md border border-[#ead6a8] bg-[#fbf2dc] px-2.5 py-2 text-[10px] leading-4 text-[#755b25]">
                   No links are documented for this device. This does not confirm whether a real connection exists.
+                </p>
+              )}
+              {highlyConnectedDeviceIds.has(selectedDevice.id) && (
+                <p className="rounded-md border border-[#b8cec5] bg-[#e8f2ef] px-2.5 py-2 text-[10px] leading-4 text-[#315d59]">
+                  This device has comparatively more registered connections than the register baseline. This is not traffic analysis and does not establish a bottleneck.
                 </p>
               )}
               <p className="border-t border-[#dce1db] pt-3 text-[10px] leading-4 text-[#778580]">This inspection shows registered fields only. Undocumented asset details and connections are not implied.</p>

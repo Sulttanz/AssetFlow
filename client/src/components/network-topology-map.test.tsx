@@ -149,6 +149,45 @@ describe("network topology map", () => {
     expect(screen.getByText(/This does not confirm whether a real connection exists/)).toBeTruthy();
   });
 
+  it("identifies devices above the registered-link baseline without implying traffic bottlenecks", () => {
+    const extraDevices = [
+      { ...devices[2], id: "leaf-1", name: "Leaf One", hostname: "leaf-01" },
+      { ...devices[2], id: "leaf-2", name: "Leaf Two", hostname: "leaf-02" },
+    ];
+    const devicesWithLeaves = [...devices, ...extraDevices];
+    const registeredLinks = ["switch-1", "ap-1", "leaf-1", "leaf-2"].flatMap((targetDeviceId, index) =>
+      [0, 1].map(copy => ({
+        ...links[0],
+        id: `registered-${index}-${copy}`,
+        sourceDeviceId: "router-1",
+        targetDeviceId,
+        targetName: devicesWithLeaves.find(device => device.id === targetDeviceId)!.name,
+        targetHostname: devicesWithLeaves.find(device => device.id === targetDeviceId)!.hostname,
+        sourceName: "Edge Router",
+        sourceHostname: "edge-01",
+        sourceInterface: `ge-0/0/${index}-${copy}`,
+      })),
+    );
+
+    render(
+      <NetworkTopologyMap
+        zones={zones}
+        devices={devicesWithLeaves}
+        links={registeredLinks}
+        search=""
+        onSearchChange={vi.fn()}
+        selectedDeviceId={null}
+        onSelectDevice={vi.fn()}
+      />,
+    );
+
+    const router = screen.getByRole("button", { name: /Edge Router.*8 documented connections.*above the relative registered-connection threshold/ });
+    expect(router.getAttribute("aria-describedby")).toBe("topology-connectivity-note");
+    expect(screen.getByText("HIGH LINKS · 8")).toBeTruthy();
+    expect(screen.getByText("Higher documented connections: 1")).toBeTruthy();
+    expect(screen.getByText(/not traffic analysis and does not establish a bottleneck/)).toBeTruthy();
+  });
+
   it("supports selecting devices by keyboard and exposes recorded details", () => {
     const onSelectDevice = vi.fn();
     const { rerender } = render(
