@@ -488,6 +488,41 @@ describe("CAB route notifications across signed-in sessions", () => {
       changes: ((await changes.json()) as { changes: Array<{ status: string; approvals: Approval[] }> }).changes };
   }
 
+  it("keeps removed CAB assignments as their own conflict without writing or publishing", async () => {
+    const manager = await login("manager");
+    const alice = await login("alice");
+    const aliceStream = await openStream(alice);
+    const removedApproval: Approval = {
+      id: "approval-removed-alice",
+      changeId: change.id,
+      approverId: null,
+      originalApproverId: "alice",
+      decision: "pending",
+      removedAt: new Date(),
+      removedById: "manager",
+      decidedAt: null,
+    };
+    approvals.push(removedApproval);
+
+    try {
+      const response = await request("/api/changes/change-1/approvals", manager, "POST", { approverId: "alice" });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        message: "This CAB member was removed from the change and cannot be re-added.",
+        code: "CAB_APPROVER_REMOVED",
+      });
+      expect(approvals).toEqual([removedApproval]);
+      expect(store.createAuditLog).not.toHaveBeenCalled();
+      expect(aliceStream.count).toBe(0);
+      expect(notify.mock.calls.some(([sql]) => String(sql).includes("pg_notify"))).toBe(false);
+    } finally {
+      aliceStream.abort();
+      await aliceStream.closed;
+      await vi.waitFor(() => expect(cabLeases).toHaveLength(0));
+    }
+  });
+
   it("returns one duplicate conflict when concurrent assignments hit the database uniqueness fallback", async () => {
     const manager = await login("manager");
     const secondManager = await login("bob");
