@@ -399,6 +399,52 @@ describe("change report page", () => {
     expect(requests.some(url => new URL(url, "http://report.test").searchParams.get("pageSize") === "100")).toBe(true);
   });
 
+  it("updates the open report when another tab changes this viewer's page size", async () => {
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("Report change 51")).toBeTruthy();
+    expect(screen.getByText("Page 2 of 2")).toBeTruthy();
+
+    act(() => {
+      window.localStorage.setItem("change-report-page-size:viewer-1", "25");
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: "change-report-page-size:viewer-1",
+        newValue: "25",
+      }));
+    });
+
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    expect(screen.getByText("Page 1 of 3")).toBeTruthy();
+    expect(requests.some(url => {
+      const params = new URL(url, "http://report.test").searchParams;
+      return params.get("page") === "1" && params.get("pageSize") === "25";
+    })).toBe(true);
+  });
+
+  it("ignores another viewer's page-size storage event", async () => {
+    window.localStorage.setItem("change-report-page-size:viewer-2", "100");
+    const { rerender } = render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+
+    expect(await screen.findByText("Page 1 of 2")).toBeTruthy();
+    authState.userId = "viewer-2";
+    rerender(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Page 1 of 1")).toBeTruthy();
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: "change-report-page-size:viewer-1",
+        newValue: "25",
+      }));
+    });
+
+    expect(screen.getByText("Page 1 of 1")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Rows per page" }).textContent).toContain("100");
+    expect(requests.some(url => new URL(url, "http://report.test").searchParams.get("pageSize") === "25")).toBe(false);
+  });
+
   it("filters scheduled start dates inclusively before pagination and can clear an empty result", async () => {
     const user = userEvent.setup();
     reportRows = [

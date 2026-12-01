@@ -224,6 +224,25 @@ export default function ChangesReport() {
   }, [user?.id]);
 
   useEffect(() => {
+    if (!user?.id || typeof window === "undefined") return;
+
+    const storageKey = `${PAGE_SIZE_STORAGE_KEY}:${user.id}`;
+    const syncPageSize = (event: StorageEvent) => {
+      if (event.key !== storageKey) return;
+
+      const storedPageSize = Number(event.newValue);
+      const nextPageSize = PAGE_SIZE_OPTIONS.includes(storedPageSize as typeof PAGE_SIZE_OPTIONS[number])
+        ? storedPageSize
+        : DEFAULT_PAGE_SIZE;
+      setPageSize(nextPageSize);
+      setPage(1);
+    };
+
+    window.addEventListener("storage", syncPageSize);
+    return () => window.removeEventListener("storage", syncPageSize);
+  }, [user?.id]);
+
+  useEffect(() => {
     setExportFieldPreference(current => current.userId === user?.id
       ? current
       : { userId: user?.id, fieldKeys: getSavedChangeReportExportFieldKeys(user?.id) });
