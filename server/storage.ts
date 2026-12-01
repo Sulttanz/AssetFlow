@@ -44,6 +44,15 @@ import { clearDatabaseBusinessData } from "./system-data-reset";
 import { createGovernedDropdown, mutateGovernedDropdown, assertBuiltinMutation } from "./dropdown-governance";
 import { DEFAULT_RESET_OPTIONS, systemDataResetAudit, type SystemDataResetActor } from "@shared/system-data-reset";
 
+export type ChangeSaveOptions = {
+  // Run target writes on the same transaction, after the parent write and CAB
+  // checks. Throwing here must roll back every part of the save.
+  syncTargets?: (
+    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    changeId: string,
+  ) => Promise<void>;
+};
+
 function deriveTicketPriority(impact?: string | null, urgency?: string | null, fallback?: string | null): string {
   if (impact && urgency && TICKET_PRIORITY_MATRIX[impact]?.[urgency]) {
     return TICKET_PRIORITY_MATRIX[impact][urgency];
@@ -438,9 +447,9 @@ export interface IStorage {
     approverAccountStatus: "disabled" | "deleted";
   }>>;
   getChange(id: string): Promise<ChangeWithDetails | undefined>;
-  createChange(change: InsertChange): Promise<Change>;
+  createChange(change: InsertChange, options?: ChangeSaveOptions): Promise<Change>;
   updateChange(id: string, change: Partial<InsertChange>): Promise<Change | undefined>;
-  updateChangeWithCabStatusGuard(id: string, change: Partial<InsertChange>, options?: {
+  updateChangeWithCabStatusGuard(id: string, change: Partial<InsertChange>, options?: ChangeSaveOptions & {
     allowedCurrentStatuses?: string[];
     ensureDefaultStages?: boolean;
   }): Promise<{
@@ -2901,7 +2910,8 @@ export class MemStorage implements IStorage {
     approverAccountStatus: "disabled" | "deleted";
   }>> { return []; }
   async getChange(_id: string): Promise<ChangeWithDetails | undefined> { return undefined; }
-  async createChange(change: InsertChange): Promise<Change> {
+  async createChange(change: InsertChange, options?: ChangeSaveOptions): Promise<Change> {
+    if (options?.syncTargets) throw new Error("Transactional change targets require database storage");
     const id = randomUUID(); const now = new Date();
     return {
       ...change, id, changeNumber: "CHG-000001",
@@ -2933,7 +2943,8 @@ export class MemStorage implements IStorage {
     };
   }
   async updateChange(_id: string, _c: Partial<InsertChange>): Promise<Change | undefined> { return undefined; }
-  async updateChangeWithCabStatusGuard(id: string, change: Partial<InsertChange>) {
+  async updateChangeWithCabStatusGuard(id: string, change: Partial<InsertChange>, options?: ChangeSaveOptions) {
+    if (options?.syncTargets) throw new Error("Transactional change targets require database storage");
     return { change: await this.updateChange(id, change), cabPending: false };
   }
   async deleteChange(_id: string): Promise<boolean> { return false; }
@@ -4792,11 +4803,14 @@ export class DatabaseStorage implements IStorage {
     if (!rows[0]) return undefined;
     return (await this.buildChangeDetails(rows))[0];
   }
-  async createChange(change: InsertChange): Promise<Change> {
-    const countResult = await db.select({ count: sql<number>`count(*)` }).from(changes);
-    const seq = Number(countResult[0]?.count || 0) + 1;
-    const result = await db.insert(changes).values({ ...change, changeNumber: `CHG-${String(seq).padStart(6,"0")}` }).returning();
-    return result[0];
+  async createChange(change: InsertChange, options?: ChangeSaveOptions): Promise<Change> {
+    return db.transaction(async tx => {
+      const countResult = await tx.select({ count: sql<number>`count(*)` }).from(changes);
+      const seq = Number(countResult[0]?.count || 0) + 1;
+      const [created] = await tx.insert(changes).values({ ...change, changeNumber: `CHG-${String(seq).padStart(6,"0")}` }).returning();
+      await options?.syncTargets?.(tx, created.id);
+      return created;
+    });
   }
   async updateChange(id: string, change: Partial<InsertChange>): Promise<Change | undefined> {
     return db.transaction(async tx => {
@@ -4809,7 +4823,7 @@ export class DatabaseStorage implements IStorage {
   async updateChangeWithCabStatusGuard(
     id: string,
     change: Partial<InsertChange>,
-    options?: { allowedCurrentStatuses?: string[]; ensureDefaultStages?: boolean },
+    options?: ChangeSaveOptions & { allowedCurrentStatuses?: string[]; ensureDefaultStages?: boolean },
   ) {
     return db.transaction(async tx => {
       // CAB votes lock this same parent row before changing a decision. Locking
@@ -4980,6 +4994,7 @@ export class DatabaseStorage implements IStorage {
       if (updated && options?.ensureDefaultStages) {
         await ensureDefaultChangeStagesInTransaction(tx, updated.id);
       }
+      if (updated) await options?.syncTargets?.(tx, updated.id);
       return { change: updated, cabPending: false, cabReviewReset };
     });
   }

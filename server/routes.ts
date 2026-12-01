@@ -11732,7 +11732,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(503).json({ message: "No active project change approvers are configured. Contact an IT Manager or System Administrator." });
         }
       }
-      const change = await storage.createChange({ ...body, requestedById: user.id });
+      const change = await storage.createChange({ ...body, requestedById: user.id }, {
+        syncTargets: async (tx, changeId) => {
+          if (cmdbEnabled) await syncChangeCiLinks(tx, changeId, targetApplicationIds, targetServerIds);
+          if (assetManagementEnabled) await syncChangeAssetLinks(tx, changeId, targetAssetIds);
+        },
+      });
       if (projectChangeSubmission) {
         try {
           for (const approverId of projectChangeApproverIds) {
@@ -11743,10 +11748,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
           throw error;
         }
       }
-      if (cmdbEnabled || assetManagementEnabled) await db.transaction(async tx => {
-        if (cmdbEnabled) await syncChangeCiLinks(tx, change.id, targetApplicationIds, targetServerIds);
-        if (assetManagementEnabled) await syncChangeAssetLinks(tx, change.id, targetAssetIds);
-      });
       res.status(201).json({ ...change, impactAnalysis: await getChangeImpactAnalysis(change.id) });
     } catch (err) {
       console.error("Failed to create change:", err);
@@ -11774,20 +11775,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       delete body.targetServerIds;
       delete body.targetAssetIds;
       const linkUpdateRequested = cmdbEnabled && (targetIds.targetApplicationIds !== undefined || targetIds.targetServerIds !== undefined);
-      const currentLinks = linkUpdateRequested
-        ? await db.select().from(changeCiLinks).where(eq(changeCiLinks.changeRequestId, req.params.id))
-        : [];
-      const targetApplicationIds = targetIds.targetApplicationIds ?? currentLinks.flatMap(link => link.applicationId ? [link.applicationId] : []);
-      const targetServerIds = targetIds.targetServerIds ?? currentLinks.flatMap(link => link.serverId ? [link.serverId] : []);
-      if (linkUpdateRequested) await validateChangeCiTargets(db, targetApplicationIds, targetServerIds);
       const assetLinkUpdateRequested = assetManagementEnabled && targetIds.targetAssetIds !== undefined;
-      const currentAssetLinks = assetLinkUpdateRequested
-        ? []
-        : assetManagementEnabled
-          ? await db.select().from(changeAssetLinks).where(eq(changeAssetLinks.changeRequestId, req.params.id))
-          : [];
-      const targetAssetIds = targetIds.targetAssetIds ?? currentAssetLinks.map(link => link.assetId);
-      if (assetLinkUpdateRequested) await validateChangeAssetTargets(db, targetAssetIds);
       if (body.scheduledStart) body.scheduledStart = new Date(body.scheduledStart);
       if (body.scheduledEnd)   body.scheduledEnd   = new Date(body.scheduledEnd);
       if (body.actualStart)    body.actualStart    = new Date(body.actualStart);
@@ -11798,7 +11786,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // The storage transaction locks the change row shared with CAB votes,
       // then derives CAB requirements from the locked resulting type/risk and
       // validates approvals from that same vote state.
-      const result = await storage.updateChangeWithCabStatusGuard(req.params.id, body);
+      const result = await storage.updateChangeWithCabStatusGuard(req.params.id, body, {
+        syncTargets: async (tx, changeId) => {
+          if (linkUpdateRequested) {
+            // Resolve omitted target kinds only after taking the parent lock,
+            // so concurrent partial saves cannot restore stale links.
+            const currentLinks = await tx.select().from(changeCiLinks)
+              .where(eq(changeCiLinks.changeRequestId, changeId));
+            const applicationIds = targetIds.targetApplicationIds
+              ?? currentLinks.flatMap(link => link.applicationId ? [link.applicationId] : []);
+            const serverIds = targetIds.targetServerIds
+              ?? currentLinks.flatMap(link => link.serverId ? [link.serverId] : []);
+            await syncChangeCiLinks(tx, changeId, applicationIds, serverIds);
+          }
+          if (assetLinkUpdateRequested) await syncChangeAssetLinks(tx, changeId, targetIds.targetAssetIds!);
+        },
+      });
       if (result.escalationBlocked) {
         return res.status(409).json({
           message: "A risk or change-type escalation cannot be saved after implementation starts or the change is closed. Create a follow-up change for CAB review.",
@@ -11823,12 +11826,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const change = result.change;
       if (!change) return res.status(404).json({ message: "Change not found" });
-      if (linkUpdateRequested || assetLinkUpdateRequested) {
-        await db.transaction(async tx => {
-          if (linkUpdateRequested) await syncChangeCiLinks(tx, change.id, targetApplicationIds, targetServerIds);
-          if (assetLinkUpdateRequested) await syncChangeAssetLinks(tx, change.id, targetAssetIds);
-        });
-      }
       res.json({
         ...change,
         impactAnalysis: await getChangeImpactAnalysis(change.id),

@@ -39,7 +39,7 @@ import
 
 import 
 {
- auditLogs, changeApprovals, changeEnvironmentStages, changes, projectTeamMembers, projects, roles, userRoles, users
+ assets, auditLogs, changeApprovals, changeAssetLinks, changeCiLinks, changeEnvironmentStages, changes, cmdbApplications, projectTeamMembers, projects, roles, servers, userRoles, users
 }
  from "@shared/schema"
 ;
@@ -215,6 +215,172 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 , 60_000)
 ;
 
+
+  it.each([
+    ["create", "server"],
+    ["create", "asset"],
+    ["update", "server"],
+    ["update", "asset"],
+  ] as const)("rolls back a %s and all targets when the %s link insert fails, then retries cleanly", async (operation, failingTarget) => {
+    const userId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    const applicationIds = [randomUUID(), randomUUID()];
+    const serverIds = [randomUUID(), randomUUID()];
+    const assetIds = [randomUUID(), randomUUID()];
+    const title = `Atomic targets ${randomUUID()}`;
+    await db.insert(users).values({
+      id: userId, username: `atomic-${userId}`, email: `${userId}@example.invalid`,
+      password: "test-only", firstName: "Atomic", lastName: "Save",
+    });
+    await db.insert(cmdbApplications).values(applicationIds.map(id => ({
+      id, name: `Application ${id}`, category: "internal", hostingType: "on_premise",
+    })));
+    await db.insert(servers).values(serverIds.map(id => ({
+      id, hostname: `server-${id}`, osPlatform: "linux", environment: "production",
+    })));
+    await db.insert(assets).values(assetIds.map(id => ({ id, name: `Asset ${id}`, type: "laptop" })));
+    if (operation === "update") {
+      await db.insert(changes).values({
+        id: changeId, changeNumber: `TEST-${changeId}`, title: "Original fields",
+        type: "normal", risk: "low", status: "approved", cabRequired: true,
+      });
+      await db.insert(changeApprovals).values({
+        id: approvalId, changeId, approverId: userId, originalApproverId: userId,
+        approverLabel: "Atomic Save", decision: "approved", decidedAt: new Date(),
+      });
+      await db.insert(changeCiLinks).values([
+        { changeRequestId: changeId, applicationId: applicationIds[0] },
+        { changeRequestId: changeId, serverId: serverIds[0] },
+      ]);
+      await db.insert(changeAssetLinks).values({ changeRequestId: changeId, assetId: assetIds[0] });
+    }
+    const originalChange = await db.select().from(changes).where(eq(changes.id, changeId));
+    const originalApproval = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
+    const originalCiLinks = await db.select().from(changeCiLinks).where(eq(changeCiLinks.changeRequestId, changeId));
+    const originalAssetLinks = await db.select().from(changeAssetLinks).where(eq(changeAssetLinks.changeRequestId, changeId));
+    const table = failingTarget === "server" ? "change_ci_links" : "change_asset_links";
+    const column = failingTarget === "server" ? "server_id" : "asset_id";
+    const rejectedId = failingTarget === "server" ? serverIds[1] : assetIds[1];
+    const dropTrigger = async () => {
+      await appPool.query(`DROP TRIGGER IF EXISTS fail_atomic_target ON ${table}`);
+      await appPool.query("DROP FUNCTION IF EXISTS reject_atomic_target()");
+    };
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const save = () => fetch(`${baseUrl}/api/changes${operation === "update" ? `/${changeId}` : ""}`, {
+      method: operation === "create" ? "POST" : "PUT",
+      headers: { "content-type": "application/json", "x-test-user": userId },
+      body: JSON.stringify({
+        title, type: operation === "create" ? "standard" : "normal",
+        risk: operation === "create" ? "low" : "high",
+        targetApplicationIds: [applicationIds[1]],
+        targetServerIds: [serverIds[1]],
+        targetAssetIds: [assetIds[1]],
+      }),
+    });
+    try {
+      // Fail after earlier target writes, not during preflight validation.
+      await appPool.query(`
+        CREATE FUNCTION reject_atomic_target() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.${column} = '${rejectedId}' THEN
+            RAISE EXCEPTION 'simulated target insert failure';
+          END IF;
+          RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER fail_atomic_target BEFORE INSERT ON ${table}
+        FOR EACH ROW EXECUTE FUNCTION reject_atomic_target();
+      `);
+      expect((await save()).status).toBe(500);
+      expect(await db.select().from(changes).where(eq(changes.title, title))).toHaveLength(0);
+      expect(await db.select().from(changes).where(eq(changes.id, changeId))).toEqual(originalChange);
+      expect(await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId))).toEqual(originalApproval);
+      expect(await db.select().from(changeCiLinks).where(eq(changeCiLinks.changeRequestId, changeId))).toEqual(originalCiLinks);
+      expect(await db.select().from(changeAssetLinks).where(eq(changeAssetLinks.changeRequestId, changeId))).toEqual(originalAssetLinks);
+      expect(await db.select().from(changeCiLinks).where(eq(changeCiLinks.applicationId, applicationIds[1]))).toHaveLength(0);
+      expect(await db.select().from(changeCiLinks).where(eq(changeCiLinks.serverId, serverIds[1]))).toHaveLength(0);
+      expect(await db.select().from(changeAssetLinks).where(eq(changeAssetLinks.assetId, assetIds[1]))).toHaveLength(0);
+
+      await dropTrigger();
+      const retry = await save();
+      expect(retry.status).toBe(operation === "create" ? 201 : 200);
+      const saved = await retry.json();
+      expect(saved.title).toBe(title);
+      expect(await db.select().from(changeCiLinks).where(eq(changeCiLinks.changeRequestId, saved.id)))
+        .toEqual(expect.arrayContaining([
+          expect.objectContaining({ applicationId: applicationIds[1], serverId: null }),
+          expect.objectContaining({ applicationId: null, serverId: serverIds[1] }),
+        ]));
+      expect(await db.select().from(changeCiLinks).where(eq(changeCiLinks.changeRequestId, saved.id))).toHaveLength(2);
+      expect(await db.select().from(changeAssetLinks).where(eq(changeAssetLinks.changeRequestId, saved.id)))
+        .toEqual([expect.objectContaining({ assetId: assetIds[1] })]);
+      if (operation === "update") {
+        expect(saved).toMatchObject({ status: "submitted", risk: "high", cabReviewVersion: 2 });
+        expect((await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId)))[0])
+          .toMatchObject({ decision: "pending", reviewVersion: 2 });
+      }
+    } finally {
+      await dropTrigger();
+      permissionSpy.mockRestore();
+    }
+  });
+
+  it("preserves omitted targets and allows explicitly clearing targets in atomic partial saves", async () => {
+    const userId = randomUUID();
+    const changeId = randomUUID();
+    const applicationId = randomUUID();
+    const serverId = randomUUID();
+    const assetId = randomUUID();
+    await db.insert(users).values({
+      id: userId, username: `partial-${userId}`, email: `${userId}@example.invalid`,
+      password: "test-only", firstName: "Partial", lastName: "Save",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Partial targets",
+      type: "standard", risk: "low", status: "draft",
+    });
+    await db.insert(cmdbApplications).values({
+      id: applicationId, name: `Application ${applicationId}`, category: "internal", hostingType: "on_premise",
+    });
+    await db.insert(servers).values({
+      id: serverId, hostname: `server-${serverId}`, osPlatform: "linux", environment: "production",
+    });
+    await db.insert(assets).values({ id: assetId, name: "Partial asset", type: "laptop" });
+    await db.insert(changeCiLinks).values([
+      { changeRequestId: changeId, applicationId },
+      { changeRequestId: changeId, serverId },
+    ]);
+    await db.insert(changeAssetLinks).values({ changeRequestId: changeId, assetId });
+    const update = (body: object) => fetch(`${baseUrl}/api/changes/${changeId}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-test-user": userId },
+      body: JSON.stringify(body),
+    });
+    expect((await update({ targetApplicationIds: [] })).status).toBe(200);
+    expect(await db.select().from(changeCiLinks).where(eq(changeCiLinks.changeRequestId, changeId)))
+      .toEqual([expect.objectContaining({ applicationId: null, serverId })]);
+    expect(await db.select().from(changeAssetLinks).where(eq(changeAssetLinks.changeRequestId, changeId)))
+      .toEqual([expect.objectContaining({ assetId })]);
+    expect((await update({ title: "Fields only" })).status).toBe(200);
+    expect(await db.select().from(changeCiLinks).where(eq(changeCiLinks.changeRequestId, changeId))).toHaveLength(1);
+    expect((await update({ targetServerIds: [], targetAssetIds: [] })).status).toBe(200);
+    expect(await db.select().from(changeCiLinks).where(eq(changeCiLinks.changeRequestId, changeId))).toHaveLength(0);
+    expect(await db.select().from(changeAssetLinks).where(eq(changeAssetLinks.changeRequestId, changeId))).toHaveLength(0);
+  });
+
+  it("does not write targets when CAB blocks the field save", async () => {
+    const changeId = randomUUID();
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "CAB blocked targets",
+      type: "normal", risk: "low", status: "submitted", cabRequired: true,
+    });
+    const syncTargets = vi.fn();
+    const result = await storage.updateChangeWithCabStatusGuard(changeId, { status: "approved" }, { syncTargets });
+    expect(result.cabPending).toBe(true);
+    expect(syncTargets).not.toHaveBeenCalled();
+    expect((await db.select().from(changes).where(eq(changes.id, changeId)))[0].status).toBe("submitted");
+  });
 
   it("rejects inactive and status-missing assignees for changes and environment stages", async () => {
     const managerId = randomUUID();
