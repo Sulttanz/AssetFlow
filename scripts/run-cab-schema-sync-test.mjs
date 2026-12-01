@@ -37,6 +37,27 @@ function run(command, args, options = {}) {
   }
 }
 
+function assertExpectedPostgresMajor() {
+  const expectedMajor = process.env.EXPECTED_POSTGRES_MAJOR;
+  if (!expectedMajor) return;
+  assert.match(expectedMajor, /^\d+$/, "EXPECTED_POSTGRES_MAJOR must be a PostgreSQL major version number.");
+
+  const result = spawnSync("postgres", ["--version"], {
+    cwd: projectRoot,
+    encoding: "utf8",
+    env: testEnvironment,
+  });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, `Could not inspect the selected postgres binary: ${result.stderr}`);
+  const actualMajor = result.stdout.match(/\(PostgreSQL\)\s+(\d+)/)?.[1];
+  assert.equal(
+    actualMajor,
+    expectedMajor,
+    `Expected PostgreSQL ${expectedMajor}, but the selected postgres binary reports ${actualMajor ?? "an unknown version"}.`,
+  );
+  console.log(`Verified PostgreSQL ${actualMajor} for the isolated CAB schema sync suite.`);
+}
+
 function cleanupTemporaryPostgres() {
   if (cleanupStarted) return;
   cleanupStarted = true;
@@ -100,6 +121,7 @@ function assertNoSkippedTests(report) {
 }
 
 try {
+  assertExpectedPostgresMajor();
   const port = await findAvailablePort();
   run("initdb", [
     "-D", dataDirectory,

@@ -58,6 +58,23 @@ function testEnvironment(extra = {}) {
   return { ...env, NODE_ENV: "test", ...extra };
 }
 
+function assertExpectedPostgresMajor() {
+  const expectedMajor = process.env.EXPECTED_POSTGRES_MAJOR;
+  if (!expectedMajor) return;
+  if (!/^\d+$/.test(expectedMajor)) {
+    throw new Error("EXPECTED_POSTGRES_MAJOR must be a PostgreSQL major version number.");
+  }
+
+  const result = run("postgres", ["--version"], { env: testEnvironment() });
+  const actualMajor = result.stdout.match(/\(PostgreSQL\)\s+(\d+)/)?.[1];
+  if (actualMajor !== expectedMajor) {
+    throw new Error(
+      `Expected PostgreSQL ${expectedMajor}, but the selected postgres binary reports ${actualMajor ?? "an unknown version"}.`,
+    );
+  }
+  console.log(`Verified PostgreSQL ${actualMajor} for the isolated full Vitest suite.`);
+}
+
 function cleanupTemporaryPostgres() {
   if (cleanupStarted) return;
   cleanupStarted = true;
@@ -84,6 +101,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 }
 
 try {
+  assertExpectedPostgresMajor();
   const port = await findAvailablePort();
   run("initdb", [
     "-D", dataDirectory,
