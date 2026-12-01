@@ -831,6 +831,104 @@ describe("change report page", () => {
     )?.status).toBe("draft");
   }, 10_000);
 
+  it.each(["Excel", "PDF", "Print"])("keeps the captured filters and matching rows when controls change during %s export", async exportType => {
+    const user = userEvent.setup();
+    const capturedRows = Array.from({ length: 250 }, (_, index) => ({
+      id: `captured-filter-change-${index + 1}`,
+      changeNumber: `CAP-${String(index + 1).padStart(3, "0")}`,
+      title: `Captured export row ${index + 1}`,
+      type: "normal",
+      status: "completed",
+      priority: "medium",
+      risk: "low",
+      createdAt: "2026-10-01T00:00:00.000Z",
+      approvals: [],
+      removedApprovals: [],
+    }));
+    const newlyMatchingRow = {
+      ...capturedRows[0],
+      id: "edited-filter-change",
+      changeNumber: "EDIT-001",
+      title: "Edited export row",
+      status: "draft",
+    };
+    reportRows = [...capturedRows, newlyMatchingRow];
+
+    let releasePageTwo!: () => void;
+    exportPageTwoGate = new Promise<void>(resolve => {
+      releasePageTwo = resolve;
+    });
+    let pageTwoRequested!: () => void;
+    const pageTwoRequest = new Promise<void>(resolve => {
+      pageTwoRequested = resolve;
+    });
+    onExportPageTwoRequest = pageTwoRequested;
+
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Captured export row 1")).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText("Search change #, title..."), {
+      target: { value: "Captured export" },
+    });
+    const statusControl = screen.getAllByRole("combobox")
+      .filter(element => element.getAttribute("aria-label") !== "Appearance")[0];
+    await user.click(statusControl);
+    await user.click(screen.getByRole("option", { name: "Completed" }));
+    await waitFor(() => {
+      expect(requests.some(url => {
+        const params = new URL(url, "http://report.test").searchParams;
+        return params.get("search") === "Captured export" && params.get("status") === "completed";
+      })).toBe(true);
+      expect(screen.getByText((_, element) =>
+        element?.tagName === "P" && element.textContent?.includes("250 matching changes") === true,
+      )).toBeTruthy();
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    await user.click(screen.getByRole("button", { name: exportType }));
+    await pageTwoRequest;
+
+    fireEvent.change(screen.getByPlaceholderText("Search change #, title..."), {
+      target: { value: "Edited export" },
+    });
+    await user.click(statusControl);
+    await user.click(screen.getByRole("option", { name: "Draft" }));
+    expect(await screen.findByText("Edited export row")).toBeTruthy();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    releasePageTwo();
+    await waitFor(() => {
+      if (exportType === "Excel") expect(exportToExcel).toHaveBeenCalledOnce();
+      if (exportType === "PDF") expect(exportToPDF).toHaveBeenCalledOnce();
+      if (exportType === "Print") expect(printMock).toHaveBeenCalledOnce();
+    });
+
+    const expectedFilters = [
+      { label: "Search change #, title...", value: "Captured export" },
+      { label: "Status", value: "Completed" },
+    ];
+    const expectedTitles = capturedRows.map(change => change.title);
+    if (exportType === "Excel") {
+      const [rows, , , filters] = vi.mocked(exportToExcel).mock.calls[0];
+      expect(filters).toEqual(expectedFilters);
+      expect(rows.map(row => row.title)).toEqual(expectedTitles.slice().reverse());
+    } else if (exportType === "PDF") {
+      const [rows, headers, , , , filters] = vi.mocked(exportToPDF).mock.calls[0];
+      expect(filters).toEqual(expectedFilters);
+      const titleIndex = headers.indexOf("Title");
+      expect(titleIndex).toBeGreaterThanOrEqual(0);
+      expect(rows.map(row => row[titleIndex])).toEqual(expectedTitles.slice().reverse());
+    } else {
+      expect(screen.getByText("Applied filters")).toBeTruthy();
+      expect(screen.getByText("Search change #, title...: Captured export")).toBeTruthy();
+      expect(screen.getByText("Status: Completed")).toBeTruthy();
+      expect(screen.queryByText("Search change #, title...: Edited export")).toBeNull();
+      expect(screen.queryByText("Status: Draft")).toBeNull();
+      expect(screen.getAllByText(/Captured export row \d+/)).toHaveLength(capturedRows.length);
+      expect(screen.queryByText("Edited export row")).toBeNull();
+    }
+  }, 10_000);
+
   it("continues exporting without gaps when the last loaded change is deleted", async () => {
     const user = userEvent.setup();
     const initialRows = Array.from({ length: 201 }, (_, index) => ({
