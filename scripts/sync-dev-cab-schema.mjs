@@ -240,7 +240,7 @@ async function prepareConcurrentIndexRetry(client, definition) {
     WHERE table_class.oid = to_regclass($2)
   `, [definition.indexName, definition.relationName]);
 
-  if (!existing || existing.relkind == null) return;
+  if (!existing || existing.relkind == null) return true;
 
   const matchesDefinition =
     existing.relkind === "i" &&
@@ -290,11 +290,12 @@ async function prepareConcurrentIndexRetry(client, definition) {
     );
   }
 
-  if (existing.indisvalid && existing.indisready) return;
+  if (existing.indisvalid && existing.indisready) return false;
 
   await client.query(
     `DROP INDEX CONCURRENTLY IF EXISTS ${quoteIdentifier(existing.schema_name)}.${quoteIdentifier(definition.indexName)}`,
   );
+  return true;
 }
 
 function assertMigrationHasNoTransactionWrapper(sql, name) {
@@ -387,6 +388,10 @@ export async function applyDevSqlMigrations(
               throw new Error(
                 `Migration ${name} changed after it was recorded; add a new migration instead of editing an applied file.`,
               );
+            }
+            const indexNeedsCreation = await prepareConcurrentIndexRetry(client, concurrentIndex);
+            if (indexNeedsCreation) {
+              await client.query(concurrentIndex.sql);
             }
             result.alreadyApplied.push(name);
             continue;

@@ -245,6 +245,90 @@ describe("development SQL migration sync", () => {
 
 describe("development SQL migration sync against PostgreSQL", () => {
   it.skipIf(!integrationDatabaseUrl)(
+    "restores a deleted recorded CAB lookup index without changing its migration record",
+    async () => {
+      const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
+      const schemaName = `cab_sync_deleted_idx_${randomUUID().replaceAll("-", "")}`;
+      const ledgerSchema = `cab_ledger_deleted_idx_${randomUUID().replaceAll("-", "")}`;
+      const quotedSchema = `"${schemaName}"`;
+      const quotedLedgerSchema = `"${ledgerSchema}"`;
+      const migrationName = "20261018_cab_assignment_history_lookup_idx.sql";
+      const migrationSql = await readFile(path.resolve("migrations", migrationName), "utf8");
+      const migrationChecksum = createHash("sha256").update(migrationSql).digest("hex");
+      const directory = await createMigrationDirectory({ [migrationName]: migrationSql });
+      let client: Awaited<ReturnType<typeof pool.connect>> | undefined;
+
+      try {
+        client = await pool.connect();
+        await client.query(`CREATE SCHEMA ${quotedSchema}`);
+        await client.query(`SET search_path TO ${quotedSchema}`);
+        await client.query(`
+          CREATE TABLE change_approvals (
+            change_id varchar NOT NULL,
+            original_approver_id varchar NOT NULL
+          )
+        `);
+
+        const firstRun = await applyDevSqlMigrations(client, { directory, ledgerSchema });
+        expect(firstRun).toEqual({
+          applied: [migrationName],
+          alreadyApplied: [],
+          deferred: null,
+        });
+        const ledgerBefore = await client.query(
+          `SELECT migration_name, checksum, applied_at::text AS applied_at
+           FROM ${quotedLedgerSchema}.sql_migrations`,
+        );
+        expect(ledgerBefore.rows).toEqual([
+          expect.objectContaining({
+            migration_name: migrationName,
+            checksum: migrationChecksum,
+          }),
+        ]);
+        await client.query(
+          `DROP INDEX ${quotedSchema}.change_approvals_change_original_approver_idx`,
+        );
+
+        const recoveryRun = await applyDevSqlMigrations(client, { directory, ledgerSchema });
+        expect(recoveryRun).toEqual({
+          applied: [],
+          alreadyApplied: [migrationName],
+          deferred: null,
+        });
+
+        const restoredIndex = await client.query(
+          `SELECT indexdef FROM pg_indexes
+           WHERE schemaname = $1
+             AND indexname = 'change_approvals_change_original_approver_idx'`,
+          [schemaName],
+        );
+        expect(restoredIndex.rows).toEqual([
+          {
+            indexdef:
+              "CREATE INDEX change_approvals_change_original_approver_idx ON " +
+              `${schemaName}.change_approvals USING btree (change_id, original_approver_id)`,
+          },
+        ]);
+        const ledgerAfter = await client.query(
+          `SELECT migration_name, checksum, applied_at::text AS applied_at
+           FROM ${quotedLedgerSchema}.sql_migrations`,
+        );
+        expect(ledgerAfter.rows).toEqual(ledgerBefore.rows);
+        expect(ledgerAfter.rowCount).toBe(1);
+        expect(await readFile(path.resolve("migrations", migrationName), "utf8")).toBe(migrationSql);
+      } finally {
+        if (client) {
+          await client.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`);
+          await client.query(`DROP SCHEMA IF EXISTS ${quotedLedgerSchema} CASCADE`);
+          client.release();
+        }
+        await pool.end();
+      }
+    },
+    60_000,
+  );
+
+  it.skipIf(!integrationDatabaseUrl)(
     "refuses same-name relations that conflict with a concurrent index migration",
     async () => {
       const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
