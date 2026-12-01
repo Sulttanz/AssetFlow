@@ -9,40 +9,169 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 const packageJson = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
 const replitConfig = await readFile(path.join(projectRoot, ".replit"), "utf8");
 const npmExecutable = execFileSync("which", ["npm"], { encoding: "utf8" }).trim();
+
+function getDeploymentBuildCommand(configText) {
+  let currentTable = [];
+  let deploymentTableCount = 0;
+  let deploymentBuildCommand;
+  let deploymentBuildCount = 0;
+  const rootAssignments = new Set();
+  const rootTables = new Set();
+
+  function fail(message, lineNumber) {
+    assert.fail(`${message} (line ${lineNumber})`);
+  }
+
+  function removeComment(line) {
+    let inString = false;
+    let escaped = false;
+    for (let index = 0; index < line.length; index += 1) {
+      const character = line[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === '"') inString = false;
+      } else if (character === '"') {
+        inString = true;
+      } else if (character === "#") {
+        return line.slice(0, index);
+      }
+    }
+    return line;
+  }
+
+  function parseValue(value, lineNumber) {
+    const trimmed = value.trim();
+    if (trimmed.startsWith('"') || trimmed.startsWith("[")) {
+      try {
+        return JSON.parse(trimmed);
+      } catch {
+        fail("unsupported or malformed TOML value in .replit", lineNumber);
+      }
+    }
+    if (/^(?:true|false)$/.test(trimmed)) return trimmed === "true";
+    if (/^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+    fail("unsupported TOML value in .replit", lineNumber);
+  }
+
+  for (const [index, rawLine] of configText.split(/\r?\n/).entries()) {
+    const lineNumber = index + 1;
+    const line = removeComment(rawLine).trim();
+    if (!line) continue;
+
+    const arrayTableMatch = line.match(/^\[\[\s*([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\s*\]\]$/);
+    if (arrayTableMatch) {
+      const tablePath = arrayTableMatch[1].split(".");
+      if (tablePath[0] === "deployment") {
+        fail("unsupported deployment array-table structure in .replit", lineNumber);
+      }
+      if (rootAssignments.has(tablePath[0])) {
+        fail(`TOML key ${tablePath[0]} cannot also be a table in .replit`, lineNumber);
+      }
+      rootTables.add(tablePath[0]);
+      currentTable = tablePath;
+      continue;
+    }
+
+    const tableMatch = line.match(/^\[\s*([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\s*\]$/);
+    if (tableMatch) {
+      const tablePath = tableMatch[1].split(".");
+      if (tablePath[0] === "deployment" && tablePath.length !== 1) {
+        fail("unsupported nested deployment table structure in .replit", lineNumber);
+      }
+      if (rootAssignments.has(tablePath[0])) {
+        fail(`TOML key ${tablePath[0]} cannot also be a table in .replit`, lineNumber);
+      }
+      rootTables.add(tablePath[0]);
+      const tableName = tablePath.join(".");
+      if (tableName === "deployment") deploymentTableCount += 1;
+      currentTable = tablePath;
+      continue;
+    }
+
+    if (line.startsWith("[") || line.startsWith("'")) {
+      fail("unsupported TOML table or key syntax in .replit", lineNumber);
+    }
+
+    const assignment = line.match(/^([A-Za-z0-9_-]+)\s*=\s*(.+)$/);
+    if (!assignment) fail("unsupported TOML assignment syntax in .replit", lineNumber);
+    const [, key, rawValue] = assignment;
+    if (currentTable.length === 0) {
+      if (rootTables.has(key)) {
+        fail(`TOML table ${key} cannot also be a key in .replit`, lineNumber);
+      }
+      if (rootAssignments.has(key)) {
+        fail(`duplicate TOML key ${key} in .replit`, lineNumber);
+      }
+      rootAssignments.add(key);
+    }
+    const value = parseValue(rawValue, lineNumber);
+    if (currentTable.join(".") === "deployment" && key === "build") {
+      deploymentBuildCount += 1;
+      if (deploymentBuildCount > 1) {
+        fail("duplicate deployment build setting in .replit", lineNumber);
+      }
+      deploymentBuildCommand = value;
+    }
+  }
+
+  assert.equal(deploymentTableCount, 1, ".replit must define exactly one [deployment] section");
+  assert.equal(deploymentBuildCount, 1, ".replit [deployment] section must define exactly one build command");
+  assert.ok(
+    Array.isArray(deploymentBuildCommand) && deploymentBuildCommand.every(item => typeof item === "string"),
+    ".replit deployment build command must be a string array",
+  );
+  return deploymentBuildCommand;
+}
+
+const expectedDeploymentBuildCommand = ["npm", "run", "build"];
+assert.deepEqual(
+  getDeploymentBuildCommand(replitConfig),
+  expectedDeploymentBuildCommand,
+  ".replit deployment build command must contain only the audited npm run build invocation",
+);
+for (const [description, configText] of [
+  ["duplicate deployment sections", `${replitConfig}\n[deployment]\nbuild = ["npm", "run", "build"]\n`],
+  ["duplicate deployment build keys", replitConfig.replace(
+    'build = ["npm", "run", "build"]',
+    'build = ["npm", "run", "build"]\nbuild = ["npm", "run", "other"]',
+  )],
+  ["deployment array table", replitConfig.replace("[deployment]", "[[deployment]]")],
+  ["deployment key and section collision", `deployment = true\n${replitConfig}`],
+  ["nested deployment table", `${replitConfig}\n[deployment.build]\ncommand = ["npm", "run", "build"]\n`],
+  ["dotted deployment build key", replitConfig.replace(
+    'build = ["npm", "run", "build"]',
+    'build = ["npm", "run", "build"]\ndeployment.build = ["npm", "run", "other"]',
+  )],
+  ["inline deployment table", replitConfig.replace(
+    '[deployment]\ndeploymentTarget = "autoscale"\nbuild = ["npm", "run", "build"]\nrun = ["npm", "run", "start"]',
+    'deployment = { build = ["npm", "run", "other"] }',
+  )],
+  ["malformed build array", replitConfig.replace(
+    'build = ["npm", "run", "build"]',
+    'build = ["npm", "run",]',
+  )],
+]) {
+  assert.throws(
+    () => getDeploymentBuildCommand(configText),
+    undefined,
+    `.replit checker must reject ${description}`,
+  );
+}
+assert.deepEqual(
+  getDeploymentBuildCommand(`${replitConfig}\n# [deployment]\n# build = ["npm", "run", "other"]\n`),
+  expectedDeploymentBuildCommand,
+  "comments must not be treated as additional deployment settings",
+);
+
 const tempRoot = await mkdtemp(path.join(os.tmpdir(), "build-audit-gate-"));
 const fixtureDir = path.join(tempRoot, "fixture");
 const shimDir = path.join(tempRoot, "bin");
 const npmShim = path.join(shimDir, "npm");
 const auditLog = path.join(tempRoot, "audit-calls.jsonl");
 const buildMarker = path.join(fixtureDir, "build-ran");
-
-function getDeploymentBuildCommand(configText) {
-  const lines = configText.split(/\r?\n/);
-  const deploymentStart = lines.findIndex(line => line.trim() === "[deployment]");
-  assert.notEqual(deploymentStart, -1, ".replit must define a [deployment] section");
-
-  const nextSection = lines.findIndex((line, index) =>
-    index > deploymentStart && /^\s*\[[^\]]+\]\s*$/.test(line));
-  const deploymentLines = lines.slice(deploymentStart + 1, nextSection === -1 ? undefined : nextSection);
-  const buildSetting = deploymentLines.find(line => /^\s*build\s*=/.test(line));
-  assert.ok(buildSetting, ".replit [deployment] section must define a build command");
-
-  const buildMatch = buildSetting.match(/^\s*build\s*=\s*(\[[^\r\n]*\])\s*(?:#.*)?$/);
-  assert.ok(buildMatch, ".replit deployment build command must be a string array");
-
-  let buildCommand;
-  assert.doesNotThrow(() => {
-    buildCommand = JSON.parse(buildMatch[1]);
-  }, ".replit deployment build command must contain valid JSON-compatible strings");
-  assert.ok(Array.isArray(buildCommand), ".replit deployment build command must be an array");
-  return buildCommand;
-}
-
-assert.deepEqual(
-  getDeploymentBuildCommand(replitConfig),
-  ["npm", "run", "build"],
-  ".replit deployment build command must contain only the audited npm run build invocation",
-);
 
 try {
   assert.ok(packageJson.scripts["audit:security"], "package.json must define the security audit");
