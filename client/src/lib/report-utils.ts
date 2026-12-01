@@ -277,8 +277,11 @@ export function exportToPDF(
     body: data.map(row => row.map(value => formatExportValue(value))),
     startY: tableStartY,
     theme: 'striped',
-    headStyles: { fillColor: [74, 85, 104] },
-    styles: { fontSize: 8 },
+    showHead: 'everyPage',
+    rowPageBreak: 'avoid',
+    margin: { top: 14, right: 14, bottom: 14, left: 14 },
+    headStyles: { fillColor: [55, 65, 81], textColor: [255, 255, 255], fontStyle: 'bold' },
+    styles: { fontSize: 8, overflow: 'linebreak', cellPadding: 2, valign: 'top' },
   });
 
   doc.save(`${filename}.pdf`);

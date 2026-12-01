@@ -125,6 +125,47 @@ describe("change report file generation", () => {
     expect(pdfDocument.save).toHaveBeenCalledWith("changes-report.pdf");
   });
 
+  it("repeats clear headings and keeps change values readable across table pages", async () => {
+    const { exportToPDF } = await reportUtils;
+    const rows = Array.from({ length: 80 }, (_, index) => [
+      `CHG-2026-${String(index + 1).padStart(3, "0")}`,
+      `Database maintenance change ${index + 1}`,
+      "In Progress",
+      "Payroll, Reporting, Identity services",
+      "Primary database cluster, reporting replica, identity gateway",
+    ]);
+    const columns = ["Change #", "Title", "Status", "Affected Services", "Affected Assets"];
+
+    exportToPDF(rows, columns, "Change Management Report", "changes-report", "landscape");
+
+    const tableOptions = autoTable.mock.calls[0][1] as {
+      head: string[][];
+      body: string[][];
+      showHead: string;
+      rowPageBreak: string;
+      margin: { top: number; right: number; bottom: number; left: number };
+      headStyles: { fillColor: number[]; textColor: number[]; fontStyle: string };
+      styles: { fontSize: number; overflow: string; cellPadding: number; valign: string };
+    };
+    expect(tableOptions.head).toEqual([columns]);
+    expect(tableOptions.body).toEqual(rows);
+    expect(tableOptions.showHead).toBe("everyPage");
+    expect(tableOptions.rowPageBreak).toBe("avoid");
+    expect(tableOptions.margin).toEqual({ top: 14, right: 14, bottom: 14, left: 14 });
+    expect(tableOptions.headStyles).toEqual({
+      fillColor: [55, 65, 81],
+      textColor: [255, 255, 255],
+      fontStyle: "bold",
+    });
+    expect(tableOptions.styles).toEqual({
+      fontSize: 8,
+      overflow: "linebreak",
+      cellPadding: 2,
+      valign: "top",
+    });
+    expect(pdfDocument.save).toHaveBeenCalledWith("changes-report.pdf");
+  });
+
   it("paginates long filter summaries within page bounds and starts the table after them", async () => {
     const { exportToPDF } = await reportUtils;
     const wrappedLines = Array.from({ length: 60 }, (_, index) => `Search text line ${index + 1}`);
