@@ -74,6 +74,30 @@ async function withIsolatedCabLeaseSchema(
   }
 }
 
+async function withIsolatedCabLeaseDatabase(
+  run: (pool: Pool) => Promise<void>,
+): Promise<void> {
+  if (!cabLeaseTestDatabaseUrl) {
+    throw new Error("VITEST_TEST_DATABASE_URL is required for CAB lease migration tests.");
+  }
+
+  const databaseName = `cab_lease_verify_${randomUUID().replace(/-/g, "")}`;
+  const adminPool = new Pool({ connectionString: cabLeaseTestDatabaseUrl });
+  let isolatedPool: Pool | undefined;
+  try {
+    await adminPool.query(`CREATE DATABASE "${databaseName}"`);
+    const isolatedUrl = new URL(cabLeaseTestDatabaseUrl);
+    isolatedUrl.pathname = `/${databaseName}`;
+    isolatedUrl.searchParams.delete("options");
+    isolatedPool = new Pool({ connectionString: isolatedUrl.toString() });
+    await run(isolatedPool);
+  } finally {
+    await isolatedPool?.end();
+    await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+    await adminPool.end();
+  }
+}
+
 describe("on-prem startup migrations", () => {
   it("formats plain objects and nested aggregate connection failures readably", () => {
     expect(safeFailureDetail({
@@ -342,6 +366,43 @@ describe("on-prem startup migrations", () => {
   });
 
   describe.skipIf(!cabLeaseDatabaseIntegrationEnabled)("CAB lease schema verification against PostgreSQL", () => {
+    it("serializes simultaneous startup attempts and records the lease migration once", async () => {
+      const filename = "20261205_cab_stream_leases.sql";
+      const migrationSql = await readFile(
+        path.resolve(process.cwd(), "migrations/onprem", filename),
+        "utf8",
+      );
+      const migrationDirectory = await mkdtemp(
+        path.join(os.tmpdir(), "onprem-cab-lease-concurrency-test-"),
+      );
+      tempDirectory = migrationDirectory;
+      await writeFile(path.join(migrationDirectory, filename), migrationSql);
+
+      await withIsolatedCabLeaseDatabase(async (pool) => {
+        const clients = await Promise.all([pool.connect(), pool.connect()]);
+        try {
+          const results = await Promise.all(
+            clients.map((client) => applyStartupMigrations(client, migrationDirectory)),
+          );
+
+          expect(results.flatMap((result) => result.applied)).toEqual([filename]);
+          expect(results.flatMap((result) => result.alreadyApplied)).toEqual([filename]);
+
+          await Promise.all(clients.map((client) => assertCabStreamLeasesTable(client)));
+
+          const { rows } = await clients[0].query(
+            `SELECT count(*)::int AS migration_count
+             FROM onprem_deploy.sql_migrations
+             WHERE migration_name = $1`,
+            [filename],
+          );
+          expect(rows[0]?.migration_count).toBe(1);
+        } finally {
+          clients.forEach((client) => client.release());
+        }
+      });
+    });
+
     it("stops startup verification when a required lease column is missing", async () => {
       await withIsolatedCabLeaseSchema(async (client) => {
         await client.query(`

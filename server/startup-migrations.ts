@@ -384,7 +384,7 @@ export async function assertCabStreamLeasesTable(client: {
   const { rows: indexRows = [] } = await client.query(
     `SELECT index_class.relname AS index_name,
         ARRAY(
-          SELECT attribute.attname
+          SELECT attribute.attname::text
           FROM unnest(index_row.indkey) WITH ORDINALITY AS key_column(attnum, position)
           JOIN pg_attribute AS attribute
             ON attribute.attrelid = index_row.indrelid

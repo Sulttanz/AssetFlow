@@ -64,3 +64,4 @@
 - [Session lifetime policy](session-lifetime-policy.md) — one active login per account; shared configurable eight-hour idle default and authoritative store expiry.
 - [Disposable test resources](disposable-test-resources.md) — RAM-backed temporary PostgreSQL clusters can starve verification after interrupted runs.
 - [Asset handover custody](asset-handover-custody.md) — scope recipient receipts to linked employee accounts and retain missing issued accessories in return receipt notes.
+- [PostgreSQL catalog array types](postgres-catalog-array-types.md) — cast catalog `name` arrays to `text[]` before expecting node-postgres to return JavaScript arrays.
