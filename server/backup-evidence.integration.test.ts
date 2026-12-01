@@ -1,8 +1,8 @@
 // @vitest-environment node
 import express, { type RequestHandler } from "express";
 import type { Server } from "node:http";
-import { randomUUID } from "node:crypto";
-import { unlink } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { unlink, writeFile } from "node:fs/promises";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as s from "@shared/schema";
@@ -115,6 +115,8 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
     const firstBody = await first.text();
     expect(first.status, firstBody).toBe(201);
     const firstFile = JSON.parse(firstBody);
+    const expectedDigest = createHash("sha256").update("%PDF-1.7 first").digest("hex");
+    expect(firstFile.sha256Digest).toBe(expectedDigest);
     const second = await upload(path, managerId, "backup.pdf", "%PDF-1.7 second", "application/pdf");
     expect(second.status).toBe(201);
     expect((await second.json()).version).toBe(2);
@@ -124,12 +126,25 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
     const listed = await listResponse.json();
     expect(listed).toHaveLength(2);
     expect(listed.map((file: { version: number }) => file.version).sort()).toEqual([1, 2]);
+    expect(listed.find((file: { id: string }) => file.id === firstFile.id).sha256Digest).toBe(expectedDigest);
     expect(listed[0].uploadedByName).toBe("Backup Manager");
     expect(listed[0].filePath).toBeUndefined();
+
+    const [audit] = await db.select({ newValues: s.auditLogs.newValues }).from(s.auditLogs)
+      .where(eq(s.auditLogs.recordId, firstFile.id)).limit(1);
+    expect(JSON.parse(audit.newValues).sha256Digest).toBe(expectedDigest);
+    const [storedFile] = await db.select({ filePath: s.backupEvidenceAttachments.filePath })
+      .from(s.backupEvidenceAttachments).where(eq(s.backupEvidenceAttachments.id, firstFile.id)).limit(1);
 
     const download = await request(`${path}/${firstFile.id}`, auditorId);
     expect(download.status).toBe(200);
     expect(await download.text()).toBe("%PDF-1.7 first");
+    await writeFile(storedFile.filePath, "%PDF-1.7 changed");
+    const tamperedDownload = await request(`${path}/${firstFile.id}`, auditorId);
+    expect(tamperedDownload.status).toBe(500);
+    expect(await tamperedDownload.json()).toMatchObject({
+      message: "Evidence file integrity verification failed; download blocked.",
+    });
     expect((await upload(path, auditorId, "blocked.pdf", "%PDF-1.7", "application/pdf")).status).toBe(403);
     expect((await upload(path, managerId, "blocked.exe", "invalid", "application/octet-stream")).status).toBe(400);
   });
@@ -142,6 +157,7 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
     const metadata = JSON.parse(body);
     expect(metadata.restoreTestId).toBe(restoreTestId);
     expect(metadata.jobRunId).toBeNull();
+    expect(metadata.sha256Digest).toBe(createHash("sha256").update("restore succeeded").digest("hex"));
     expect((await (await request(path, auditorId)).json()).map((file: { id: string }) => file.id)).toContain(metadata.id);
   });
 });

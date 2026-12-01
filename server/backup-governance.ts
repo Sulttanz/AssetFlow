@@ -1,8 +1,8 @@
 import { respondWithApiError } from "./api-error-handler";
 import type { Express, Request, RequestHandler, Response } from "express";
 import multer from "multer";
-import { randomUUID } from "node:crypto";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
 import { asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -71,6 +71,15 @@ function validateEvidenceFile(file: Pick<Express.Multer.File, "originalname" | "
 
 function safeEvidenceName(value: string) {
   return basename(value.replace(/\\/g, "/")).replace(/[\u0000-\u001f]/g, "").slice(0, 255) || "backup-evidence";
+}
+
+function sha256Digest(contents: Buffer): string {
+  return createHash("sha256").update(contents).digest("hex");
+}
+
+function matchesEvidenceDigest(contents: Buffer, expectedDigest: string | null): boolean {
+  if (!expectedDigest || !/^[a-f0-9]{64}$/.test(expectedDigest)) return false;
+  return timingSafeEqual(createHash("sha256").update(contents).digest(), Buffer.from(expectedDigest, "hex"));
 }
 
 const isoDateTime = z.string().datetime({ offset: true });
@@ -151,6 +160,7 @@ async function evidenceRowsFor(kind: EvidenceKind, recordIds: string[]) {
     originalName: backupEvidenceAttachments.originalName,
     fileType: backupEvidenceAttachments.fileType,
     fileSize: backupEvidenceAttachments.fileSize,
+    sha256Digest: backupEvidenceAttachments.sha256Digest,
     uploadedAt: backupEvidenceAttachments.uploadedAt,
     uploadedBy: backupEvidenceAttachments.uploadedBy,
     uploadedByName: sql<string | null>`coalesce(nullif(concat_ws(' ', ${users.firstName}, ${users.lastName}), ''), ${users.username})`,
@@ -311,6 +321,7 @@ export function registerBackupGovernanceRoutes(
               fileType: file.mimetype,
               fileSize: file.size,
               filePath,
+              sha256Digest: sha256Digest(file.buffer),
               uploadedBy: user.id,
             }).returning();
             const { filePath: _storedPath, fileName: _generatedName, ...metadata } = created;
@@ -339,9 +350,16 @@ export function registerBackupGovernanceRoutes(
         ? eq(backupEvidenceAttachments.jobRunId, parent.id)
         : eq(backupEvidenceAttachments.restoreTestId, parent.id));
       if (!attachment || attachment.id !== req.params.attachmentId) throw new BackupError(404, "Evidence file not found");
-      res.download(attachment.filePath, attachment.originalName, error => {
-        if (error && !res.headersSent) res.status(404).json({ message: "Evidence file is unavailable." });
-      });
+      let contents: Buffer;
+      try {
+        contents = await readFile(attachment.filePath);
+      } catch {
+        throw new BackupError(404, "Evidence file is unavailable.");
+      }
+      if (!matchesEvidenceDigest(contents, attachment.sha256Digest)) {
+        throw new BackupError(500, "Evidence file integrity verification failed; download blocked.");
+      }
+      res.attachment(attachment.originalName).type(attachment.fileType).send(contents);
     }));
   };
 
@@ -518,4 +536,6 @@ export function registerBackupGovernanceRoutes(
   registerEvidenceEndpoints("restore-tests", "/api/backup-schedules/restore-tests");
 }
 
-export const __backupGovernanceTestUtils = { advanceDueDate, validateEvidenceFile, evidenceUploadLimit };
+export const __backupGovernanceTestUtils = {
+  advanceDueDate, validateEvidenceFile, evidenceUploadLimit, sha256Digest, matchesEvidenceDigest,
+};

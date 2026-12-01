@@ -1,5 +1,7 @@
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { __backupGovernanceTestUtils } from "./backup-governance";
+import { assertAdditiveMigration } from "./startup-migrations";
 
 describe("backup schedule due-date advancement", () => {
   const advance = __backupGovernanceTestUtils.advanceDueDate;
@@ -52,5 +54,20 @@ describe("backup evidence file validation", () => {
       size: __backupGovernanceTestUtils.evidenceUploadLimit + 1,
       buffer: Buffer.from("evidence"),
     })).toThrow(/between 1 byte and 10 MB/);
+  });
+
+  it("matches only the recorded SHA-256 digest", () => {
+    const contents = Buffer.from("backup evidence");
+    const digest = __backupGovernanceTestUtils.sha256Digest(contents);
+    expect(digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(__backupGovernanceTestUtils.matchesEvidenceDigest(contents, digest)).toBe(true);
+    expect(__backupGovernanceTestUtils.matchesEvidenceDigest(Buffer.from("changed evidence"), digest)).toBe(false);
+    expect(__backupGovernanceTestUtils.matchesEvidenceDigest(contents, null)).toBe(false);
+    expect(__backupGovernanceTestUtils.matchesEvidenceDigest(contents, "invalid")).toBe(false);
+  });
+
+  it("adds digest storage through a safe on-prem migration", async () => {
+    const migration = await readFile("migrations/onprem/20261225_backup_evidence_sha256.sql", "utf8");
+    expect(() => assertAdditiveMigration(migration, "20261225_backup_evidence_sha256.sql")).not.toThrow();
   });
 });

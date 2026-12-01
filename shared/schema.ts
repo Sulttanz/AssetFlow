@@ -1642,12 +1642,17 @@ export const backupEvidenceAttachments = pgTable("backup_evidence_attachments", 
   fileType: text("file_type").notNull(),
   fileSize: integer("file_size").notNull(),
   filePath: text("file_path").notNull(),
+  sha256Digest: text("sha256_digest"),
   uploadedBy: varchar("uploaded_by").references(() => users.id, { onDelete: "set null" }),
   uploadedAt: timestamp("uploaded_at").notNull().default(sql`now()`),
 }, table => [
   check("backup_evidence_attachments_one_parent_check", sql`num_nonnulls(${table.jobRunId}, ${table.restoreTestId}) = 1`),
   check("backup_evidence_attachments_version_check", sql`${table.version} >= 1`),
   check("backup_evidence_attachments_size_check", sql`${table.fileSize} > 0`),
+  check(
+    "backup_evidence_attachments_sha256_check",
+    sql`${table.sha256Digest} IS NULL OR ${table.sha256Digest} ~ '^[a-f0-9]{64}$'`,
+  ),
   uniqueIndex("backup_evidence_job_run_name_version_uq")
     .on(table.jobRunId, sql`lower(btrim(${table.originalName}))`, table.version),
   uniqueIndex("backup_evidence_restore_test_name_version_uq")
