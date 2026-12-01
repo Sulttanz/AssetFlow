@@ -176,7 +176,7 @@ function getConcurrentIndexMigration(sql, name) {
     .join("\n")
     .trim();
   const headerMatch = executableSql.match(
-    /^CREATE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)\s+ON\s+([a-z_][a-z0-9_]*)\s*\(/i,
+    /^CREATE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)\s+ON\s+(?:([a-z_][a-z0-9_]*)\.)?([a-z_][a-z0-9_]*)\s*\(/i,
   );
   const openingIndex = headerMatch?.[0].lastIndexOf("(") ?? -1;
   const closingIndex = openingIndex < 0
@@ -200,9 +200,13 @@ function getConcurrentIndexMigration(sql, name) {
       `Migration ${name} opts into concurrent-index execution but is not a supported CREATE INDEX statement with default B-tree keys and an optional WHERE predicate.`,
     );
   }
+  const schemaName = headerMatch[2]?.toLowerCase() ?? null;
+  const tableName = headerMatch[3].toLowerCase();
   return {
     indexName: headerMatch[1].toLowerCase(),
-    tableName: headerMatch[2].toLowerCase(),
+    schemaName,
+    tableName,
+    relationName: schemaName ? `${schemaName}.${tableName}` : tableName,
     keys,
     predicate,
     sql: executableSql.replace(/^CREATE\s+INDEX\s+/i, "CREATE INDEX CONCURRENTLY "),
@@ -234,7 +238,7 @@ async function prepareConcurrentIndexRetry(client, definition) {
     LEFT JOIN pg_class AS indexed_table ON indexed_table.oid = index_info.indrelid
     LEFT JOIN pg_am AS access_method ON access_method.oid = index_class.relam
     WHERE table_class.oid = to_regclass($2)
-  `, [definition.indexName, definition.tableName]);
+  `, [definition.indexName, definition.relationName]);
 
   if (!existing || existing.relkind == null) return;
 

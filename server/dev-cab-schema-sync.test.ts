@@ -200,6 +200,30 @@ describe("development SQL migration sync", () => {
     );
   });
 
+  it("preserves schema-qualified targets when running opted-in indexes concurrently", async () => {
+    const migrationSql = [
+      "-- replit: concurrent-index",
+      "CREATE INDEX IF NOT EXISTS sample_history_idx",
+      "  ON reporting.sample_history (account_id, event_id);",
+    ].join("\n");
+    const migrationName = "003_sample_history_idx.sql";
+    const directory = await createMigrationDirectory({ [migrationName]: migrationSql });
+    const client = fakeClient();
+
+    await applyDevSqlMigrations(client, { directory });
+
+    expect(client.query.mock.calls.some(([sql, parameters]) =>
+      sql.includes("to_regclass($2)") && parameters?.[1] === "reporting.sample_history",
+    )).toBe(true);
+    expect(client.query.mock.calls.some(([sql]) =>
+      sql ===
+      "CREATE INDEX CONCURRENTLY IF NOT EXISTS sample_history_idx\n  ON reporting.sample_history (account_id, event_id);",
+    )).toBe(true);
+    expect(client.ledger.get(migrationName)).toBe(
+      createHash("sha256").update(migrationSql).digest("hex"),
+    );
+  });
+
   it("keeps unmarked index migrations transactional", async () => {
     const directory = await createMigrationDirectory({
       "001_regular_index.sql":
@@ -224,13 +248,6 @@ describe("development SQL migration sync against PostgreSQL", () => {
     "refuses to replace a same-name index on another table or with a different definition",
     async () => {
       const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
-      const migrationName = "001_conflicting_index.sql";
-      const migrationSql = [
-        "-- replit: concurrent-index",
-        "CREATE INDEX IF NOT EXISTS expected_assignment_idx",
-        "  ON change_approvals (change_id, original_approver_id);",
-      ].join("\n");
-      const directory = await createMigrationDirectory({ [migrationName]: migrationSql });
 
       try {
         for (const conflict of ["another table", "different definition"] as const) {
@@ -238,6 +255,13 @@ describe("development SQL migration sync against PostgreSQL", () => {
           const ledgerSchema = `cab_conflicting_ledger_${randomUUID().replaceAll("-", "")}`;
           const quotedSchema = `"${schemaName}"`;
           const quotedLedgerSchema = `"${ledgerSchema}"`;
+          const migrationName = "001_conflicting_index.sql";
+          const migrationSql = [
+            "-- replit: concurrent-index",
+            "CREATE INDEX IF NOT EXISTS expected_assignment_idx",
+            `  ON ${schemaName}.change_approvals (change_id, original_approver_id);`,
+          ].join("\n");
+          const directory = await createMigrationDirectory({ [migrationName]: migrationSql });
           let client: Awaited<ReturnType<typeof pool.connect>> | undefined;
 
           try {
@@ -950,7 +974,7 @@ describe("development SQL migration sync against PostgreSQL", () => {
       const migrationSql = [
         "-- replit: concurrent-index",
         "CREATE INDEX IF NOT EXISTS change_approvals_change_original_approver_idx",
-        "  ON change_approvals (change_id, lower(original_approver_id::text))",
+        `  ON ${schemaName}.change_approvals (change_id, lower(original_approver_id::text))`,
         "  WHERE original_approver_id IS NOT NULL;",
       ].join("\n");
       const migrationChecksum = createHash("sha256").update(migrationSql).digest("hex");
@@ -976,9 +1000,6 @@ describe("development SQL migration sync against PostgreSQL", () => {
             original_approver_id varchar NOT NULL
           )
         `);
-        await migrationClient.query(
-          `SET search_path TO ${quotedSchema}`,
-        );
         await lockClient.query(`SET search_path TO ${quotedSchema}`);
         await writerClient.query(`SET search_path TO ${quotedSchema}`);
 
@@ -1052,7 +1073,6 @@ describe("development SQL migration sync against PostgreSQL", () => {
 
         const retryClient = await pool.connect();
         try {
-          await retryClient.query(`SET search_path TO ${quotedSchema}`);
           const mismatchedDefinitions = [
             migrationSql.replace(
               "lower(original_approver_id::text)",
