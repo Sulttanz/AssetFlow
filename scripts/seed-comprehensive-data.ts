@@ -224,7 +224,7 @@ export async function seedComprehensiveData(
       }).returning();
       systemAdminPermissionId = permission.id;
     }
-    await ensureRolePermission(tx, roleIds.get("admin")!, systemAdminPermissionId);
+    await ensureRolePermission(tx, roleIds.get("system_admin")!, systemAdminPermissionId);
 
     const userIds = new Map<string, string>();
     const employeeIds = new Map<string, string>();

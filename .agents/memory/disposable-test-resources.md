@@ -29,3 +29,13 @@ dispatches its signal callback, even though PostgreSQL may already be starting.
 **How to apply:** When a test runner uses synchronous child processes, verify both
 process-level signal handling and the child result's signal when testing interruption
 cleanup.
+
+The full Vitest suite and the dedicated CAB PostgreSQL suite can interfere when
+started together: a UI test with a short timeout may fail under the combined load,
+even though both suites pass when run separately.
+
+**Why:** A parallel completion-validation run timed out in a report-export UI test;
+the standalone full suite and CAB schema-sync suite both passed afterward.
+
+**How to apply:** Diagnose resource-sensitive failures by running these database-heavy
+validation commands sequentially before changing test timeouts or application code.
