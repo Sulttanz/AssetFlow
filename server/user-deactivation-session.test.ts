@@ -10,6 +10,9 @@ const authTestState = vi.hoisted(() => ({
   sessionDeleteError: null as Error | null,
   userUpdateError: null as Error | null,
   sessionSaveError: null as Error | null,
+  notificationInsertError: null as Error | null,
+  adminRecipients: ["admin"] as string[],
+  notifications: [] as Array<Record<string, unknown>>,
   lookupGate: null as null | { username: string; entered: () => void; wait: Promise<void> },
   sessionSaveGate: null as null | { entered: () => void; wait: Promise<void>; saved: () => void },
   lockWaitEntered: null as null | (() => void),
@@ -83,6 +86,24 @@ vi.mock("./storage", () => ({
 }));
 
 vi.mock("./db", () => ({
+  db: {
+    selectDistinct: vi.fn(() => {
+      const query: any = {
+        innerJoin: vi.fn(),
+        where: vi.fn(async () => authTestState.adminRecipients.map(userId => ({ userId }))),
+      };
+      query.innerJoin.mockReturnValue(query);
+      return { from: vi.fn(() => query) };
+    }),
+    insert: vi.fn(() => ({
+      values: vi.fn((rows: Array<Record<string, unknown>>) => ({
+        onConflictDoNothing: vi.fn(async () => {
+          if (authTestState.notificationInsertError) throw authTestState.notificationInsertError;
+          authTestState.notifications.push(...rows);
+        }),
+      })),
+    })),
+  },
   pool: {
     query: authTestState.query,
     connect: vi.fn(async () => {
@@ -108,7 +129,6 @@ vi.mock("./db", () => ({
       return client;
     }),
   },
-  db: {},
 }));
 
 vi.mock("connect-pg-simple", () => ({
@@ -179,6 +199,9 @@ describe("user deactivation session revocation", () => {
     authTestState.sessionDeleteError = null;
     authTestState.userUpdateError = null;
     authTestState.sessionSaveError = null;
+    authTestState.notificationInsertError = null;
+    authTestState.adminRecipients = ["admin"];
+    authTestState.notifications.length = 0;
     authTestState.advisoryLocks.clear();
     authTestState.lookupGate = null;
     authTestState.sessionSaveGate = null;
@@ -283,6 +306,42 @@ describe("user deactivation session revocation", () => {
         targetUserId: "target",
         errorType: "Error",
       });
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain("private-session-content");
+      expect(authTestState.notifications).toHaveLength(1);
+      expect(authTestState.notifications[0]).toMatchObject({
+        userId: "admin",
+        type: "account_security",
+        severity: "high",
+        title: "Account deactivation blocked",
+        message: expect.stringContaining("target by admin"),
+        link: "/users",
+        relatedType: "user_account",
+        relatedId: "target",
+      });
+      expect(JSON.stringify(authTestState.notifications)).not.toContain("private-session-content");
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("keeps the generic fail-closed response when the admin notification cannot be saved", async () => {
+    const targetSession = await signIn("target");
+    const adminSession = await signIn("admin");
+    authTestState.sessionDeleteError = new Error("Session store unavailable: private-session-content");
+    authTestState.notificationInsertError = new Error("Notification store unavailable: private-notification-content");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const deactivation = await setAccountActive(adminSession, false);
+
+      expect(deactivation.status).toBe(500);
+      expect(await deactivation.json()).toEqual({
+        message: "Failed to update user", code: "INTERNAL_SERVER_ERROR", requestId: expect.any(String),
+      });
+      expect(authTestState.users.get("target")?.isActive).toBe(true);
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: targetSession } })).status).toBe(200);
+      expect(authTestState.notifications).toHaveLength(0);
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain("private-notification-content");
       expect(JSON.stringify(errorLog.mock.calls)).not.toContain("private-session-content");
     } finally {
       errorLog.mockRestore();

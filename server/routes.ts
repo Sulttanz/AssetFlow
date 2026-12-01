@@ -30,6 +30,7 @@ import {
   incidents, incidentActivities, incidentCatalogItems, insertIncidentCatalogItemSchema, serviceRequestActivities, insertSlaPolicySchema,
   projects, projectManagers, projectTeamMembers, projectTasks, insertProjectSchema, slaPolicies, serviceRequests, insertIncidentSchema, updateIncidentSchema, insertServiceRequestSchema, catalogItems, serviceCatalogItems, roles, userRoles, vendors,
   assignmentGroups, assignmentGroupMembers, insertAssignmentGroupSchema, insertGroupMemberSchema,
+  permissions, rolePermissions,
   warehouseLocations, consumables, consumableStockMovements, consumableDispatchLog, purchaseOrderItemReceipts, purchaseOrders,
   vendorQuotations, vendorQuotationItems, purchaseInvoices, purchaseInvoiceItems, purchaseInvoiceMatchLines, purchaseInvoicePayments,
   purchaseReturns, purchaseReturnItems,
@@ -1084,6 +1085,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 errorType,
                 ...(errorCode ? { errorCode } : {}),
               });
+              try {
+                const adminRecipients = await db.selectDistinct({ userId: userRoles.userId })
+                  .from(userRoles)
+                  .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoles.roleId))
+                  .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+                  .innerJoin(users, eq(users.id, userRoles.userId))
+                  .where(and(
+                    eq(permissions.name, "system_admin"),
+                    eq(users.isActive, true),
+                  ));
+                const actor = req.user as { id?: string; username?: string } | undefined;
+                const actorLabel = actor?.username || actor?.id || "Unknown administrator";
+                const targetLabel = oldUser.username || req.params.id;
+                if (adminRecipients.length) {
+                  await db.insert(systemNotifications).values(adminRecipients.map(({ userId }) => ({
+                    userId,
+                    type: "account_security",
+                    severity: "high",
+                    title: "Account deactivation blocked",
+                    message: `Deactivation of account ${targetLabel} by ${actorLabel} was blocked because the system could not revoke its sessions. No account changes were made.`,
+                    link: "/users",
+                    relatedType: "user_account",
+                    relatedId: req.params.id,
+                    dedupeKey: `account-deactivation-session-revocation:${req.params.id}:${randomUUID()}`,
+                  }))).onConflictDoNothing();
+                }
+              } catch {
+                console.error("Account deactivation security notification failed", {
+                  operation: "deactivate_account",
+                  actorUserId: req.user?.id,
+                  targetUserId: req.params.id,
+                });
+              }
               throw error;
             }
             return storage.updateUser(req.params.id, updateData);
@@ -6080,7 +6114,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         itsmEnabled ? storage.getPendingCabAlertChanges(currentUserId) : [],
         canManageChanges ? storage.getDisabledCabAlertChanges() : [],
       ]);
-      const [renewalNotifications, incidentSlaNotifications] = await Promise.all([
+      const [renewalNotifications, incidentSlaNotifications, accountSecurityNotifications] = await Promise.all([
         assetEnabled
           ? db.select().from(systemNotifications).where(and(
             eq(systemNotifications.userId, currentUserId),
@@ -6095,6 +6129,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
             eq(systemNotifications.isRead, false),
           )).orderBy(desc(systemNotifications.createdAt)).limit(25)
           : [],
+        db.select().from(systemNotifications).where(and(
+          eq(systemNotifications.userId, currentUserId),
+          eq(systemNotifications.type, "account_security"),
+          eq(systemNotifications.isRead, false),
+        )).orderBy(desc(systemNotifications.createdAt)).limit(25),
       ]);
 
       const alerts: any[] = [];
@@ -6309,6 +6348,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
           incidentId: notification.relatedId ?? undefined,
           notificationId: notification.id,
           link: notification.link ?? "/incidents/tracker",
+        });
+      }
+
+      for (const notification of accountSecurityNotifications) {
+        alerts.push({
+          type: "account_security",
+          severity: notification.severity,
+          title: notification.title,
+          message: notification.message,
+          notificationId: notification.id,
+          link: notification.link ?? "/users",
         });
       }
 
