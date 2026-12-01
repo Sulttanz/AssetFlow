@@ -555,6 +555,71 @@ it("keeps a protected page available through a temporary session-check outage an
   expect(screen.queryByText("Sign-in page")).toBeNull();
 });
 
+it.each([
+  {
+    name: "keeps the protected page usable after recovery",
+    recoveryResponse: response(200, { id: "alice", isActive: true, username: "alice" }),
+    expectedUser: { id: "alice", isActive: true, username: "alice" },
+    expectedPage: "private page data",
+  },
+  {
+    name: "signs out when the recovered check returns 401",
+    recoveryResponse: response(401),
+    expectedUser: null,
+    expectedPage: "Sign-in page",
+  },
+])("$name when returning to a visible tab after a temporary session-check failure", async ({
+  recoveryResponse,
+  expectedUser,
+  expectedPage,
+}) => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  const visibilityState = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  const fetchSession = vi.fn()
+    .mockResolvedValueOnce(response(503))
+    .mockResolvedValueOnce(recoveryResponse);
+  vi.stubGlobal("fetch", fetchSession);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "private page data" });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <ProtectedRoute path="/" component={PrivatePage} />
+        <Route path="/auth"><div>Sign-in page</div></Route>
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+
+  visibilityState.mockReturnValue("visible");
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => expect(fetchSession).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+  expect(queryClient.getQueryData(["/api/user"])).toEqual({ id: "alice", isActive: true });
+  expect(queryClient.getQueryData(["/api/private"])).toEqual({ secret: "private page data" });
+  expect(screen.getByText("private page data")).toBeTruthy();
+  expect(screen.queryByText("Sign-in page")).toBeNull();
+
+  visibilityState.mockReturnValue("hidden");
+  fireEvent(document, new Event("visibilitychange"));
+  visibilityState.mockReturnValue("visible");
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => expect(fetchSession).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+  expect(queryClient.getQueryData(["/api/user"])).toEqual(expectedUser);
+  if (expectedUser) {
+    expect(queryClient.getQueryData(["/api/private"])).toEqual({ secret: "private page data" });
+    expect(screen.getByText(expectedPage)).toBeTruthy();
+    expect(screen.queryByText("Sign-in page")).toBeNull();
+  } else {
+    expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+    expect(screen.queryByText("private page data")).toBeNull();
+    expect(screen.getByText(expectedPage)).toBeTruthy();
+  }
+});
+
 it.each(["/api/login", "/api/auth/verify-password"])(
   "keeps the session when %s returns 401 for invalid credentials",
   async (url) => {
