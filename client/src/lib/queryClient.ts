@@ -6,6 +6,8 @@ const nonSessionUnauthorizedPaths = new Set([
 ]);
 
 const SESSION_REVOCATION_CHANNEL_NAME = "session-revoked";
+const SESSION_REVOCATION_STORAGE_KEY = "assetflow:session-revoked";
+const SESSION_REVOCATION_STORAGE_MARKER = "revoked";
 type SessionRevocationMessage = {
   type: "session-revoked";
   userId: string;
@@ -13,6 +15,7 @@ type SessionRevocationMessage = {
 
 let sessionRevocationChannel: BroadcastChannel | null = null;
 let defaultChannelSubscriberCount = 0;
+let storageRevocationSequence = 0;
 
 function getSessionRevocationChannel() {
   if (typeof window === "undefined" || typeof window.BroadcastChannel !== "function") {
@@ -45,17 +48,47 @@ function clearPrivateQueryState(client: QueryClient, expectedUserId?: string) {
 }
 
 export function notifyOtherTabsOfSessionRevocation(userId: string) {
-  getSessionRevocationChannel()?.postMessage({
-    type: "session-revoked",
-    userId,
-  } satisfies SessionRevocationMessage);
+  const channel = getSessionRevocationChannel();
+  if (channel) {
+    channel.postMessage({
+      type: "session-revoked",
+      userId,
+    } satisfies SessionRevocationMessage);
+    return;
+  }
+
+  if (typeof window === "undefined") return;
+  try {
+    // Storage events fire in other same-origin tabs, not in the tab that writes.
+    // Keep the stored value free of user, session, and query data.
+    window.localStorage.removeItem(SESSION_REVOCATION_STORAGE_KEY);
+    window.localStorage.setItem(
+      SESSION_REVOCATION_STORAGE_KEY,
+      `${SESSION_REVOCATION_STORAGE_MARKER}:${Date.now().toString(36)}:${(++storageRevocationSequence).toString(36)}`,
+    );
+  } catch {
+    // Storage can be disabled by browser policy; local revocation still applies.
+  }
 }
 
 export function subscribeToSessionRevocation(
   client: QueryClient,
   channel = getSessionRevocationChannel(),
 ) {
-  if (!channel) return () => {};
+  if (!channel) {
+    if (typeof window === "undefined") return () => {};
+    const listener = (event: StorageEvent) => {
+      if (
+        event.key !== SESSION_REVOCATION_STORAGE_KEY ||
+        typeof event.newValue !== "string" ||
+        !event.newValue.startsWith(`${SESSION_REVOCATION_STORAGE_MARKER}:`)
+      ) return;
+      clearPrivateQueryState(client);
+    };
+    window.addEventListener("storage", listener);
+    return () => window.removeEventListener("storage", listener);
+  }
+
   const usesDefaultChannel = channel === sessionRevocationChannel;
   const listener = (event: MessageEvent<unknown>) => {
     const message = event.data as Partial<SessionRevocationMessage> | null;

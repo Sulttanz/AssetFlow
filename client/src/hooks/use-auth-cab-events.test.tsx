@@ -91,6 +91,7 @@ async function flushAsyncWork() {
 afterEach(() => {
   cleanup();
   queryClient.clear();
+  window.localStorage.removeItem("assetflow:session-revoked");
   window.history.replaceState({}, "", "/");
   FakeEventSource.instances = [];
   for (const channel of FakeBroadcastChannel.instances) channel.close();
@@ -284,6 +285,39 @@ it("clears the matching session in other tabs after a confirmed revocation", asy
 
   unsubscribeAlice();
   unsubscribeBob();
+});
+
+it("clears private data in other tabs through storage when BroadcastChannel is unavailable", async () => {
+  vi.stubGlobal("BroadcastChannel", undefined);
+
+  const otherTabClient = new QueryClient();
+  otherTabClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  otherTabClient.setQueryData(["/api/private"], { secret: "other tab private data" });
+  const unsubscribe = subscribeToSessionRevocation(otherTabClient);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "current tab private data" });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(401)));
+
+  await expect(apiRequest("GET", "/api/private")).rejects.toThrow("401:");
+
+  const marker = window.localStorage.getItem("assetflow:session-revoked");
+  expect(marker).toMatch(/^revoked:[a-z0-9]+:[a-z0-9]+$/);
+  expect(marker).not.toContain("alice");
+  expect(marker).not.toContain("private");
+  expect(FakeBroadcastChannel.instances).toHaveLength(0);
+  expect(queryClient.getQueryData(["/api/user"])).toBeNull();
+  expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+
+  act(() => {
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "assetflow:session-revoked",
+      newValue: marker,
+    }));
+  });
+
+  expect(otherTabClient.getQueryData(["/api/user"])).toBeNull();
+  expect(otherTabClient.getQueryData(["/api/private"])).toBeUndefined();
+  unsubscribe();
 });
 
 it("notifies other tabs only after a manual logout succeeds", async () => {
