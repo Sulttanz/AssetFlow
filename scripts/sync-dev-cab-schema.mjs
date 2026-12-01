@@ -34,6 +34,134 @@ function quoteIdentifier(identifier) {
   return `"${identifier.replaceAll('"', '""')}"`;
 }
 
+function findMatchingParenthesis(sql, openingIndex) {
+  let depth = 0;
+  let quote = null;
+
+  for (let index = openingIndex; index < sql.length; index += 1) {
+    const character = sql[index];
+    if (quote) {
+      if (character === quote) {
+        if (sql[index + 1] === quote) {
+          index += 1;
+        } else {
+          quote = null;
+        }
+      }
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+    } else if (character === "(") {
+      depth += 1;
+    } else if (character === ")" && --depth === 0) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelExpressions(sql) {
+  const expressions = [];
+  let start = 0;
+  let depth = 0;
+  let quote = null;
+
+  for (let index = 0; index < sql.length; index += 1) {
+    const character = sql[index];
+    if (quote) {
+      if (character === quote) {
+        if (sql[index + 1] === quote) {
+          index += 1;
+        } else {
+          quote = null;
+        }
+      }
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+    } else if (character === "(") {
+      depth += 1;
+    } else if (character === ")") {
+      depth -= 1;
+      if (depth < 0) return null;
+    } else if (character === "," && depth === 0) {
+      expressions.push(sql.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+
+  if (quote || depth !== 0) return null;
+  expressions.push(sql.slice(start).trim());
+  return expressions.every(Boolean) ? expressions : null;
+}
+
+function stripOuterParentheses(expression) {
+  let result = expression.trim();
+  while (result.startsWith("(") && findMatchingParenthesis(result, 0) === result.length - 1) {
+    result = result.slice(1, -1).trim();
+  }
+  return result;
+}
+
+// Compare SQL tokens rather than whitespace or keyword casing. String and
+// quoted-identifier contents stay exact so a retry cannot discard a different
+// predicate or expression that only looks similar after normalization.
+function normalizeSqlExpression(expression) {
+  const source = stripOuterParentheses(expression);
+  const tokens = [];
+
+  for (let index = 0; index < source.length;) {
+    const character = source[index];
+    if (/\s/.test(character)) {
+      index += 1;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      const quote = character;
+      let token = character;
+      index += 1;
+      while (index < source.length) {
+        token += source[index];
+        if (source[index] === quote) {
+          if (source[index + 1] === quote) {
+            token += source[index + 1];
+            index += 2;
+            continue;
+          }
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+      tokens.push(token);
+      continue;
+    }
+    const identifier = source.slice(index).match(/^[a-z_$][a-z0-9_$]*/i);
+    if (identifier) {
+      tokens.push(identifier[0].toLowerCase());
+      index += identifier[0].length;
+      continue;
+    }
+    const number = source.slice(index).match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i);
+    if (number) {
+      tokens.push(number[0].toLowerCase());
+      index += number[0].length;
+      continue;
+    }
+    const operator = source.slice(index).match(/^(?:::|<=|>=|<>|!=|->>|->|#>>|#>|[-+*/<>=~!@#%^&|`?]+)/);
+    if (operator) {
+      tokens.push(operator[0]);
+      index += operator[0].length;
+      continue;
+    }
+    tokens.push(character);
+    index += 1;
+  }
+  return JSON.stringify(tokens);
+}
+
 function getConcurrentIndexMigration(sql, name) {
   const optedIntoConcurrentIndex = sql
     .split(/\r?\n/)
@@ -47,18 +175,36 @@ function getConcurrentIndexMigration(sql, name) {
     .filter((line) => !line.trim().startsWith("--"))
     .join("\n")
     .trim();
-  const match = executableSql.match(
-    /^CREATE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)\s+ON\s+([a-z_][a-z0-9_]*)\s*\(\s*([a-z_][a-z0-9_]*(?:\s*,\s*[a-z_][a-z0-9_]*)*)\s*\)\s*;?$/i,
+  const headerMatch = executableSql.match(
+    /^CREATE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)\s+ON\s+([a-z_][a-z0-9_]*)\s*\(/i,
   );
-  if (!match) {
+  const openingIndex = headerMatch?.[0].lastIndexOf("(") ?? -1;
+  const closingIndex = openingIndex < 0
+    ? -1
+    : findMatchingParenthesis(executableSql, openingIndex);
+  const keys = closingIndex < 0
+    ? null
+    : splitTopLevelExpressions(executableSql.slice(openingIndex + 1, closingIndex));
+  const trailingSql = closingIndex < 0
+    ? ""
+    : executableSql.slice(closingIndex + 1).trim().replace(/;$/, "").trim();
+  const predicateMatch = trailingSql.match(/^WHERE\s+([\s\S]+)$/i);
+  const predicate = predicateMatch?.[1]?.trim() ?? null;
+  if (
+    !headerMatch ||
+    !keys ||
+    (trailingSql !== "" && !predicateMatch) ||
+    (predicateMatch && !predicate)
+  ) {
     throw new Error(
-      `Migration ${name} opts into concurrent-index execution but is not a supported simple CREATE INDEX statement.`,
+      `Migration ${name} opts into concurrent-index execution but is not a supported CREATE INDEX statement with default B-tree keys and an optional WHERE predicate.`,
     );
   }
   return {
-    indexName: match[1].toLowerCase(),
-    tableName: match[2].toLowerCase(),
-    columns: match[3].split(",").map((column) => column.trim().toLowerCase()),
+    indexName: headerMatch[1].toLowerCase(),
+    tableName: headerMatch[2].toLowerCase(),
+    keys,
+    predicate,
     sql: executableSql.replace(/^CREATE\s+INDEX\s+/i, "CREATE INDEX CONCURRENTLY "),
   };
 }
@@ -72,18 +218,13 @@ async function prepareConcurrentIndexRetry(client, definition) {
       index_info.indisready,
       index_info.indisunique,
       index_info.indnatts = index_info.indnkeyatts AS has_no_included_columns,
-      index_info.indexprs IS NULL AS has_no_expressions,
-      index_info.indpred IS NULL AS has_no_predicate,
       access_method.amname AS access_method,
       ARRAY(
-        SELECT attribute.attname::text
-        FROM unnest(index_info.indkey::smallint[]) WITH ORDINALITY AS key(attnum, ordinal_position)
-        JOIN pg_attribute AS attribute
-          ON attribute.attrelid = indexed_table.oid
-         AND attribute.attnum = key.attnum
-        WHERE key.ordinal_position <= index_info.indnkeyatts
+        SELECT pg_get_indexdef(index_info.indexrelid, key.ordinal_position, true)
+        FROM generate_series(1, index_info.indnkeyatts) AS key(ordinal_position)
         ORDER BY key.ordinal_position
-      )::text[] AS columns
+      )::text[] AS key_definitions,
+      pg_get_expr(index_info.indpred, index_info.indrelid, true) AS predicate
     FROM pg_class AS table_class
     JOIN pg_namespace AS table_namespace ON table_namespace.oid = table_class.relnamespace
     LEFT JOIN pg_class AS index_class
@@ -102,10 +243,14 @@ async function prepareConcurrentIndexRetry(client, definition) {
     existing.table_name === definition.tableName &&
     existing.indisunique === false &&
     existing.has_no_included_columns === true &&
-    existing.has_no_expressions === true &&
-    existing.has_no_predicate === true &&
     existing.access_method === "btree" &&
-    JSON.stringify(existing.columns) === JSON.stringify(definition.columns);
+    existing.key_definitions?.length === definition.keys.length &&
+    existing.key_definitions.every((key, index) =>
+      normalizeSqlExpression(key) === normalizeSqlExpression(definition.keys[index])) &&
+    (existing.predicate == null
+      ? definition.predicate == null
+      : definition.predicate != null &&
+        normalizeSqlExpression(existing.predicate) === normalizeSqlExpression(definition.predicate));
   if (!matchesDefinition) {
     throw new Error(
       `Index ${existing.schema_name}.${definition.indexName} exists with a different table or definition; refusing to replace it. Found ${JSON.stringify({
@@ -113,19 +258,17 @@ async function prepareConcurrentIndexRetry(client, definition) {
         tableName: existing.table_name,
         indisunique: existing.indisunique,
         hasNoIncludedColumns: existing.has_no_included_columns,
-        hasNoExpressions: existing.has_no_expressions,
-        hasNoPredicate: existing.has_no_predicate,
         accessMethod: existing.access_method,
-        columns: existing.columns,
+        keyDefinitions: existing.key_definitions,
+        predicate: existing.predicate,
       })}; expected ${JSON.stringify({
         relkind: "i",
         tableName: definition.tableName,
         indisunique: false,
         hasNoIncludedColumns: true,
-        hasNoExpressions: true,
-        hasNoPredicate: true,
         accessMethod: "btree",
-        columns: definition.columns,
+        keyDefinitions: definition.keys,
+        predicate: definition.predicate,
       })}.`,
     );
   }

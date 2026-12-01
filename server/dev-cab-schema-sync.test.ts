@@ -178,6 +178,28 @@ describe("development SQL migration sync", () => {
     )).toBeLessThan(client.query.mock.calls.findIndex(([sql]) => sql === "BEGIN"));
   });
 
+  it("runs opted-in partial expression indexes concurrently", async () => {
+    const migrationSql = [
+      "-- replit: concurrent-index",
+      "CREATE INDEX IF NOT EXISTS sample_history_idx",
+      "  ON sample_history (account_id, coalesce(lower(event_name), 'unknown,event'))",
+      "  WHERE is_archived = false;",
+    ].join("\n");
+    const migrationName = "003_sample_history_idx.sql";
+    const directory = await createMigrationDirectory({ [migrationName]: migrationSql });
+    const client = fakeClient();
+
+    await applyDevSqlMigrations(client, { directory });
+
+    expect(client.query.mock.calls.some(([sql]) =>
+      sql ===
+      "CREATE INDEX CONCURRENTLY IF NOT EXISTS sample_history_idx\n  ON sample_history (account_id, coalesce(lower(event_name), 'unknown,event'))\n  WHERE is_archived = false;",
+    )).toBe(true);
+    expect(client.ledger.get(migrationName)).toBe(
+      createHash("sha256").update(migrationSql).digest("hex"),
+    );
+  });
+
   it("keeps unmarked index migrations transactional", async () => {
     const directory = await createMigrationDirectory({
       "001_regular_index.sql":
@@ -927,10 +949,9 @@ describe("development SQL migration sync against PostgreSQL", () => {
       const migrationName = "001_test_cab_assignment_history_lookup_idx.sql";
       const migrationSql = [
         "-- replit: concurrent-index",
-        await readFile(
-          path.resolve("migrations/20261018_cab_assignment_history_lookup_idx.sql"),
-          "utf8",
-        ),
+        "CREATE INDEX IF NOT EXISTS change_approvals_change_original_approver_idx",
+        "  ON change_approvals (change_id, lower(original_approver_id::text))",
+        "  WHERE original_approver_id IS NOT NULL;",
       ].join("\n");
       const migrationChecksum = createHash("sha256").update(migrationSql).digest("hex");
       const directory = await createMigrationDirectory({ [migrationName]: migrationSql });
@@ -1032,6 +1053,46 @@ describe("development SQL migration sync against PostgreSQL", () => {
         const retryClient = await pool.connect();
         try {
           await retryClient.query(`SET search_path TO ${quotedSchema}`);
+          const mismatchedDefinitions = [
+            migrationSql.replace(
+              "lower(original_approver_id::text)",
+              "lower(change_id::text)",
+            ),
+            migrationSql.replace(
+              "WHERE original_approver_id IS NOT NULL",
+              "WHERE original_approver_id <> ''",
+            ),
+          ];
+          for (const mismatchedMigrationSql of mismatchedDefinitions) {
+            await writeFile(path.join(directory, migrationName), mismatchedMigrationSql);
+            await expect(
+              applyDevSqlMigrations(retryClient, {
+                directory,
+                ledgerSchema: schemaName,
+              }),
+            ).rejects.toThrow(
+              `Index ${schemaName}.change_approvals_change_original_approver_idx exists with a different table or definition; refusing to replace it.`,
+            );
+            const { rows: [stillInterrupted] } = await retryClient.query(
+              `SELECT index_info.indisvalid
+               FROM pg_index AS index_info
+               JOIN pg_class AS index_class ON index_class.oid = index_info.indexrelid
+               JOIN pg_namespace AS index_namespace ON index_namespace.oid = index_class.relnamespace
+               WHERE index_namespace.nspname = $1
+                 AND index_class.relname = 'change_approvals_change_original_approver_idx'`,
+              [schemaName],
+            );
+            expect(stillInterrupted?.indisvalid).toBe(false);
+            const { rows: [unrecordedAfterMismatch] } = await retryClient.query(
+              `SELECT migration_name
+               FROM "${schemaName}".sql_migrations
+               WHERE migration_name = $1`,
+              [migrationName],
+            );
+            expect(unrecordedAfterMismatch).toBeUndefined();
+          }
+
+          await writeFile(path.join(directory, migrationName), migrationSql);
           const retryResult = await applyDevSqlMigrations(retryClient, {
             directory,
             ledgerSchema: schemaName,
