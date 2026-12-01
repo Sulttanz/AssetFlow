@@ -488,6 +488,63 @@ describe("CAB route notifications across signed-in sessions", () => {
       changes: ((await changes.json()) as { changes: Array<{ status: string; approvals: Approval[] }> }).changes };
   }
 
+  it("returns one duplicate conflict when concurrent assignments hit the database uniqueness fallback", async () => {
+    const manager = await login("manager");
+    const secondManager = await login("bob");
+    const alice = await login("alice");
+    const aliceStream = await openStream(alice);
+    const bobStream = await openStream(secondManager);
+    const path = "/api/changes/change-1/approvals";
+    store.getUserPermissions.mockImplementation(async (id: string) =>
+      id === "manager" || id === "bob" ? ["change_manage"] : ["ticket_view_all"],
+    );
+
+    let arrivals = 0;
+    let releaseBoth!: () => void;
+    const bothArrived = new Promise<void>(resolve => { releaseBoth = resolve; });
+    let markWinnerSaved!: () => void;
+    const winnerSaved = new Promise<void>(resolve => { markWinnerSaved = resolve; });
+    const saveApproval = store.createChangeApproval.getMockImplementation()!;
+    store.createChangeApproval.mockImplementation(async (...args: Parameters<typeof saveApproval>) => {
+      const attempt = ++arrivals;
+      if (arrivals === 2) releaseBoth();
+      await bothArrived;
+      if (attempt === 1) {
+        const approval = await saveApproval(...args);
+        markWinnerSaved();
+        return approval;
+      }
+      await winnerSaved;
+      throw Object.assign(new Error("duplicate key value violates unique constraint"), { code: "23505" });
+    });
+
+    try {
+      const responses = await Promise.all([manager, secondManager].map(cookie =>
+        request(path, cookie, "POST", { approverId: "alice" }),
+      ));
+      expect(arrivals).toBe(2);
+      expect(responses.map(response => response.status).sort()).toEqual([201, 409]);
+
+      const outcomes = await Promise.all(responses.map(response => response.json()));
+      expect(outcomes.find(body => body.code === "CAB_APPROVER_DUPLICATE")).toMatchObject({
+        message: "This CAB member is already assigned to the change.",
+      });
+      expect(approvals).toHaveLength(1);
+      expect(approvals[0]).toMatchObject({ approverId: "alice", originalApproverId: "alice" });
+      expect(store.getAllChangeApprovalRecords).toHaveBeenCalledTimes(1);
+
+      await aliceStream.next();
+      expect(aliceStream.count).toBe(1);
+      expect(bobStream.count).toBe(1);
+      expect(notify).toHaveBeenCalledTimes(1);
+    } finally {
+      aliceStream.abort();
+      bobStream.abort();
+      await Promise.all([aliceStream.closed, bobStream.closed]);
+      await vi.waitFor(() => expect(cabLeases).toHaveLength(0));
+    }
+  });
+
   it("authenticates streams and refreshes authoritative alerts and changes after successful writes only", async () => {
     expect((await fetch(`${baseUrl}/api/changes/events`)).status).toBe(401);
     const manager = await login("manager");
