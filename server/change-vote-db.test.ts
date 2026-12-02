@@ -586,6 +586,75 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("rejects a change assignment when account deactivation commits first", async () => {
+    const managerId = randomUUID();
+    const assigneeId = randomUUID();
+    const changeId = randomUUID();
+    await db.insert(users).values([
+      { id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "Change", lastName: "Manager" },
+      { id: assigneeId, username: `assignee-${assigneeId}`, email: `${assigneeId}@example.invalid`,
+        password: "test-only", firstName: "Change", lastName: "Assignee", isActive: true },
+    ]);
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Assignment after account deactivation",
+      status: "draft",
+    });
+
+    const deactivationClient = await appPool.connect();
+    let assignmentPromise: Promise<Response> | undefined;
+    let transactionOpen = false;
+    try {
+      await deactivationClient.query("BEGIN");
+      transactionOpen = true;
+      await deactivationClient.query(
+        'UPDATE "users" SET "is_active" = FALSE WHERE "id" = $1',
+        [assigneeId],
+      );
+      assignmentPromise = fetch(`${baseUrl}/api/changes/${changeId}/assign`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-user": managerId },
+        body: JSON.stringify({ assignedToId: assigneeId }),
+      });
+
+      const lockWaitDeadline = Date.now() + 5_000;
+      let assignmentWaitingOnAssignee = false;
+      while (Date.now() < lockWaitDeadline) {
+        const result = await appPool.query<{ waiting: boolean }>(`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+              AND state = 'active'
+              AND query ILIKE '%FOR UPDATE%'
+              AND query ILIKE '%users%'
+          ) AS waiting
+        `);
+        if (result.rows[0]?.waiting) {
+          assignmentWaitingOnAssignee = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(assignmentWaitingOnAssignee).toBe(true);
+      await deactivationClient.query("COMMIT");
+      transactionOpen = false;
+
+      const response = await assignmentPromise;
+      expect(response.status).toBe(400);
+
+      const [savedUser] = await db.select().from(users).where(eq(users.id, assigneeId));
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedUser.isActive).toBe(false);
+      expect(savedChange.assignedToId).toBeNull();
+    } catch (error) {
+      if (transactionOpen) await deactivationClient.query("ROLLBACK");
+      await assignmentPromise?.catch(() => undefined);
+      throw error;
+    } finally {
+      deactivationClient.release();
+    }
+  }, 15_000);
+
   it("preserves captured CAB labels after approver and remover profile changes", async () => {
     const managerId = randomUUID();
     const approverId = randomUUID();
