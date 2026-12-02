@@ -6,8 +6,8 @@ import type { Server } from "node:http";
 const store = vi.hoisted(() => ({
   getPermissions: vi.fn(),
   getRolesWithDetails: vi.fn(),
-  getUserRoles: vi.fn(async () => []),
-  getUserPermissions: vi.fn(async () => []),
+  getUserRoles: vi.fn(async () => [{ name: "system_admin" }]),
+  getUserPermissions: vi.fn(async () => ["system_admin"]),
   getModuleSetting: vi.fn(),
   getTickets: vi.fn(),
   getAssets: vi.fn(),

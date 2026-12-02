@@ -52,7 +52,7 @@ export default function Servers() {
   const { toast } = useToast();
   const { user } = useAuth();
   const canManageCmdb = !!user?.permissions?.includes("asset_update");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [osPlatform, setOsPlatform] = useState("all");
   const [environment, setEnvironment] = useState("all");
   const [status, setStatus] = useState("all");

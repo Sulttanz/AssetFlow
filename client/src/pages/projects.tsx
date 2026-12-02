@@ -115,9 +115,9 @@ export default function ProjectsPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<Filters>({
-    search: "",
-    status: "all",
-    healthStatus: "all",
+    search: new URLSearchParams(window.location.search).get("search") ?? "",
+    status: new URLSearchParams(window.location.search).get("status") === "Active" ? "Active" : "all",
+    healthStatus: new URLSearchParams(window.location.search).get("healthStatus") === "Delayed" ? "Delayed" : "all",
     managerId: "",
     teamMemberId: "",
   });

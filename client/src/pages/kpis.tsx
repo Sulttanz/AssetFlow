@@ -24,6 +24,8 @@ import { useAuth } from "@/hooks/use-auth";
 import { isDemoViewer } from "@shared/demo-viewer";
 import { getPersonaRoleKeys, isSystemAdministrator } from "@shared/personas";
 import { PersonaDashboard } from "@/components/dashboard/persona-dashboard";
+import { isPersonaPageAllowed } from "@shared/personas";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface KpiData {
   presence: { activeUsersNow: number; available?: boolean };
@@ -110,6 +112,8 @@ const KPI_DEFINITIONS: Record<string, string> = {
   "Offboarding completion": "Formula: disabled/offboarded employees with all three required clearance types ÷ offboarded employees. Target: 100%.",
   "Pending offboarding": "Formula: disabled/offboarded employees missing at least one required clearance. Target: 0.",
   "Server availability": "Formula: online servers ÷ all registered servers. Target: ≥99.5%; no-data state shown as —.",
+  "Offline servers": "Formula: servers currently marked offline. Target: 0.",
+  "Overdue maintenance": "Formula: active maintenance schedules with next due date in the past. Target: 0.",
   "Critical applications": "Formula: active applications rated P1 or P2. Benchmark: current critical application inventory.",
   "Active vendors": "Formula: vendor status active and legacy active flag not false. Benchmark: current supplier population.",
   "Vendor certification currency": "Formula: unexpired recorded certifications ÷ all recorded certifications. Target: ≥95%; no recorded certifications shown as —.",
@@ -185,9 +189,16 @@ function KpiCard({
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-medium text-muted-foreground">{t(label)}</p>
         <div className="flex shrink-0 items-center gap-2">
-          <span title={t(formula ?? KPI_DEFINITIONS[label] ?? "Formula and benchmark are not configured for this metric.")}
-            aria-label={`${t("Metric formula and target")}: ${t(formula ?? KPI_DEFINITIONS[label] ?? "Formula and benchmark are not configured for this metric.")}`}
-            className="cursor-help text-muted-foreground"><Info className="h-4 w-4" aria-hidden="true" /></span>
+          <TooltipProvider delayDuration={100}>
+            <Tooltip><TooltipTrigger asChild>
+              <button type="button" aria-label={`${t("Metric formula and target")}: ${t(label)}`}
+                className="rounded p-1 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <Info className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </TooltipTrigger><TooltipContent className="max-w-80 text-start">
+              {t(formula ?? KPI_DEFINITIONS[label] ?? "Formula and benchmark are not configured for this metric.")}
+            </TooltipContent></Tooltip>
+          </TooltipProvider>
           <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${accent}`}>
             <Icon className="w-4 h-4" />
           </div>
@@ -209,15 +220,18 @@ function SectionHeader({ icon: Icon, title, color, href }: {
   icon: React.ElementType; title: string; color: string; href: string;
 }) {
   const { t } = useLanguage();
+  const { user } = useAuth();
+  const canOpen = isPersonaPageAllowed(user?.roles?.map(role => role.name) ?? [],
+    user?.permissions ?? [], href, user?.employeeId, user?.assignedProjectIds ?? []);
   return (
-    <div className={`flex items-center justify-between px-4 py-3 rounded-t-xl ${color}`}>
-      <div className="flex items-center gap-2">
+    <div className={`flex items-center justify-between gap-3 px-4 py-3 rounded-t-xl ${color}`}>
+      <div className="flex min-w-0 items-center gap-2">
         <Icon className="w-4 h-4" />
         <span className="font-semibold text-sm">{t(title)}</span>
       </div>
-      <Link href={href} className="text-xs underline underline-offset-2 opacity-75 hover:opacity-100">
+      {canOpen && <Link href={href} className="shrink-0 text-xs underline underline-offset-2 opacity-75 hover:opacity-100">
         {t("View")} <span aria-hidden="true" className="inline-block rtl:rotate-180">→</span>
-      </Link>
+      </Link>}
     </div>
   );
 }
@@ -296,6 +310,7 @@ export default function KpiDashboard() {
         </button>
         </div>
         <p className="text-xs text-muted-foreground">{t("KPI snapshot refreshes automatically every 60 seconds; use Refresh for an immediate update.")}</p>
+        <p className="text-xs text-muted-foreground">{t("Targets are suggested dashboard benchmarks, not configured organizational commitments. Snapshot metrics do not imply historical availability.")}</p>
         <p className="text-xs text-muted-foreground">{t("Timeframe applies to incident/request resolutions, maintenance completion, and risk review events; inventory, financial, and open-queue KPIs are current snapshots.")}</p>
         <p className="text-xs text-muted-foreground">{t("Hide zero rows affects breakdowns only, not totals or percentages.")}</p>
         </div>
@@ -625,11 +640,11 @@ export default function KpiDashboard() {
           <SectionHeader icon={Activity} title="Employee KPIs" color="bg-cyan-50 text-cyan-900 border-b" href="/employees" />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
             <KpiCard icon={Activity} label="Active employees" value={kpi?.domainMetrics?.employees.active ?? null}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.employees.total ?? 0} employee records · current`} />
+              loading={isLoading} sub={`${kpi?.domainMetrics?.employees.total ?? 0} ${t("employee records · current")}`} />
             <KpiCard icon={CheckCircle2} label="Offboarding completion"
               value={kpi?.domainMetrics?.employees.offboardingCompletionRate == null ? null : `${kpi.domainMetrics.employees.offboardingCompletionRate}%`}
               valueClass={statusColor(kpi?.domainMetrics?.employees.offboardingCompletionRate ?? null, { good: 100, warn: 90 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.employees.completedOffboarding ?? 0} / ${kpi?.domainMetrics?.employees.offboardingEligible ?? 0} completed`} />
+              loading={isLoading} sub={`${kpi?.domainMetrics?.employees.completedOffboarding ?? 0} / ${kpi?.domainMetrics?.employees.offboardingEligible ?? 0} ${t("completed")}`} />
             <KpiCard icon={AlertCircle} label="Pending offboarding" value={kpi?.domainMetrics?.employees.pendingOffboarding ?? null}
               valueClass={kpi?.domainMetrics?.employees.pendingOffboarding ? "text-amber-600" : "text-green-600"}
               loading={isLoading} sub="Required clearance types still missing" />
@@ -642,12 +657,12 @@ export default function KpiDashboard() {
             <KpiCard icon={Activity} label="Server availability"
               value={kpi?.domainMetrics?.cmdb.availabilityRate == null ? null : `${kpi.domainMetrics.cmdb.availabilityRate}%`}
               valueClass={statusColor(kpi?.domainMetrics?.cmdb.availabilityRate ?? null, { good: 99.5, warn: 97 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.cmdb.onlineServers ?? 0} / ${kpi?.domainMetrics?.cmdb.servers ?? 0} online`} />
+              loading={isLoading} sub={`${kpi?.domainMetrics?.cmdb.onlineServers ?? 0} / ${kpi?.domainMetrics?.cmdb.servers ?? 0} ${t("online")}`} />
             <KpiCard icon={Server} label="Offline servers" value={kpi?.domainMetrics?.cmdb.offlineServers ?? null}
               valueClass={kpi?.domainMetrics?.cmdb.offlineServers ? "text-red-600" : "text-green-600"} loading={isLoading} />
             <KpiCard icon={AlertTriangle} label="Critical applications"
               value={kpi?.domainMetrics?.cmdb.criticalApplications ?? null} loading={isLoading}
-              sub={`${kpi?.domainMetrics?.cmdb.activeApplications ?? 0} active applications`} />
+              sub={`${kpi?.domainMetrics?.cmdb.activeApplications ?? 0} ${t("active applications")}`} />
           </div>
         </section>}
 
@@ -655,11 +670,11 @@ export default function KpiDashboard() {
           <SectionHeader icon={BriefcaseBusiness} title="Vendor KPIs" color="bg-amber-50 text-amber-900 border-b" href="/vendors" />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
             <KpiCard icon={BriefcaseBusiness} label="Active vendors" value={kpi?.domainMetrics?.vendors.active ?? null}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.vendors.total ?? 0} vendors · current`} />
+              loading={isLoading} sub={`${kpi?.domainMetrics?.vendors.total ?? 0} ${t("vendors · current")}`} />
             <KpiCard icon={ShieldCheck} label="Vendor certification currency"
               value={kpi?.domainMetrics?.vendors.certificationCurrencyRate == null ? null : `${kpi.domainMetrics.vendors.certificationCurrencyRate}%`}
               valueClass={statusColor(kpi?.domainMetrics?.vendors.certificationCurrencyRate ?? null, { good: 95, warn: 85 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.vendors.currentCertifications ?? 0} / ${kpi?.domainMetrics?.vendors.certifications ?? 0} current`} />
+              loading={isLoading} sub={`${kpi?.domainMetrics?.vendors.currentCertifications ?? 0} / ${kpi?.domainMetrics?.vendors.certifications ?? 0} ${t("current")}`} />
             <KpiCard icon={Clock} label="Vendor reviews due" value={kpi?.domainMetrics?.vendors.reviewsDue ?? null}
               valueClass={kpi?.domainMetrics?.vendors.reviewsDue ? "text-amber-600" : "text-green-600"} loading={isLoading} sub="Active vendor reviews due within 30 days" />
           </div>
@@ -671,7 +686,7 @@ export default function KpiDashboard() {
             <KpiCard icon={Target} label="Budget utilization"
               value={kpi?.domainMetrics?.financial.budgetUtilizationRate == null ? null : `${kpi.domainMetrics.financial.budgetUtilizationRate}%`}
               valueClass={statusColor(kpi?.domainMetrics?.financial.budgetUtilizationRate ?? null, { good: 90, warn: 100 }, false)}
-              loading={isLoading} sub={`Current fiscal year · ${numberFormat.format(kpi?.domainMetrics?.financial.spend ?? 0)} / ${numberFormat.format(kpi?.domainMetrics?.financial.budget ?? 0)}`} />
+              loading={isLoading} sub={`${t("Current fiscal year")} · ${numberFormat.format(kpi?.domainMetrics?.financial.spend ?? 0)} / ${numberFormat.format(kpi?.domainMetrics?.financial.budget ?? 0)}`} />
             <KpiCard icon={AlertTriangle} label="Overdue invoices" value={kpi?.domainMetrics?.financial.overdueInvoices ?? null}
               valueClass={kpi?.domainMetrics?.financial.overdueInvoices ? "text-red-600" : "text-green-600"} loading={isLoading} sub="Unpaid invoices past due date" />
             <KpiCard icon={Clock} label="Pending purchase orders" value={kpi?.domainMetrics?.financial.pendingPurchaseOrders ?? null}
@@ -685,12 +700,12 @@ export default function KpiDashboard() {
             <KpiCard icon={Wrench} label="Maintenance on-time rate"
               value={kpi?.domainMetrics?.operations.onTimeRate == null ? null : `${kpi.domainMetrics.operations.onTimeRate}%`}
               valueClass={statusColor(kpi?.domainMetrics?.operations.onTimeRate ?? null, { good: 90, warn: 80 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.operations.onTimeInPeriod ?? 0} / ${kpi?.domainMetrics?.operations.completedInPeriod ?? 0} completed on time`} />
+              loading={isLoading} sub={`${kpi?.domainMetrics?.operations.onTimeInPeriod ?? 0} / ${kpi?.domainMetrics?.operations.scheduledCompletedInPeriod ?? 0} ${t("completed on time")}`} />
             <KpiCard icon={CheckCircle2} label="Maintenance completed" value={kpi?.domainMetrics?.operations.completedInPeriod ?? null}
               loading={isLoading} sub={`${t("Previous equal period")}: ${kpi?.domainMetrics?.operations.completedPreviousPeriod ?? 0}`} />
             <KpiCard icon={AlertCircle} label="Overdue maintenance" value={kpi?.domainMetrics?.operations.overdueMaintenance ?? null}
               valueClass={kpi?.domainMetrics?.operations.overdueMaintenance ? "text-red-600" : "text-green-600"}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.operations.dueMaintenance ?? 0} scheduled within 30 days`} />
+              loading={isLoading} sub={`${kpi?.domainMetrics?.operations.dueMaintenance ?? 0} ${t("scheduled within 30 days")}`} />
           </div>
         </section>}
 
@@ -698,11 +713,11 @@ export default function KpiDashboard() {
           <SectionHeader icon={PackageCheck} title="Project Management KPIs" color="bg-violet-50 text-violet-900 border-b" href="/projects" />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-4">
             <KpiCard icon={Activity} label="Active projects" value={kpi?.domainMetrics?.projects.active ?? null}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.projects.total ?? 0} total projects`} />
+              loading={isLoading} sub={`${kpi?.domainMetrics?.projects.total ?? 0} ${t("total projects")}`} />
             <KpiCard icon={CheckCircle2} label="Task completion rate"
               value={kpi?.domainMetrics?.projects.taskCompletionRate == null ? null : `${kpi.domainMetrics.projects.taskCompletionRate}%`}
               valueClass={statusColor(kpi?.domainMetrics?.projects.taskCompletionRate ?? null, { good: 80, warn: 65 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.projects.completedTasks ?? 0} / ${kpi?.domainMetrics?.projects.tasks ?? 0} tasks done`} />
+              loading={isLoading} sub={`${kpi?.domainMetrics?.projects.completedTasks ?? 0} / ${kpi?.domainMetrics?.projects.tasks ?? 0} ${t("tasks done")}`} />
             <KpiCard icon={AlertTriangle} label="Delayed projects" value={kpi?.domainMetrics?.projects.delayed ?? null}
               valueClass={kpi?.domainMetrics?.projects.delayed ? "text-amber-600" : "text-green-600"} loading={isLoading} />
             <KpiCard icon={Clock} label="Overdue project tasks" value={kpi?.domainMetrics?.projects.overdueTasks ?? null}
@@ -718,7 +733,7 @@ export default function KpiDashboard() {
           <SectionHeader icon={ShieldCheck} title="Risk Management & Compliance KPIs" color="bg-rose-50 text-rose-900 border-b" href="/risks" />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-4">
             <KpiCard icon={Activity} label="Open risks" value={kpi?.domainMetrics?.risk.open ?? null}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.risk.total ?? 0} total risk records`} />
+              loading={isLoading} sub={`${kpi?.domainMetrics?.risk.total ?? 0} ${t("total risk records")}`} />
             <KpiCard icon={AlertTriangle} label="High exposure risks" value={kpi?.domainMetrics?.risk.highExposure ?? null}
               valueClass={kpi?.domainMetrics?.risk.highExposure ? "text-red-600" : "text-green-600"} loading={isLoading} />
             <KpiCard icon={Clock} label="Overdue risk reviews" value={kpi?.domainMetrics?.risk.overdueReviews ?? null}
@@ -726,7 +741,7 @@ export default function KpiDashboard() {
             <KpiCard icon={ShieldCheck} label="Mitigation completion"
               value={kpi?.domainMetrics?.risk.mitigationCompletionRate == null ? null : `${kpi.domainMetrics.risk.mitigationCompletionRate}%`}
               valueClass={statusColor(kpi?.domainMetrics?.risk.mitigationCompletionRate ?? null, { good: 90, warn: 75 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.risk.completedMitigations ?? 0} / ${kpi?.domainMetrics?.risk.mitigationActions ?? 0} actions completed`} />
+              loading={isLoading} sub={`${kpi?.domainMetrics?.risk.completedMitigations ?? 0} / ${kpi?.domainMetrics?.risk.mitigationActions ?? 0} ${t("actions completed")}`} />
             <KpiCard icon={Calendar} label="Risk reviews in period" value={kpi?.domainMetrics?.risk.reviewsInPeriod ?? null}
               loading={isLoading} sub={`${t("Previous equal period")}: ${kpi?.domainMetrics?.risk.reviewsPreviousPeriod ?? 0}`} />
           </div>

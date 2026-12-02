@@ -62,7 +62,7 @@ export default function Employees() {
   const canManageEmployees = !!user?.permissions?.includes("employee_update");
   const canDeleteEmployees = !!user?.permissions?.includes("employee_delete");
   const canApproveOffboarding = canManageEmployees || !!user?.permissions?.includes("offboarding_approve");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [selectedEmployee, setSelectedEmployee] = useState<EmployeeWithDetails | null>(null);
   const [viewedEmployee, setViewedEmployee] = useState<EmployeeWithDetails | null>(null);
   const [offboardingEmployee, setOffboardingEmployee] = useState<EmployeeWithDetails | null>(null);
@@ -72,7 +72,8 @@ export default function Employees() {
   const [isOffboardingOpen, setIsOffboardingOpen] = useState(false);
   const [isReactivationOpen, setIsReactivationOpen] = useState(false);
   const [employeeFormTab, setEmployeeFormTab] = useState<"profile" | "access">("profile");
-  const [employeeView, setEmployeeView] = useState<"active" | "disabled">("active");
+  const [employeeView, setEmployeeView] = useState<"active" | "disabled">(() =>
+    new URLSearchParams(window.location.search).get("view") === "disabled" ? "disabled" : "active");
   const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<Set<string>>(new Set());
   const [isBulkDeleteConfirmOpen, setIsBulkDeleteConfirmOpen] = useState(false);
   const [bulkDeleteResult, setBulkDeleteResult] = useState<BulkArchiveResult | null>(null);

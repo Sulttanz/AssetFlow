@@ -108,11 +108,11 @@ export default function Maintenance() {
   const [editingSchedule, setEditingSchedule] = useState<MaintenanceScheduleWithDetails | null>(null);
   const [editingRecord, setEditingRecordWithDetails] = useState<MaintenanceRecordWithDetails | null>(null);
   const [viewingRecord, setViewingRecord] = useState<MaintenanceRecordWithDetails | null>(null);
-  const [maintenanceSearch, setMaintenanceSearch] = useState("");
+  const [maintenanceSearch, setMaintenanceSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [typeFilter, setTypeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [priorityFilter, setPriorityFilter] = useState("all");
-  const [overdueOnly, setOverdueOnly] = useState(false);
+  const [overdueOnly, setOverdueOnly] = useState(() => new URLSearchParams(window.location.search).get("overdue") === "true");
   const [schedulePage, setSchedulePage] = useState(1);
   const [schedulePageSize, setSchedulePageSize] = useState(20);
   const [recordPage, setRecordPage] = useState(1);

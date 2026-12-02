@@ -133,16 +133,18 @@ describe("KPI Dashboard metric scope and controls", () => {
       "Risk Management & Compliance KPIs",
     ]) expect(screen.getByRole("region", { name: label })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "Domain scope" })).toBeTruthy();
-    expect(screen.getByLabelText(/Metric formula and target/)).toBeTruthy();
+    expect(screen.getAllByLabelText(/Metric formula and target/).length).toBeGreaterThan(0);
     fireEvent.change(screen.getByRole("combobox", { name: "Domain scope" }), { target: { value: "risk" } });
     expect(screen.queryByRole("region", { name: "Asset KPIs" })).toBeNull();
     expect(screen.getByRole("region", { name: "Risk Management & Compliance KPIs" })).toBeTruthy();
   });
-  it("shows translated all-domain scope and metric guidance in Arabic RTL", () => {
+  it("shows translated all-domain scope and metric guidance in Arabic RTL", async () => {
     localStorage.setItem("assetflow-language", "ar");
     render(<LanguageProvider><KpiDashboard /></LanguageProvider>);
     expect(screen.getByRole("combobox", { name: "نطاق المجالات" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "مؤشرات إدارة المخاطر والامتثال" })).toBeTruthy();
     expect(document.documentElement.dir).toBe("rtl");
+    fireEvent.focus(screen.getByRole("button", { name: "معادلة المؤشر والهدف: اكتمال إجراءات المعالجة" }));
+    expect((await screen.findByRole("tooltip")).textContent).toContain("المعادلة: إجراءات المعالجة المكتملة");
   });
 });

@@ -81,10 +81,11 @@ export default function Vendors() {
   const { user } = useAuth();
   const { toast } = useToast();
   const [tab, setTab] = useState<Tab>(() => new URLSearchParams(window.location.search).get("tab") === "contracts" ? "contracts" : "vendors");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [vendorCategory, setVendorCategory] = useState("all");
   const [vendorTier, setVendorTier] = useState("all");
-  const [vendorStatus, setVendorStatus] = useState("all");
+  const [vendorStatus, setVendorStatus] = useState(() =>
+    new URLSearchParams(window.location.search).get("status") === "active" ? "active" : "all");
   const [contractStatus, setContractStatus] = useState("all");
   const [contractVendor, setContractVendor] = useState("all");
   const [contractType, setContractType] = useState("all");

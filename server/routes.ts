@@ -198,7 +198,6 @@ const MODULE_API_PREFIXES: Array<[string, string]> = [
     "/reports/problems",
     "/reports/changes",
   ].map((prefix) => [prefix, "itsm"] as [string, string]),
-  ["/kpis", "itsm"],
   ["/projects", "project_management"],
   ["/risks", "risk_management"],
   ["/risk-users", "risk_management"],

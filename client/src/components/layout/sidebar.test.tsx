@@ -26,7 +26,7 @@ describe("Enterprise sidebar navigation", () => {
   });
   afterEach(() => { cleanup(); path("/"); });
 
-  it("keeps a project-only customer workspace free of disabled-module navigation", () => {
+  it("keeps disabled modules hidden while preserving multi-domain project analytics", () => {
     state.disabled = ["asset_management", "itsm", "cmdb", "risk_management"];
     render(<Sidebar />);
     expect(button("Project Management")).toBeTruthy();
@@ -38,7 +38,7 @@ describe("Enterprise sidebar navigation", () => {
     }
     fireEvent.click(button("Analytics & Reports"));
     expect(screen.getByRole("link", { name: "Reports" })).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "KPI Dashboard" })).toBeNull();
+    expect(screen.getByRole("link", { name: "KPI Dashboard" }).getAttribute("href")).toBe("/kpis");
   });
 
   it("renders the exact section order, expands Overview and keeps collapse levels independent", () => {

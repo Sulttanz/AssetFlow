@@ -237,14 +237,21 @@ export default function Dashboard() {
       "Delayed projects": ["/projects", "project_management", ["project_view", "project_manage", "system_admin"]],
       "Active projects": ["/projects", "project_management", ["project_view", "project_manage", "system_admin"]],
       "Overdue project tasks": ["/projects", "project_management", ["project_view", "project_manage", "system_admin"]],
-      "Overdue risk reviews": ["/risks", "risk_management", "risk_view"],
-      "High exposure risks": ["/risks", "risk_management", "risk_view"],
-      "Open risks": ["/risks", "risk_management", "risk_view"],
-      "Mitigation completion": ["/risks", "risk_management", "risk_view"],
+      "Overdue risk reviews": ["/risks", "risk_management", ["risk_manage", "change_manage", "compliance_view", "audit_view", "system_admin"]],
+      "High exposure risks": ["/risks", "risk_management", ["risk_manage", "change_manage", "compliance_view", "audit_view", "system_admin"]],
+      "Open risks": ["/risks", "risk_management", ["risk_manage", "change_manage", "compliance_view", "audit_view", "system_admin"]],
+      "Mitigation completion": ["/risks", "risk_management", ["risk_manage", "change_manage", "compliance_view", "audit_view", "system_admin"]],
       "Vendor certifications": ["/vendors", "asset_management", "vendor_view"],
     };
     const route = routes[label];
-    return route && canNavigate(route[0], route[1], route[2]) ? route[0] : undefined;
+    const filters: Record<string, string> = {
+      "Offboarding clearance": "?view=disabled",
+      "Active vendors": "?status=active",
+      "Active projects": "?status=Active",
+      "Delayed projects": "?healthStatus=Delayed",
+      "Overdue maintenance": "?overdue=true",
+    };
+    return route && canNavigate(route[0], route[1], route[2]) ? route[0] + (filters[label] ?? "") : undefined;
   };
   const renderMetric = (props: Parameters<typeof Metric>[0]) => {
     const metric = <Metric {...props} />;
@@ -264,13 +271,17 @@ export default function Dashboard() {
   const visibleCriticalities = data ? (["P1", "P2", "P3", "P4", "Other"] as const).filter((priority) => !hideZeroRows || safeNumber(data.applicationCriticality?.[priority]) > 0) : [];
   const domain = data?.domainMetrics;
   const hrefModule: Record<string, [string, string | string[] | undefined]> = {
+    "/assets": ["asset_management", undefined],
+    "/assignments": ["asset_management", undefined],
+    "/finance/budgets": ["asset_management", ["finance_view", "budget_view", "system_admin"]],
+    "/problems": ["itsm", ["problem_view", "system_admin"]],
     "/employees": ["asset_management", ["employee_update", "offboarding_approve", "system_admin"]],
     "/vendors": ["asset_management", ["vendor_view", "vendor_update", "finance_view", "system_admin"]],
     "/finance/purchase-invoices": ["asset_management", ["finance_view", "purchase_order_update", "system_admin"]],
     "/finance/purchase-orders": ["asset_management", ["finance_view", "purchase_order_update", "system_admin"]],
     "/maintenance": ["asset_management", undefined],
     "/projects": ["project_management", ["project_view", "project_manage", "system_admin"]],
-    "/risks": ["risk_management", ["risk_view", "risk_manage", "system_admin"]],
+    "/risks": ["risk_management", ["risk_manage", "change_manage", "compliance_view", "audit_view", "system_admin"]],
     "/servers": ["cmdb", ["cmdb_view", "asset_update", "system_admin"]],
     "/applications": ["cmdb", ["cmdb_view", "asset_update", "system_admin"]],
     "/changes": ["itsm", ["change_view_all", "change_view_own", "system_admin"]],
@@ -283,6 +294,14 @@ export default function Dashboard() {
   };
   const visibleAttentionQueue = attentionQueue.filter(item => canOpenHref(item.href));
   const visibleActivity = (data?.recentActivity ?? []).filter(item => canOpenHref(item.href));
+  const attentionHref = (item: ExecutiveDashboard["attentionQueue"][number]) => {
+    if (item.type === "overdue_maintenance") return `${item.href}?overdue=true`;
+    if (item.type === "offline_server") return `${item.href}?search=${encodeURIComponent(item.title)}`;
+    if (item.type === "overdue_risk_review") return `${item.href}?search=${encodeURIComponent(item.title.replace(/^Risk review overdue: /, ""))}`;
+    if (item.type === "overdue_project_task") return `${item.href}?search=${encodeURIComponent(item.description)}`;
+    if (item.type === "vendor_certification") return `${item.href}?search=${encodeURIComponent(item.description)}`;
+    return item.href;
+  };
 
   if (isAuthLoading || isModulesLoading) return <LoadingDashboard />;
   if (!isExecutiveViewer && user) return <PersonaDashboard user={user} />;
@@ -376,18 +395,18 @@ export default function Dashboard() {
           {assetEnabled && domain && <section>
             <SectionTitle kicker="People" title="Employee governance" />
             <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-              {renderMetric({ label: "Active employees", value: numberFormat.format(domain.employees.active), detail: `${numberFormat.format(domain.employees.total)} employee records · current`, icon: BriefcaseBusiness, tone: "slate" })}
-              {renderMetric({ label: "Offboarding clearance", value: numberFormat.format(domain.employees.pendingOffboarding), detail: domain.employees.offboardingCompletionRate == null ? "No completed offboarding records to rate." : `${domain.employees.offboardingCompletionRate}% complete · ${domain.employees.completedOffboarding}/${domain.employees.offboardingEligible}`, icon: ShieldCheck, tone: domain.employees.pendingOffboarding ? "amber" : "blue" })}
+              {renderMetric({ label: "Active employees", value: numberFormat.format(domain.employees.active), detail: `${numberFormat.format(domain.employees.total)} ${t("employee records · current")}`, icon: BriefcaseBusiness, tone: "slate" })}
+              {renderMetric({ label: "Offboarding clearance", value: numberFormat.format(domain.employees.pendingOffboarding), detail: domain.employees.offboardingCompletionRate == null ? "No completed offboarding records to rate." : `${domain.employees.offboardingCompletionRate}% ${t("complete")} · ${domain.employees.completedOffboarding}/${domain.employees.offboardingEligible}`, icon: ShieldCheck, tone: domain.employees.pendingOffboarding ? "amber" : "blue" })}
             </div>
           </section>}
 
           {cmdbEnabled && <section>
             <SectionTitle kicker="02 / Technology estate" title="Infrastructure health" />
             <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-              {renderMetric({ label: "Server estate", value: numberFormat.format(safeNumber(data.infrastructure?.totalServers)), detail: `${numberFormat.format(safeNumber(data.infrastructure?.serversOnline))} online`, icon: Server, tone: "slate" })}
+              {renderMetric({ label: "Server estate", value: numberFormat.format(safeNumber(data.infrastructure?.totalServers)), detail: `${numberFormat.format(safeNumber(data.infrastructure?.serversOnline))} ${t("online")}`, icon: Server, tone: "slate" })}
               {renderMetric({ label: "In maintenance", value: numberFormat.format(safeNumber(data.infrastructure?.serversMaintenance)), detail: "Servers under maintenance", icon: Wrench, tone: "amber" })}
               {renderMetric({ label: "Offline servers", value: numberFormat.format(safeNumber(data.infrastructure?.serversOffline)), detail: "Outside expected state", icon: CloudCog, tone: data.infrastructure?.serversOffline ? "red" : "blue" })}
-              {renderMetric({ label: "Active applications", value: numberFormat.format(safeNumber(data.infrastructure?.activeApplications)), detail: `${numberFormat.format(safeNumber(data.infrastructure?.configurationFiles))} configuration files`, icon: Boxes, tone: "blue" })}
+              {renderMetric({ label: "Active applications", value: numberFormat.format(safeNumber(data.infrastructure?.activeApplications)), detail: `${numberFormat.format(safeNumber(data.infrastructure?.configurationFiles))} ${t("configuration files")}`, icon: Boxes, tone: "blue" })}
             </div>
           </section>}
 
@@ -494,16 +513,16 @@ export default function Dashboard() {
           {assetEnabled && domain && <section>
             <SectionTitle kicker="Vendors" title="Vendor posture" />
             <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-              {renderMetric({ label: "Active vendors", value: numberFormat.format(domain.vendors.active), detail: `${numberFormat.format(domain.vendors.total)} total · current`, icon: BriefcaseBusiness, tone: "slate" })}
+              {renderMetric({ label: "Active vendors", value: numberFormat.format(domain.vendors.active), detail: `${numberFormat.format(domain.vendors.total)} ${t("total · current")}`, icon: BriefcaseBusiness, tone: "slate" })}
               {renderMetric({ label: "Vendor reviews due", value: numberFormat.format(domain.vendors.reviewsDue), detail: "Active vendor reviews due within 30 days", icon: Clock3, tone: domain.vendors.reviewsDue ? "amber" : "blue" })}
-              {renderMetric({ label: "Vendor certifications", value: domain.vendors.certificationCurrencyRate == null ? "—" : `${domain.vendors.certificationCurrencyRate}%`, detail: `${domain.vendors.currentCertifications}/${domain.vendors.certifications} registered certifications current`, icon: ShieldCheck, tone: domain.vendors.certificationCurrencyRate != null && domain.vendors.certificationCurrencyRate < 100 ? "amber" : "blue" })}
+              {renderMetric({ label: "Vendor certifications", value: domain.vendors.certificationCurrencyRate == null ? "—" : `${domain.vendors.certificationCurrencyRate}%`, detail: `${domain.vendors.currentCertifications}/${domain.vendors.certifications} ${t("registered certifications current")}`, icon: ShieldCheck, tone: domain.vendors.certificationCurrencyRate != null && domain.vendors.certificationCurrencyRate < 100 ? "amber" : "blue" })}
             </div>
           </section>}
 
           {assetEnabled && domain && <section>
             <SectionTitle kicker="Financial" title="Financial controls" />
             <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-              {renderMetric({ label: "Budget utilization", value: domain.financial.budgetUtilizationRate == null ? "—" : `${domain.financial.budgetUtilizationRate}%`, detail: `${currencyFormat.format(domain.financial.spend)} spent of ${currencyFormat.format(domain.financial.budget)} · current fiscal year`, icon: Wallet, tone: domain.financial.budgetUtilizationRate != null && domain.financial.budgetUtilizationRate > 100 ? "red" : "blue" })}
+              {renderMetric({ label: "Budget utilization", value: domain.financial.budgetUtilizationRate == null ? "—" : `${domain.financial.budgetUtilizationRate}%`, detail: `${numberFormat.format(domain.financial.spend)} / ${numberFormat.format(domain.financial.budget)} · ${t("Current fiscal year")}`, icon: Wallet, tone: domain.financial.budgetUtilizationRate != null && domain.financial.budgetUtilizationRate > 100 ? "red" : "blue" })}
               {renderMetric({ label: "Overdue invoices", value: numberFormat.format(domain.financial.overdueInvoices), detail: "Unpaid invoices past due date", icon: AlertTriangle, tone: domain.financial.overdueInvoices ? "red" : "blue" })}
               {renderMetric({ label: "Pending purchase orders", value: numberFormat.format(domain.financial.pendingPurchaseOrders), detail: "Purchase orders currently pending", icon: Clock3, tone: domain.financial.pendingPurchaseOrders ? "amber" : "blue" })}
             </div>
@@ -514,14 +533,14 @@ export default function Dashboard() {
             <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
               {renderMetric({ label: "Maintenance due soon", value: numberFormat.format(domain.operations.dueMaintenance), detail: "Active schedules due within 30 days", icon: Wrench, tone: domain.operations.dueMaintenance ? "amber" : "blue" })}
               {renderMetric({ label: "Overdue maintenance", value: numberFormat.format(domain.operations.overdueMaintenance), detail: "Active schedules past due date", icon: AlertTriangle, tone: domain.operations.overdueMaintenance ? "red" : "blue" })}
-              {renderMetric({ label: "Maintenance on-time rate", value: domain.operations.onTimeRate == null ? "—" : `${domain.operations.onTimeRate}%`, detail: `${domain.operations.onTimeInPeriod}/${domain.operations.completedInPeriod} completed in the selected period`, icon: Check, tone: domain.operations.onTimeRate != null && domain.operations.onTimeRate >= 90 ? "blue" : "amber" })}
+              {renderMetric({ label: "Maintenance on-time rate", value: domain.operations.onTimeRate == null ? "—" : `${domain.operations.onTimeRate}%`, detail: `${domain.operations.onTimeInPeriod}/${domain.operations.scheduledCompletedInPeriod} · ${t("Scheduled completions in period")}`, icon: Check, tone: domain.operations.onTimeRate != null && domain.operations.onTimeRate >= 90 ? "blue" : "amber" })}
             </div>
           </section>}
 
           {isModuleEnabled("project_management") && domain && <section>
             <SectionTitle kicker="Project Management" title="Project delivery" />
             <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-              {renderMetric({ label: "Active projects", value: numberFormat.format(domain.projects.active), detail: `${numberFormat.format(domain.projects.total)} project records · current`, icon: BriefcaseBusiness, tone: "slate" })}
+              {renderMetric({ label: "Active projects", value: numberFormat.format(domain.projects.active), detail: `${numberFormat.format(domain.projects.total)} ${t("project records · current")}`, icon: BriefcaseBusiness, tone: "slate" })}
               {renderMetric({ label: "Delayed projects", value: numberFormat.format(domain.projects.delayed), detail: "Delayed health or active target date passed", icon: AlertTriangle, tone: domain.projects.delayed ? "amber" : "blue" })}
               {renderMetric({ label: "Overdue project tasks", value: numberFormat.format(domain.projects.overdueTasks), detail: "Open tasks past due date", icon: Clock3, tone: domain.projects.overdueTasks ? "red" : "blue" })}
             </div>
@@ -530,10 +549,10 @@ export default function Dashboard() {
           {isModuleEnabled("risk_management") && domain && <section>
             <SectionTitle kicker="Risk Management & Compliance" title="Risk and review posture" />
             <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-              {renderMetric({ label: "Open risks", value: numberFormat.format(domain.risk.open), detail: `${numberFormat.format(domain.risk.total)} risk records · current`, icon: ShieldAlert, tone: "slate" })}
+              {renderMetric({ label: "Open risks", value: numberFormat.format(domain.risk.open), detail: `${numberFormat.format(domain.risk.total)} ${t("risk records · current")}`, icon: ShieldAlert, tone: "slate" })}
               {renderMetric({ label: "High exposure risks", value: numberFormat.format(domain.risk.highExposure), detail: "Open risks with inherent score 15 or higher", icon: AlertTriangle, tone: domain.risk.highExposure ? "red" : "blue" })}
               {renderMetric({ label: "Overdue risk reviews", value: numberFormat.format(domain.risk.overdueReviews), detail: "Open risks past next review date", icon: Clock3, tone: domain.risk.overdueReviews ? "amber" : "blue" })}
-              {renderMetric({ label: "Mitigation completion", value: domain.risk.mitigationCompletionRate == null ? "—" : `${domain.risk.mitigationCompletionRate}%`, detail: `${domain.risk.completedMitigations}/${domain.risk.mitigationActions} actions completed · all time`, icon: ShieldCheck, tone: domain.risk.mitigationCompletionRate != null && domain.risk.mitigationCompletionRate >= 90 ? "blue" : "amber" })}
+              {renderMetric({ label: "Mitigation completion", value: domain.risk.mitigationCompletionRate == null ? "—" : `${domain.risk.mitigationCompletionRate}%`, detail: `${domain.risk.completedMitigations}/${domain.risk.mitigationActions} ${t("actions completed · all time")}`, icon: ShieldCheck, tone: domain.risk.mitigationCompletionRate != null && domain.risk.mitigationCompletionRate >= 90 ? "blue" : "amber" })}
             </div>
           </section>}
 
@@ -601,20 +620,20 @@ export default function Dashboard() {
               ) : (
                 <div className="divide-y divide-border">
                   {visibleAttentionQueue.map((item) => (
-                    <Link key={item.id} href={item.href} className="group flex items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-accent/60 md:px-5">
+                    <Link key={item.id} href={attentionHref(item)} className="group flex items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-accent/60 md:px-5">
                       <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${priorityTone(item.priority)}`}>
                         {isHighPriority(item.priority) ? <ShieldAlert className="h-4 w-4" /> : <CircleHelp className="h-4 w-4" />}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <p className="break-words text-sm font-semibold text-foreground group-hover:text-primary md:truncate">{item.title}</p>
+                          <p className="break-words text-sm font-semibold text-foreground group-hover:text-primary md:truncate">{translateActionText(item.title, t)}</p>
                           <Badge variant="outline" className={`h-5 border px-1.5 text-[9px] font-bold uppercase tracking-[0.1em] ${priorityBadge(item.priority)}`}>{item.priority}</Badge>
                           <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{t(formatType(item.type))}</span>
                         </div>
-                        <p className="mt-1 break-words text-xs text-muted-foreground md:line-clamp-1">{item.description}</p>
+                        <p className="mt-1 break-words text-xs text-muted-foreground md:line-clamp-1">{translateActionText(item.description, t)}</p>
                       </div>
                       <div className="hidden shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground sm:flex">
-                        {item.createdAt && <><Clock3 className="h-3 w-3" />{formatRelative(item.createdAt)}</>}
+                         {item.createdAt && <><Clock3 className="h-3 w-3" />{formatRelative(item.createdAt, t)}</>}
                       </div>
                       <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-primary rtl:rotate-180" />
                     </Link>
@@ -636,7 +655,7 @@ export default function Dashboard() {
                     <span className="min-w-0 flex-1 truncate text-sm font-medium">{item.recordName}</span>
                     <span className="hidden text-xs text-muted-foreground sm:inline">{t(item.tableName.replaceAll("_", " "))}</span>
                     {item.actorName && <span className="hidden max-w-32 truncate text-xs text-muted-foreground md:inline">{item.actorName}</span>}
-                    <time className="shrink-0 text-[11px] text-muted-foreground" dateTime={item.timestamp}>{formatRelative(item.timestamp)}</time>
+                     <time className="shrink-0 text-[11px] text-muted-foreground" dateTime={item.timestamp}>{formatRelative(item.timestamp, t)}</time>
                   </Link>
                 ))}
               </div>}
@@ -688,13 +707,20 @@ function formatType(type: string) {
   return type.replace(/[_-]+/g, " ").replace(/\b\w/g, (character) => character.toUpperCase());
 }
 
-function formatRelative(value: string) {
+function translateActionText(value: string, t: (text: string) => string) {
+  const match = /^(Certification renewal|Overdue invoice|Risk review overdue): (.*)$/.exec(value);
+  if (match) return `${t(match[1])}: ${match[2]}`;
+  if (value.startsWith("Due ")) return `${t("Due")} ${value.slice(4)}`;
+  return t(value);
+}
+
+function formatRelative(value: string, t: (text: string) => string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   const elapsed = Math.max(0, Date.now() - date.getTime());
   const minutes = Math.floor(elapsed / 60_000);
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return `${minutes} ${t("m ago")}`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
+  if (hours < 24) return `${hours} ${t("h ago")}`;
+  return `${Math.floor(hours / 24)} ${t("d ago")}`;
 }

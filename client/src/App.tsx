@@ -236,7 +236,7 @@ function Router() {
                   <ProtectedRoute path="/changes/tracker" component={ChangeTracker} requiredModule="itsm" requiresItsmWorkbench />
                   <ProtectedRoute path="/risks" component={RiskManagement} requiredModule="risk_management" />
                   <ProtectedRoute path="/risk-management" component={RiskManagement} requiredModule="risk_management" />
-                  <ProtectedRoute path="/kpis" component={KpiDashboard} requiredModule="itsm" />
+                  <ProtectedRoute path="/kpis" component={KpiDashboard} />
                   <Route component={NotFound} />
                 </Switch>
                 </Suspense>

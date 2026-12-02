@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import Dashboard from "./dashboard";
+import { LanguageProvider } from "@/hooks/use-language";
 
 const state = vi.hoisted(() => ({
   data: undefined as any,
@@ -75,6 +76,7 @@ const fixture = () => ({
   }],
 });
 beforeEach(() => {
+  localStorage.removeItem("assetflow-language");
   state.data = fixture();
   state.disabled.clear();
   state.isLoading = false;
@@ -83,7 +85,11 @@ beforeEach(() => {
   state.refetch.mockReset();
   state.request.mockReset().mockResolvedValue({ json: async () => state.data });
 });
-afterEach(() => { cleanup(); window.history.replaceState({}, "", "/"); });
+afterEach(() => {
+  cleanup(); window.history.replaceState({}, "", "/");
+  localStorage.removeItem("assetflow-language");
+  document.documentElement.dir = "ltr";
+});
 
 describe("compact executive dashboard controls", () => {
   it("preserves every existing analytical section and adds a linked Total Projects card", () => {
@@ -207,5 +213,20 @@ describe("compact executive dashboard controls", () => {
       expect(screen.getByText(message)).toBeTruthy();
     }
     expect(screen.getByRole("heading", { name: "Attention queue" })).toBeTruthy();
+  });
+  it("renders the operational domain headings in Arabic RTL", () => {
+    localStorage.setItem("assetflow-language", "ar");
+    render(<LanguageProvider><Dashboard /></LanguageProvider>);
+    for (const heading of ["حوكمة الموظفين", "حالة الموردين", "الضوابط المالية", "عمليات الصيانة", "تسليم المشاريع", "حالة المخاطر والمراجعات"]) {
+      expect(screen.getByRole("heading", { name: heading })).toBeTruthy();
+    }
+    expect(screen.getByRole("button", { name: "تحديث لوحة المعلومات الآن" })).toBeTruthy();
+    expect(document.documentElement.dir).toBe("rtl");
+  });
+  it("provides filtered operational drilldowns without changing data denominators", () => {
+    render(<Dashboard />);
+    expect(screen.getByRole("link", { name: /Active vendors 3/ }).getAttribute("href")).toBe("/vendors?status=active");
+    expect(screen.getByRole("link", { name: /Overdue maintenance 1/ }).getAttribute("href")).toBe("/maintenance?overdue=true");
+    expect(screen.getByRole("link", { name: /Active projects 2/ }).getAttribute("href")).toBe("/projects?status=Active");
   });
 });

@@ -143,6 +143,23 @@ describe("executive dashboard reporting controls", () => {
     expect(body.reportingWindow.from).toBeNull();
     expect(state.pool.query.mock.calls.find(([query]) => String(query).includes("FROM incident_rows"))?.[1][2]).toBeNull();
   });
+  it("rejects unauthenticated and non-leadership KPI requests before reading analytics", async () => {
+    const anonymous = await fetch(`${base}/api/kpis`);
+    expect(anonymous.status).toBe(401);
+    const employee = await fetch(`${base}/api/kpis`, { headers: { "x-test-user": "employee" } });
+    expect(employee.status).toBe(403);
+    expect(state.pool.query).not.toHaveBeenCalled();
+  });
+  it("keeps KPI domains available without an ITSM license and omits disabled reads", async () => {
+    state.disabled.add("itsm");
+    const response = await fetch(`${base}/api/kpis?days=7`, { headers: { "x-test-user": "admin" } });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.domains).toMatchObject({ itsm: false, employees: true, cmdb: true, projects: true, risk: true });
+    expect(body.domainMetrics.projects.taskCompletionRate).toBeNull();
+    expect(body.serviceRequests).toBeNull();
+    expect(state.pool.query.mock.calls.some(([query]) => String(query).includes("FROM incident_rows"))).toBe(false);
+  });
   it.each(["0", "-7", "8", "abc", "7&days=30"])("rejects invalid or ambiguous period %s before any data reads", async days => {
     expect((await get(`?days=${days}`)).status).toBe(400);
     expect(state.reads).toHaveLength(0);

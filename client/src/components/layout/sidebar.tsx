@@ -186,7 +186,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
       items: [
         { name: "Dashboard", href: "/dashboard", icon: BarChart3, current: location === "/" || location === "/dashboard" },
         { name: "Knowledge Base / System Manual", href: "/knowledge-base", icon: BookOpen, current: location === "/knowledge-base" },
-        { name: "KPI Dashboard", href: "/kpis", icon: Gauge, current: location === "/kpis", visible: isSystemAdministrator(user) || personaRoles.includes("it_manager"), moduleKey: "itsm" },
+        { name: "KPI Dashboard", href: "/kpis", icon: Gauge, current: location === "/kpis", visible: isSystemAdministrator(user) || personaRoles.includes("it_manager") },
       ]
     },
     {

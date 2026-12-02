@@ -21,7 +21,7 @@ export default function RiskManagement() {
   const { user } = useAuth();
   const qc = useQueryClient();
   const canManage = !!user?.permissions?.some(permission => ["risk_manage", "change_manage", "system_admin"].includes(permission));
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [status, setStatus] = useState("all");
   const [category, setCategory] = useState("all");
   const [mode, setMode] = useState<MatrixMode>("Inherent");

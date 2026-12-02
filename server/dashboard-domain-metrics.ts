@@ -17,7 +17,7 @@ function number(row: DbRow | undefined, key: string): number {
 }
 
 function rate(numerator: number, denominator: number): number | null {
-  return denominator > 0 ? Math.round((numerator / denominator) * 100) : null;
+  return denominator > 0 ? Math.round((numerator / denominator) * 1000) / 10 : null;
 }
 
 const emptyMetrics: DashboardDomainMetrics = {
@@ -25,7 +25,7 @@ const emptyMetrics: DashboardDomainMetrics = {
   cmdb: { servers: 0, onlineServers: 0, offlineServers: 0, availabilityRate: null, activeApplications: 0, criticalApplications: 0 },
   vendors: { total: 0, active: 0, reviewsDue: 0, certifications: 0, currentCertifications: 0, certificationCurrencyRate: null },
   financial: { budget: 0, spend: 0, budgetUtilizationRate: null, overdueInvoices: 0, pendingPurchaseOrders: 0 },
-  operations: { scheduledMaintenance: 0, dueMaintenance: 0, overdueMaintenance: 0, completedInPeriod: 0, completedPreviousPeriod: 0, onTimeInPeriod: 0, onTimeRate: null },
+  operations: { scheduledMaintenance: 0, dueMaintenance: 0, overdueMaintenance: 0, completedInPeriod: 0, completedPreviousPeriod: 0, onTimeInPeriod: 0, onTimeRate: null, scheduledCompletedInPeriod: 0 },
   projects: { total: 0, active: 0, delayed: 0, tasks: 0, completedTasks: 0, overdueTasks: 0, taskCompletionRate: null, budget: 0, spend: 0, budgetUtilizationRate: null },
   risk: { total: 0, open: 0, highExposure: 0, overdueReviews: 0, mitigationActions: 0, completedMitigations: 0, mitigationCompletionRate: null, reviewsInPeriod: 0, reviewsPreviousPeriod: 0 },
 };
@@ -71,31 +71,37 @@ export async function getDashboardDomainData(
         (SELECT count(*)::int FROM employees WHERE lower(status) = 'active') AS employee_active,
         (SELECT count(*)::int FROM employees e WHERE lower(e.status) = 'disabled' AND e.offboarded_date IS NOT NULL
           AND (SELECT count(DISTINCT c.clearance_type) FROM employee_offboarding_clearances c
-            WHERE c.employee_id = e.id AND c.offboarding_date = e.offboarded_date) < 3) AS pending_offboarding,
+            WHERE c.employee_id = e.id AND c.offboarding_date = e.offboarded_date
+              AND c.status IN ('verified', 'waived')
+              AND c.clearance_type IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')) < 3) AS pending_offboarding,
         (SELECT count(*)::int FROM employees e WHERE lower(e.status) = 'disabled' AND e.offboarded_date IS NOT NULL) AS offboarding_eligible,
         (SELECT count(*)::int FROM employees e WHERE lower(e.status) = 'disabled' AND e.offboarded_date IS NOT NULL
           AND (SELECT count(DISTINCT c.clearance_type) FROM employee_offboarding_clearances c
-            WHERE c.employee_id = e.id AND c.offboarding_date = e.offboarded_date) >= 3) AS completed_offboarding,
+            WHERE c.employee_id = e.id AND c.offboarding_date = e.offboarded_date
+              AND c.status IN ('verified', 'waived')
+              AND c.clearance_type IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')) >= 3) AS completed_offboarding,
         (SELECT count(*)::int FROM vendors) AS vendor_total,
         (SELECT count(*)::int FROM vendors WHERE lower(coalesce(status, 'active')) = 'active' AND lower(coalesce(is_active, 'true')) <> 'false') AS vendor_active,
-        (SELECT count(*)::int FROM vendors WHERE next_review_date <= CURRENT_DATE + 30 AND next_review_date IS NOT NULL
-          AND lower(coalesce(status, 'active')) = 'active') AS vendor_reviews_due,
+        (SELECT count(*)::int FROM vendors WHERE next_review_date <= $1::date + 30 AND next_review_date IS NOT NULL
+          AND lower(coalesce(status, 'active')) = 'active' AND lower(coalesce(is_active, 'true')) <> 'false') AS vendor_reviews_due,
         (SELECT count(*)::int FROM vendor_certifications) AS certifications,
-        (SELECT count(*)::int FROM vendor_certifications WHERE expiry_date >= CURRENT_DATE) AS current_certifications,
-        (SELECT coalesce(sum(budget_amount), 0)::float8 FROM budgets WHERE fiscal_year = extract(year FROM CURRENT_DATE)::int) AS current_budget,
-        (SELECT coalesce(sum(coalesce(spent_amount, 0)), 0)::float8 FROM budgets WHERE fiscal_year = extract(year FROM CURRENT_DATE)::int) AS current_spend,
-        (SELECT count(*)::int FROM purchase_invoices WHERE due_date < CURRENT_DATE
+        (SELECT count(*)::int FROM vendor_certifications WHERE expiry_date >= $1::date) AS current_certifications,
+        (SELECT coalesce(sum(budget_amount), 0)::float8 FROM budgets WHERE fiscal_year = extract(year FROM $1::date)::int) AS current_budget,
+        (SELECT coalesce(sum(coalesce(spent_amount, 0)), 0)::float8 FROM budgets WHERE fiscal_year = extract(year FROM $1::date)::int) AS current_spend,
+        (SELECT count(*)::int FROM purchase_invoices WHERE due_date < $1::date
           AND lower(payment_status) <> 'paid' AND lower(status) NOT IN ('void', 'rejected')) AS overdue_invoices,
         (SELECT count(*)::int FROM purchase_orders WHERE lower(status) = 'pending') AS pending_purchase_orders,
         (SELECT count(*)::int FROM maintenance_schedules WHERE lower(coalesce(is_active, 'true')) = 'true') AS scheduled_maintenance,
         (SELECT count(*)::int FROM maintenance_schedules WHERE lower(coalesce(is_active, 'true')) = 'true'
-          AND next_due <= CURRENT_DATE + 30) AS due_maintenance,
+          AND next_due <= $1::date + 30) AS due_maintenance,
         (SELECT count(*)::int FROM maintenance_schedules WHERE lower(coalesce(is_active, 'true')) = 'true'
-          AND next_due < CURRENT_DATE) AS overdue_maintenance,
+          AND next_due < $1::date) AS overdue_maintenance,
         (SELECT count(*)::int FROM maintenance_records WHERE maintenance_date <= $1::date
           AND ($2::date IS NULL OR maintenance_date >= $2::date)) AS maintenance_completed_period,
         (SELECT count(*)::int FROM maintenance_records WHERE $2::date IS NOT NULL AND $3::date IS NOT NULL
           AND maintenance_date >= $3::date AND maintenance_date < $2::date) AS maintenance_completed_previous,
+        (SELECT count(*)::int FROM maintenance_records WHERE scheduled_date IS NOT NULL
+          AND maintenance_date <= $1::date AND ($2::date IS NULL OR maintenance_date >= $2::date)) AS maintenance_scheduled_completed,
         (SELECT count(*)::int FROM maintenance_records WHERE scheduled_date IS NOT NULL
           AND maintenance_date <= $1::date AND ($2::date IS NULL OR maintenance_date >= $2::date)
           AND maintenance_date <= scheduled_date) AS maintenance_on_time
@@ -130,11 +136,11 @@ export async function getDashboardDomainData(
         (SELECT count(*)::int FROM risk_register WHERE lower(status) NOT IN ('closed', 'retired', 'resolved')) AS open_risks,
         (SELECT count(*)::int FROM risk_register WHERE lower(status) NOT IN ('closed', 'retired', 'resolved')
           AND risk_score >= 15) AS high_exposure,
-        (SELECT count(*)::int FROM risk_register WHERE next_review_date < CURRENT_DATE
+        (SELECT count(*)::int FROM risk_register WHERE next_review_date < ($1::timestamp)::date
           AND lower(status) NOT IN ('closed', 'retired', 'resolved')) AS overdue_reviews,
         (SELECT count(*)::int FROM risk_mitigation_actions) AS mitigation_actions,
         (SELECT count(*)::int FROM risk_mitigation_actions WHERE lower(status) = 'completed') AS completed_mitigations,
-        (SELECT count(*)::int FROM risk_review_history WHERE created_at >= $2 AND created_at <= $1) AS reviews_period,
+        (SELECT count(*)::int FROM risk_review_history WHERE ($2::timestamp IS NULL OR created_at >= $2::timestamp) AND created_at <= $1::timestamp) AS reviews_period,
         (SELECT count(*)::int FROM risk_review_history WHERE created_at >= $3 AND created_at < $2) AS reviews_previous
     `, [now, reportingFrom, previousFrom]) : Promise.resolve(undefined),
   ]);
@@ -165,7 +171,8 @@ export async function getDashboardDomainData(
       dueMaintenance: number(assetRow, "due_maintenance"), overdueMaintenance: number(assetRow, "overdue_maintenance"),
       completedInPeriod: maintenanceCompleted, completedPreviousPeriod: number(assetRow, "maintenance_completed_previous"),
       onTimeInPeriod: number(assetRow, "maintenance_on_time"),
-      onTimeRate: rate(number(assetRow, "maintenance_on_time"), maintenanceCompleted),
+      scheduledCompletedInPeriod: number(assetRow, "maintenance_scheduled_completed"),
+      onTimeRate: rate(number(assetRow, "maintenance_on_time"), number(assetRow, "maintenance_scheduled_completed")),
     };
   }
   if (cmdbRow) {

@@ -34,7 +34,7 @@ export interface DashboardDomainMetrics {
   operations: {
     scheduledMaintenance: number; dueMaintenance: number; overdueMaintenance: number;
     completedInPeriod: number; completedPreviousPeriod: number; onTimeInPeriod: number;
-    onTimeRate: number | null;
+    onTimeRate: number | null; scheduledCompletedInPeriod: number;
   };
   projects: {
     total: number; active: number; delayed: number; tasks: number;

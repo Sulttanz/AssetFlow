@@ -102,10 +102,13 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
       { assetId: maintenanceAsset.id, maintenanceType: "inspection", frequency: "annual", nextDue: "2026-11-01", isActive: "true" },
       { assetId: maintenanceAsset.id, maintenanceType: "inspection", frequency: "annual", nextDue: "2026-12-10", isActive: "true" },
     ]);
-    await db.insert(schema.maintenanceRecords).values({
+    await db.insert(schema.maintenanceRecords).values([{
       assetId: maintenanceAsset.id, maintenanceDate: "2026-11-29", scheduledDate: "2026-11-30",
       maintenanceType: "inspection", performedBy: "Test technician",
-    });
+    }, {
+      assetId: maintenanceAsset.id, maintenanceDate: "2026-11-29",
+      maintenanceType: "unscheduled repair", performedBy: "Test technician",
+    }]);
 
     const [domainProject] = await db.insert(schema.projects).values({
       name: `Dashboard project ${randomUUID()}`, title: "Dashboard KPI fixture", status: "Active", isActive: true,
@@ -196,7 +199,7 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
     });
     expect(result.metrics.operations).toMatchObject({
       scheduledMaintenance: 2, dueMaintenance: 2, overdueMaintenance: 1,
-      completedInPeriod: 1, completedPreviousPeriod: 0, onTimeInPeriod: 1, onTimeRate: 100,
+      completedInPeriod: 2, completedPreviousPeriod: 0, onTimeInPeriod: 1, onTimeRate: 100, scheduledCompletedInPeriod: 1,
     });
     expect(result.metrics.projects).toMatchObject({
       total: 1, active: 1, delayed: 0, tasks: 2, completedTasks: 1, overdueTasks: 1,
@@ -213,6 +216,7 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
     expect(result.actions.some(action => action.type === "overdue_maintenance")).toBe(true);
   });
   it("returns null for rate denominators with no records and avoids querying disabled domains", async () => {
+    state.query.mockClear();
     const empty = await getDashboardDomainData({
       assets: false, cmdb: false, itsm: false, projects: false, risk: false,
     }, now, ago(7), ago(14), false);
@@ -223,5 +227,17 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
     expect(empty.metrics.risk.mitigationCompletionRate).toBeNull();
     expect(empty.actions).toEqual([]);
     expect(empty.activity).toEqual([]);
+    expect(state.query).not.toHaveBeenCalled();
+  });
+  it("changes only event-based windows while leaving current domain snapshots unchanged", async () => {
+    const scope = { assets: true, cmdb: true, itsm: true, projects: true, risk: true };
+    const seven = await getDashboardDomainData(scope, now, ago(7), ago(14), false);
+    const ninety = await getDashboardDomainData(scope, now, ago(90), ago(180), false);
+    expect(seven.metrics.employees).toEqual(ninety.metrics.employees);
+    expect(seven.metrics.financial).toEqual(ninety.metrics.financial);
+    expect(seven.metrics.risk.reviewsInPeriod).toBe(1);
+    expect(ninety.metrics.risk.reviewsInPeriod).toBe(2);
+    expect(seven.activity).toEqual([]);
+    expect(seven.actions).toEqual([]);
   });
 });
