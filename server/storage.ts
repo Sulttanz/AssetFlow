@@ -5175,15 +5175,22 @@ export class DatabaseStorage implements IStorage {
         sql`${changeApprovals.approverId} IS NOT NULL`, isNull(changeApprovals.removedAt),
         eq(changeApprovals.reviewVersion, change.cabReviewVersion),
         or(eq(changeApprovals.decision, "pending"), isNull(changeApprovals.decision)));
+      // Read the candidate without locking its approval row. Account deletion
+      // locks the user first and then its FK action updates approvals; locking
+      // these rows in the opposite order here can deadlock deletion against a
+      // vote that is waiting for the same user.
+      const [candidate] = await tx.select({ approverId: changeApprovals.approverId })
+        .from(changeApprovals).where(pendingConditions);
+      if (!candidate?.approverId) return undefined;
+      // Account deactivation and deletion both lock the user row. Taking this
+      // lock before the approval row serializes the active-state check and vote
+      // with either account operation.
+      const [activeApprover] = await tx.select({ id: users.id }).from(users)
+        .where(and(eq(users.id, candidate.approverId), eq(users.isActive, true))).for("update");
+      if (!activeApprover) return undefined;
       const [pending] = await tx.select({ approverId: changeApprovals.approverId })
         .from(changeApprovals).where(pendingConditions).for("update");
-      if (!pending?.approverId) return undefined;
-      // Account deactivation updates this same row. FOR UPDATE makes the
-      // active-state check and vote commit order against that update: a vote
-      // waits for deactivation and sees inactive, or commits before it.
-      const [activeApprover] = await tx.select({ id: users.id }).from(users)
-        .where(and(eq(users.id, pending.approverId), eq(users.isActive, true))).for("update");
-      if (!activeApprover) return undefined;
+      if (!pending?.approverId || pending.approverId !== candidate.approverId) return undefined;
 
       const [approval] = await tx.update(changeApprovals)
         .set({ decision, comments: comments ?? null, decidedAt: new Date() })

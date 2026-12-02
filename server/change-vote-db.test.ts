@@ -3733,6 +3733,182 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     },
   );
 
+  it("does not commit a CAB vote after PostgreSQL commits account deletion first", async () => {
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    await db.insert(users).values({
+      id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+      password: "test-only", firstName: "CAB", lastName: "Approver",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Account deletion before CAB vote",
+      status: "submitted", cabRequired: true,
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId, changeId, approverId, originalApproverId: approverId,
+      approverLabel: "CAB Approver", decision: "pending",
+    });
+
+    const deletionLockClient = await appPool.connect();
+    let deletion: Promise<boolean> | undefined;
+    let vote: ReturnType<typeof storage.updateChangeApproval> | undefined;
+    let transactionOpen = false;
+    try {
+      await deletionLockClient.query("BEGIN");
+      transactionOpen = true;
+      await deletionLockClient.query('SELECT "id" FROM "users" WHERE "id" = $1 FOR UPDATE', [approverId]);
+
+      // Queue deletion before the vote behind the held approver row lock, then
+      // release both only after PostgreSQL confirms each operation is waiting.
+      deletion = storage.deleteUser(approverId);
+      const waitForLockingQuery = async (pattern: string) => {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const result = await appPool.query<{ waiting: boolean }>(`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_stat_activity
+              WHERE wait_event_type = 'Lock'
+                AND state = 'active'
+                AND query ILIKE $1
+            ) AS waiting
+          `, [pattern]);
+          if (result.rows[0]?.waiting) return true;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        return false;
+      };
+
+      expect(await waitForLockingQuery('%delete from "users"%')).toBe(true);
+      vote = storage.updateChangeApproval(changeId, approvalId, "approved");
+      expect(await waitForLockingQuery('%users%for update%')).toBe(true);
+
+      await deletionLockClient.query("COMMIT");
+      transactionOpen = false;
+      await expect(deletion).resolves.toBe(true);
+      await expect(vote).resolves.toBeUndefined();
+
+      expect(await db.select().from(users).where(eq(users.id, approverId))).toEqual([]);
+      const [savedApproval] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
+      expect(savedApproval).toMatchObject({
+        approverId: null, originalApproverId: approverId, decision: "pending", removedAt: null,
+      });
+      expect(savedApproval.decidedAt).toBeNull();
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange).toMatchObject({ status: "submitted", approvedAt: null });
+    } catch (error) {
+      if (transactionOpen) {
+        await deletionLockClient.query("ROLLBACK");
+        transactionOpen = false;
+      }
+      await Promise.allSettled([deletion, vote].filter((operation): operation is Promise<unknown> => !!operation));
+      throw error;
+    } finally {
+      deletionLockClient.release();
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, approverId));
+    }
+  }, 15_000);
+
+  it("preserves a CAB vote committed before PostgreSQL deletes its approver", async () => {
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    const triggerName = `hold_cab_vote_status_${randomUUID().replaceAll("-", "")}`;
+    const functionName = `${triggerName}_fn`;
+    const advisoryKey = BigInt(`0x${randomUUID().replaceAll("-", "").slice(0, 15)}`).toString();
+    await db.insert(users).values({
+      id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+      password: "test-only", firstName: "CAB", lastName: "Approver",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "CAB vote before account deletion",
+      status: "submitted", cabRequired: true,
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId, changeId, approverId, originalApproverId: approverId,
+      approverLabel: "CAB Approver", decision: "pending",
+    });
+
+    const advisoryLockClient = await appPool.connect();
+    let advisoryLockHeld = false;
+    let triggerCreated = false;
+    let vote: ReturnType<typeof storage.updateChangeApproval> | undefined;
+    let deletion: Promise<boolean> | undefined;
+    try {
+      await setupPool.query(`
+        CREATE FUNCTION "${schema}"."${functionName}"() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.id = '${changeId}' THEN
+            PERFORM pg_advisory_xact_lock(${advisoryKey}::bigint);
+          END IF;
+          RETURN NEW;
+        END
+        $$
+      `);
+      await setupPool.query(`
+        CREATE TRIGGER "${triggerName}"
+        BEFORE UPDATE OF status ON "${schema}".changes
+        FOR EACH ROW EXECUTE FUNCTION "${schema}"."${functionName}"()
+      `);
+      triggerCreated = true;
+
+      await advisoryLockClient.query("SELECT pg_advisory_lock($1::bigint)", [advisoryKey]);
+      advisoryLockHeld = true;
+      vote = storage.updateChangeApproval(changeId, approvalId, "approved");
+      const waitForLockingQuery = async (pattern: string) => {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const result = await appPool.query<{ waiting: boolean }>(`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_stat_activity
+              WHERE wait_event_type = 'Lock'
+                AND state = 'active'
+                AND query ILIKE $1
+            ) AS waiting
+          `, [pattern]);
+          if (result.rows[0]?.waiting) return true;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        return false;
+      };
+
+      // The status trigger pauses the vote after it has locked the approver
+      // and written the decision, allowing account deletion to queue behind it.
+      expect(await waitForLockingQuery('%update%changes%')).toBe(true);
+      deletion = storage.deleteUser(approverId);
+      expect(await waitForLockingQuery('%delete from "users"%')).toBe(true);
+
+      await advisoryLockClient.query("SELECT pg_advisory_unlock($1::bigint)", [advisoryKey]);
+      advisoryLockHeld = false;
+      await expect(vote).resolves.toMatchObject({ decision: "approved", approverId });
+      await expect(deletion).resolves.toBe(true);
+
+      expect(await db.select().from(users).where(eq(users.id, approverId))).toEqual([]);
+      const [savedApproval] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
+      expect(savedApproval).toMatchObject({
+        approverId: null, originalApproverId: approverId, decision: "approved", removedAt: null,
+      });
+      expect(savedApproval.decidedAt).toBeInstanceOf(Date);
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange).toMatchObject({ status: "approved" });
+      expect(savedChange.approvedAt).toBeInstanceOf(Date);
+    } finally {
+      if (advisoryLockHeld) {
+        await advisoryLockClient.query("SELECT pg_advisory_unlock($1::bigint)", [advisoryKey]);
+      }
+      await Promise.allSettled([vote, deletion].filter((operation): operation is Promise<unknown> => !!operation));
+      advisoryLockClient.release();
+      if (triggerCreated) {
+        await setupPool.query(`DROP TRIGGER IF EXISTS "${triggerName}" ON "${schema}".changes`);
+      }
+      await setupPool.query(`DROP FUNCTION IF EXISTS "${schema}"."${functionName}"()`);
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, approverId));
+    }
+  }, 15_000);
+
   it("blocks votes on every active change when deactivation holds the approver row lock", async () => {
     const managerId = randomUUID();
     const approverId = randomUUID();
