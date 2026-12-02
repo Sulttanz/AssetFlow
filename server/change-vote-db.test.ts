@@ -4300,6 +4300,83 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("rolls back a CAB vote when PostgreSQL rejects status recalculation", async () => {
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    await db.insert(users).values({
+      id: approverId,
+      username: `approver-${approverId}`,
+      email: `${approverId}@example.invalid`,
+      password: "test-only",
+      firstName: "CAB",
+      lastName: "Approver",
+    });
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Atomic CAB vote",
+      status: "submitted",
+      cabRequired: true,
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId,
+      changeId,
+      approverId,
+      originalApproverId: approverId,
+      approverLabel: "CAB Approver",
+      decision: "pending",
+      comments: null,
+      decidedAt: null,
+    });
+
+    try {
+      await setupPool.query(`
+        CREATE FUNCTION "${schema}".fail_cab_vote_status_recalculation() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.id = '${changeId}' AND NEW.status = 'approved' THEN
+            RAISE EXCEPTION 'fixture CAB vote status recalculation failure';
+          END IF;
+          RETURN NEW;
+        END
+        $$
+      `);
+      await setupPool.query(`
+        CREATE TRIGGER fail_cab_vote_status_recalculation
+        BEFORE UPDATE OF status ON "${schema}".changes
+        FOR EACH ROW EXECUTE FUNCTION "${schema}".fail_cab_vote_status_recalculation()
+      `);
+
+      await expect(storage.updateChangeApproval(
+        changeId,
+        approvalId,
+        "approved",
+        "Vote must roll back",
+      )).rejects.toThrow(/Failed query: update "changes"/);
+
+      const [savedApproval] = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.id, approvalId));
+      expect(savedApproval).toMatchObject({
+        decision: "pending",
+        comments: null,
+        decidedAt: null,
+      });
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange).toMatchObject({ status: "submitted", approvedAt: null });
+    } finally {
+      await setupPool.query(`
+        DROP TRIGGER IF EXISTS fail_cab_vote_status_recalculation ON "${schema}".changes
+      `);
+      await setupPool.query(`
+        DROP FUNCTION IF EXISTS "${schema}".fail_cab_vote_status_recalculation()
+      `);
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, approverId));
+    }
+  });
+
   it.each([
     { status: "completed", first: "removal" },
     { status: "completed", first: "terminal update" },
