@@ -277,6 +277,24 @@ export const projectRisks = pgTable("project_risks", {
   index("project_risks_owner_project_idx").on(table.ownerId, table.projectId),
 ]);
 
+export const projectRiskReviews = pgTable("project_risk_reviews", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  riskId: varchar("risk_id").notNull().references(() => projectRisks.id, { onDelete: "cascade" }),
+  reviewerId: varchar("reviewer_id").references(() => users.id, { onDelete: "set null" }),
+  reviewerName: text("reviewer_name").notNull(),
+  completedAt: timestamp("completed_at", { withTimezone: true }).notNull().default(sql`now()`),
+  probability: integer("probability").notNull(),
+  impact: integer("impact").notNull(),
+  residualProbability: integer("residual_probability"),
+  residualImpact: integer("residual_impact"),
+  status: varchar("status", { length: 50 }).notNull(),
+  mitigationStrategy: text("mitigation_strategy"),
+  contingencyPlan: text("contingency_plan"),
+  nextReviewDate: date("next_review_date"),
+}, table => [
+  index("project_risk_reviews_risk_completed_idx").on(table.riskId, table.completedAt),
+]);
+
 export const projectChanges = pgTable("project_changes", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),

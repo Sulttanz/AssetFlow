@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { DateInput } from "@/components/ui/date-input";
+import { ProjectRiskReviewDialog } from "./project-risk-review-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { projectApi } from "@/lib/project-management-api";
 import { formatDateDisplay } from "@/lib/date-utils";
@@ -64,6 +65,7 @@ export function ProjectRiskRegisterTab({
   const { toast } = useToast();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingRisk, setEditingRisk] = useState<ProjectRiskRecord | undefined>();
+  const [reviewing, setReviewing] = useState<{ risk: ProjectRiskRecord; complete: boolean } | null>(null);
   const [form, setForm] = useState<ProjectRiskInput>(emptyRisk);
   const [mitigationDrafts, setMitigationDrafts] = useState<Record<string, string>>({});
   const [selectedCell, setSelectedCell] = useState<{ probability: number; impact: number } | null>(null);
@@ -187,7 +189,12 @@ export function ProjectRiskRegisterTab({
                   <TableCell>{risk.residualProbability && risk.residualImpact
                     ? <Badge variant="outline" className={scoreTone(risk.residualProbability * risk.residualImpact)}>{risk.residualProbability} × {risk.residualImpact} = {risk.residualProbability * risk.residualImpact}</Badge>
                     : <span className="text-sm text-muted-foreground">Not assessed</span>}</TableCell>
-                  <TableCell>{risk.ownerName ?? "Unassigned"}<span className="block text-xs text-muted-foreground">Review {risk.reviewDate ? formatDateDisplay(risk.reviewDate) : "not scheduled"}</span></TableCell>
+                  <TableCell>{risk.ownerName ?? "Unassigned"}<span className="block text-xs text-muted-foreground">Next review {risk.reviewDate ? formatDateDisplay(risk.reviewDate) : "not scheduled"}</span>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button variant="outline" className="min-h-11" onClick={() => setReviewing({ risk, complete: false })}>Review history</Button>
+                      {(canManage || risk.ownerId === userId) && <Button variant="outline" className="min-h-11" onClick={() => setReviewing({ risk, complete: true })}>Complete review</Button>}
+                    </div>
+                  </TableCell>
                   <TableCell>{risk.status}</TableCell>
                   <TableCell className="max-w-80">
                     {risk.mitigationStrategy ? <p className="mb-2 line-clamp-2 text-sm" title={risk.mitigationStrategy}>{risk.mitigationStrategy}</p> : <p className="mb-2 text-sm text-muted-foreground">No mitigation recorded</p>}
@@ -214,6 +221,10 @@ export function ProjectRiskRegisterTab({
                 <p className="text-sm"><span className="font-medium">Mitigation:</span> {risk.mitigationStrategy || "Not recorded"}</p>
                 <p className="text-sm"><span className="font-medium">Residual exposure:</span> {risk.residualProbability && risk.residualImpact ? `${risk.residualProbability} × ${risk.residualImpact} = ${risk.residualProbability * risk.residualImpact}` : "Not assessed"} · Review {risk.reviewDate ? formatDateDisplay(risk.reviewDate) : "not scheduled"}</p>
                 {risk.contingencyPlan && <p className="text-sm"><span className="font-medium">Contingency:</span> {risk.contingencyPlan}</p>}
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" className="min-h-11" onClick={() => setReviewing({ risk, complete: false })}>Review history</Button>
+                  {(canManage || isOwner) && <Button variant="outline" className="min-h-11" onClick={() => setReviewing({ risk, complete: true })}>Complete review</Button>}
+                </div>
                 {canManage && <div className="flex gap-2"><Button variant="outline" className="min-h-11" onClick={() => openEdit(risk)}>Edit risk</Button><Button variant="outline" className="min-h-11 text-rose-700" onClick={() => {
                   if (window.confirm(`Delete risk "${risk.title}"?`)) deleteMutation.mutate(risk);
                 }}>Delete</Button></div>}
@@ -228,6 +239,8 @@ export function ProjectRiskRegisterTab({
         </CardContent>
       </Card>
 
+      {reviewing && <ProjectRiskReviewDialog key={`${project.id}:${reviewing.risk.id}:${reviewing.complete}`} projectId={project.id}
+        risk={reviewing.risk} complete={reviewing.complete} onClose={() => setReviewing(null)} onSaved={refresh} />}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-h-[90dvh] w-[calc(100vw-1.5rem)] max-w-2xl overflow-y-auto">
           <DialogHeader><DialogTitle>{editingRisk ? "Edit project risk" : "Add project risk"}</DialogTitle><DialogDescription>Assess probability and impact, name an owner, and record the response plan.</DialogDescription></DialogHeader>

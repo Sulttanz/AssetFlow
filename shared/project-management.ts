@@ -144,6 +144,16 @@ export const projectRiskUpdateSchema = projectRiskInputSchema.partial().extend({
   category: z.enum(PROJECT_RISK_CATEGORIES).optional(),
   status: z.enum(PROJECT_RISK_STATUSES).optional(),
 }).strict().refine(value => Object.keys(value).length > 0, "Provide a risk update.");
+export const projectRiskReviewInputSchema = projectRiskInputSchema.pick({
+  residualProbability: true,
+  residualImpact: true,
+  mitigationStrategy: true,
+  contingencyPlan: true,
+  reviewDate: true,
+}).extend({
+  status: z.enum(PROJECT_RISK_STATUSES).optional(),
+}).strict();
+
 export const projectChangeInputSchema = z.object({
   rfcNumber: z.string().trim().min(1).max(50),
   title: z.string().trim().min(1).max(255),

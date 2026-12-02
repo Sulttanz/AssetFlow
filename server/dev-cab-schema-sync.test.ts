@@ -864,6 +864,7 @@ describe("development SQL migration sync against PostgreSQL", () => {
           );
           CREATE TABLE changes (id varchar PRIMARY KEY);
           CREATE TABLE assets (id varchar PRIMARY KEY);
+          CREATE TABLE project_risks (id varchar PRIMARY KEY);
           CREATE TABLE change_environment_stages (
             id varchar PRIMARY KEY,
             change_id varchar NOT NULL,

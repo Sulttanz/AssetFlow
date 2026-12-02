@@ -244,7 +244,11 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
     await seed(s.projectTeamMembers, { projectId: project, userId: otherId, roleTitle: "Fixture analyst" });
     await seed(s.projectMilestones, { projectId: project, title: "Fixture milestone", dueDate: new Date("2026-11-01T12:00:00.000Z") });
     await seed(s.projectTasks, { projectId: project, title: "Fixture delivery task", assigneeId: otherId });
-    await seed(s.projectRisks, { projectId: project, title: "Fixture delivery risk", probability: 2, impact: 3, ownerId: otherId });
+    const projectRisk = await seed(s.projectRisks, { projectId: project, title: "Fixture delivery risk", probability: 2, impact: 3, ownerId: otherId });
+    await seed(s.projectRiskReviews, {
+      riskId: projectRisk, reviewerId: otherId, reviewerName: "Fixture reviewer",
+      probability: 2, impact: 3, status: "Identified",
+    });
     await seed(s.projectChanges, { projectId: project, rfcNumber: "PRFC-RESET", title: "Fixture project RFC", requestedBy: adminId });
     await seed(s.projectDocuments, {
       projectId: project, name: "Fixture charter", version: "1.0", fileUrl: "/fixture/project-document",

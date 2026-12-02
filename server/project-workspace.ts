@@ -13,6 +13,7 @@ import {
   projectMilestones,
   projectManagers,
   projectRisks,
+  projectRiskReviews,
   projectTasks,
   projectTeamMembers,
   projects,
@@ -27,6 +28,7 @@ import {
   projectDocumentUpdateSchema,
   projectRiskInputSchema,
   projectRiskUpdateSchema,
+  projectRiskReviewInputSchema,
   projectTaskInputSchema,
   projectTaskReorderSchema,
   projectTaskUpdateSchema,
@@ -616,6 +618,59 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
             ilike(projectRisks.mitigationStrategy, `%${search}%`)) : undefined,
         )).orderBy(desc(projectRisks.riskScore), desc(projectRisks.createdAt));
       res.json(rows);
+    } catch (error) { sendError(error, res); }
+  });
+
+  app.get("/api/projects/:id/risks/:riskId/reviews", requireAuth, enabled, async (req: ProjectRequest, res) => {
+    if (!await requireProjectView(req.user?.id, req.params.id, res)) return;
+    try {
+      const [risk] = await db.select({ id: projectRisks.id }).from(projectRisks).where(and(
+        eq(projectRisks.id, req.params.riskId), eq(projectRisks.projectId, req.params.id),
+      )).limit(1);
+      if (!risk) return res.status(404).json({ message: "Project risk not found." });
+      const reviews = await db.select().from(projectRiskReviews)
+        .where(eq(projectRiskReviews.riskId, risk.id))
+        .orderBy(desc(projectRiskReviews.completedAt), desc(projectRiskReviews.id));
+      res.json(reviews);
+    } catch (error) { sendError(error, res); }
+  });
+
+  app.post("/api/projects/:id/risks/:riskId/reviews", requireAuth, enabled, async (req: ProjectRequest, res) => {
+    const actorId = req.user?.id;
+    if (!await requireProjectView(actorId, req.params.id, res)) return;
+    try {
+      if (!(await access(actorId!)).mutable) return res.status(403).json({ message: "Read-only accounts cannot complete risk reviews." });
+      const input = projectRiskReviewInputSchema.parse(req.body);
+      const review = await db.transaction(async tx => {
+        const [current] = await tx.select().from(projectRisks).where(and(
+          eq(projectRisks.id, req.params.riskId), eq(projectRisks.projectId, req.params.id),
+        )).limit(1).for("update");
+        if (!current) throw new WorkspaceError(404, "Project risk not found.");
+        if (current.ownerId !== actorId && !await canManageProject(actorId!, req.params.id)) {
+          throw new WorkspaceError(403, "Only a project manager or the risk owner can complete this review.");
+        }
+        const [reviewer] = await tx.select().from(users).where(eq(users.id, actorId!)).limit(1);
+        if (!reviewer) throw new WorkspaceError(403, "Reviewer account not found.");
+        const [updated] = await tx.update(projectRisks).set({
+          ...input, updatedAt: new Date(),
+        }).where(eq(projectRisks.id, current.id)).returning();
+        const [row] = await tx.insert(projectRiskReviews).values({
+          riskId: current.id,
+          reviewerId: actorId!,
+          reviewerName: reportName(reviewer),
+          probability: updated.probability,
+          impact: updated.impact,
+          residualProbability: updated.residualProbability,
+          residualImpact: updated.residualImpact,
+          status: updated.status,
+          mitigationStrategy: updated.mitigationStrategy,
+          contingencyPlan: updated.contingencyPlan,
+          nextReviewDate: updated.reviewDate,
+        }).returning();
+        await writeAudit(tx, req, actorId!, "COMPLETE_REVIEW", "project_risks", current.id, current.title, current, row);
+        return row;
+      });
+      res.status(201).json(review);
     } catch (error) { sendError(error, res); }
   });
 

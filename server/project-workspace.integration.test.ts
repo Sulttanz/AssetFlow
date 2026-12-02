@@ -237,6 +237,71 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
     expect((await request(`/api/projects/${randomUUID()}/risks/${riskId}`, "PATCH", { impact: 1 })).status).toBe(404);
   });
 
+  it("records explicit completed risk reviews without treating rescheduling as completion", async () => {
+    const created = await request(`${prefix}/risks`, "POST", {
+      title: "Review history fixture", probability: 5, impact: 4, ownerId: member,
+      residualProbability: 3, residualImpact: 2, reviewDate: "2031-01-01",
+    });
+    expect(created.status).toBe(201);
+    const risk = await created.json();
+    const url = `${prefix}/risks/${risk.id}`;
+    expect((await request(url, "PATCH", { reviewDate: "2031-02-01" }, member)).status).toBe(200);
+    expect(await (await request(`${url}/reviews`)).json()).toEqual([]);
+    const before = Date.now();
+    const completed = await request(`${url}/reviews`, "POST", {
+      status: "Mitigated", residualProbability: 2, residualImpact: 1,
+      reviewDate: "2031-03-01", mitigationStrategy: "Tested failover", contingencyPlan: "Restore backup",
+    }, member);
+    expect(completed.status).toBe(201);
+    const review = await completed.json();
+    expect(review).toMatchObject({
+      riskId: risk.id, reviewerId: member, reviewerName: "Project user 1 Test",
+      probability: 5, impact: 4, residualProbability: 2, residualImpact: 1,
+      status: "Mitigated", nextReviewDate: "2031-03-01", mitigationStrategy: "Tested failover",
+    });
+    expect(new Date(review.completedAt).getTime()).toBeGreaterThanOrEqual(before - 1000);
+    expect(new Date(review.completedAt).getTime()).toBeLessThanOrEqual(Date.now());
+    const [updated] = await db.select().from(s.projectRisks).where(eq(s.projectRisks.id, risk.id));
+    expect(updated).toMatchObject({ status: "Mitigated", reviewDate: "2031-03-01", residualImpact: 1 });
+    expect((await request(url, "PATCH", {
+      probability: 1, impact: 1, residualProbability: null, residualImpact: null, mitigationStrategy: "Later changes",
+    })).status).toBe(200);
+    await db.update(s.users).set({ firstName: "Renamed reviewer" }).where(eq(s.users.id, member));
+    try {
+      expect(await (await request(`${url}/reviews`, "GET", undefined, member)).json()).toEqual([review]);
+      const second = await request(`${url}/reviews`, "POST", {}, manager);
+      expect(second.status).toBe(201);
+      const secondReview = await second.json();
+      expect(secondReview).toMatchObject({ probability: 1, impact: 1, residualProbability: null, reviewerId: manager });
+      expect(await (await request(`${url}/reviews`)).json()).toEqual([secondReview, review]);
+      const audits = await db.select().from(s.auditLogs).where(eq(s.auditLogs.recordId, risk.id));
+      expect(audits.filter(log => log.action === "COMPLETE_REVIEW")).toHaveLength(2);
+    } finally {
+      await db.update(s.users).set({ firstName: "Project user 1" }).where(eq(s.users.id, member));
+    }
+  });
+
+  it("scopes review history to project viewers and completion to mutable managers or owners", async () => {
+    const [risk] = await db.insert(s.projectRisks).values({
+      projectId: project, title: "Restricted review", probability: 2, impact: 3,
+    }).returning();
+    const url = `${prefix}/risks/${risk.id}/reviews`;
+    expect((await request(url, "GET", undefined, member)).status).toBe(200);
+    expect((await request(url, "GET", undefined, other)).status).toBe(403);
+    expect((await request(url, "POST", {}, other)).status).toBe(403);
+    expect((await request(url, "POST", {}, member)).status).toBe(403);
+    expect((await request(url, "POST", {}, demo)).status).toBe(403);
+    expect((await request(`/api/projects/${emptyProject}/risks/${risk.id}/reviews`)).status).toBe(404);
+    expect((await request(`/api/projects/${emptyProject}/risks/${risk.id}/reviews`, "POST", {})).status).toBe(404);
+    expect((await request(url, "POST", { completedAt: "2000-01-01", reviewerId: other })).status).toBe(400);
+    expect((await request(url, "POST", { residualProbability: 6 })).status).toBe(400);
+    expect((await request(url, "POST", { reviewDate: "01-01-2031" })).status).toBe(400);
+    expect(await (await request(url)).json()).toEqual([]);
+    // An owner whose project access was removed must not retain access via the risk.
+    await db.update(s.projectRisks).set({ ownerId: other }).where(eq(s.projectRisks.id, risk.id));
+    expect((await request(url, "POST", {}, other)).status).toBe(403);
+  });
+
   it("enforces the RFC lifecycle and prevents edits after submission", async () => {
     const created = await request(`${prefix}/changes`, "POST", { rfcNumber: "PRFC-TEST-001", title: "Upgrade production" });
     expect(created.status).toBe(201);
