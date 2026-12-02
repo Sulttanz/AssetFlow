@@ -39,7 +39,7 @@ import
 
 import 
 {
- applicationServerLinks, assetRelationships, assets, auditLogs, changeApprovals, changeAssetLinks, changeCiLinks, changeEnvironmentStages, changes, cmdbApplications, projectTeamMembers, projects, risks, roles, servers, userRoles, users
+  applicationServerLinks, assetRelationships, assets, auditLogs, changeApprovals, changeAssetLinks, changeCiLinks, changeEnvironmentStages, changes, cmdbApplications, projectTasks, projectTeamMembers, projects, risks, roles, servers, userRoles, users
 }
  from "@shared/schema"
 ;
@@ -4373,6 +4373,115 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         DROP FUNCTION IF EXISTS "${schema}".fail_cab_vote_status_recalculation()
       `);
       await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, approverId));
+    }
+  });
+
+  it("rolls back a CAB vote and parent status when PostgreSQL rejects the approved-change task", async () => {
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    const projectId = randomUUID();
+    await db.insert(users).values({
+      id: approverId,
+      username: `approver-${approverId}`,
+      email: `${approverId}@example.invalid`,
+      password: "test-only",
+      firstName: "CAB",
+      lastName: "Approver",
+    });
+    await db.insert(projects).values({
+      id: projectId,
+      name: `Atomic CAB task project ${projectId}`,
+      title: "Atomic CAB task project",
+    });
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Atomic CAB task creation",
+      status: "submitted",
+      cabRequired: true,
+      projectId,
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId,
+      changeId,
+      approverId,
+      originalApproverId: approverId,
+      approverLabel: "CAB Approver",
+      decision: "pending",
+      comments: null,
+      decidedAt: null,
+    });
+
+    try {
+      await setupPool.query(`
+        CREATE FUNCTION "${schema}".fail_approved_change_task_creation() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.change_request_id = '${changeId}' THEN
+            IF NOT EXISTS (
+              SELECT 1 FROM "${schema}".change_approvals
+              WHERE id = '${approvalId}' AND decision = 'approved'
+            ) OR NOT EXISTS (
+              SELECT 1 FROM "${schema}".changes
+              WHERE id = '${changeId}' AND status = 'approved'
+            ) THEN
+              RAISE EXCEPTION 'fixture did not reach task creation after CAB approval';
+            END IF;
+            RAISE EXCEPTION 'fixture approved-change task creation failure';
+          END IF;
+          RETURN NEW;
+        END
+        $$
+      `);
+      await setupPool.query(`
+        CREATE TRIGGER fail_approved_change_task_creation
+        BEFORE INSERT ON "${schema}".project_tasks
+        FOR EACH ROW EXECUTE FUNCTION "${schema}".fail_approved_change_task_creation()
+      `);
+
+      let taskWriteFailure: unknown;
+      try {
+        await storage.updateChangeApproval(
+          changeId,
+          approvalId,
+          "approved",
+          "Approval and task must roll back together",
+        );
+      } catch (error) {
+        taskWriteFailure = error;
+      }
+      expect(taskWriteFailure).toMatchObject({
+        query: expect.stringContaining('insert into "project_tasks"'),
+        cause: expect.objectContaining({
+          message: expect.stringContaining("fixture approved-change task creation failure"),
+        }),
+      });
+
+      const [savedApproval] = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.id, approvalId));
+      expect(savedApproval).toMatchObject({
+        decision: "pending",
+        comments: null,
+        decidedAt: null,
+      });
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange).toMatchObject({ status: "submitted", approvedAt: null });
+
+      expect(await db.select().from(projectTasks)
+        .where(eq(projectTasks.changeRequestId, changeId))).toHaveLength(0);
+    } finally {
+      await setupPool.query(`
+        DROP TRIGGER IF EXISTS fail_approved_change_task_creation ON "${schema}".project_tasks
+      `);
+      await setupPool.query(`
+        DROP FUNCTION IF EXISTS "${schema}".fail_approved_change_task_creation()
+      `);
+      await db.delete(projectTasks).where(eq(projectTasks.changeRequestId, changeId));
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(projects).where(eq(projects.id, projectId));
       await db.delete(users).where(eq(users.id, approverId));
     }
   });
