@@ -4,8 +4,7 @@ import Dashboard from "./dashboard";
 import { LanguageProvider } from "@/hooks/use-language";
 
 const state = vi.hoisted(() => ({
-  data: undefined as any, detail: undefined as any, options: undefined as any,
-  detailOptions: undefined as any, disabled: new Set<string>(),
+  data: undefined as any, options: undefined as any, disabled: new Set<string>(),
   isLoading: false, isError: false, isFetching: false,
   permissions: ["system_admin"] as string[], role: "system_admin",
   refetch: vi.fn(), request: vi.fn(),
@@ -17,10 +16,6 @@ vi.mock("@/hooks/use-modules", () => ({ useModules: () => ({
   isModuleEnabled: (key: string) => !state.disabled.has(key), isLoading: false,
 }) }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: (options: any) => {
-  if (options.queryKey[0] === "/api/dashboard/executive/drilldown") {
-    state.detailOptions = options;
-    return { data: state.detail, isLoading: false, isError: false };
-  }
   state.options = options;
   return { data: state.data, isLoading: state.isLoading, isError: state.isError,
     isFetching: state.isFetching, dataUpdatedAt: 0, refetch: state.refetch };
@@ -58,7 +53,7 @@ const fixture = () => ({
 });
 beforeEach(() => {
   localStorage.removeItem("assetflow-language");
-  state.data = fixture(); state.detail = []; state.disabled.clear();
+  state.data = fixture(); state.disabled.clear();
   state.permissions = ["system_admin"]; state.role = "system_admin";
   state.isLoading = false; state.isError = false; state.isFetching = false;
   state.refetch.mockReset(); state.request.mockReset().mockResolvedValue({ json: async () => state.data });
@@ -74,14 +69,17 @@ describe("dashboard operational command view", () => {
     expect(screen.getByTestId("dashboard-header").dataset.compact).toBe("true");
     const pulse = screen.getByRole("region", { name: "Operational snapshot" });
     expect(within(pulse).getAllByText("Users active now")).toHaveLength(1);
-    expect(within(pulse).getAllByText("Workforce")).toHaveLength(1);
+    expect(within(pulse).queryByText("Workforce")).toBeNull();
     expect(within(pulse).getAllByText("Open incidents")).toHaveLength(1);
     expect(within(pulse).getAllByText("Open service requests")).toHaveLength(1);
+    expect(screen.queryByText("Recent activity")).toBeNull();
+    expect(screen.queryByText("Laptop A-1")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     for (const title of ["Assets", "Employees", "CMDB & Infrastructure", "Vendors", "Financial", "ITSM", "Operations", "Project Management", "Risk Management & Compliance"]) {
       expect(screen.getAllByRole("heading", { name: title })).toHaveLength(1);
     }
     expect(screen.getByText("4 / 8 in-service assets")).toBeTruthy();
-    expect(screen.getByText("Updated 4x")).toBeTruthy();
+    expect(screen.queryByText("Updated 4x")).toBeNull();
     expect(screen.queryByText("Identity exposure")).toBeNull();
     expect(screen.queryByText("Active employees")).toBeNull();
     expect(screen.getByText(/SAR/)).toBeTruthy();
@@ -97,36 +95,44 @@ describe("dashboard operational command view", () => {
     await state.options.queryFn();
     expect(state.request).toHaveBeenLastCalledWith("GET", "/api/dashboard/executive?days=90");
   });
-  it("opens actual signed-in user details and a full module link in an accessible drawer", async () => {
-    state.detail = { users: [{ id: "u1", name: "Signed In Admin", username: "admin", roles: ["System Administrator"], department: "IT", lastLogin: "2026-12-02T12:00:00Z" }], available: true };
+  it("navigates live metrics and domain cards directly to their module pages", () => {
     render(<Dashboard />);
-    fireEvent.click(screen.getByRole("button", { name: /Users active now/ }));
-    const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("Signed In Admin")).toBeTruthy();
-    expect(within(dialog).getByRole("link", { name: "Open Users / Sessions" }).getAttribute("href")).toBe("/users");
-    expect(within(dialog).getByText("Active")).toBeTruthy();
-    expect(within(dialog).getByText(/System Administrator/)).toBeTruthy();
-    await state.detailOptions.queryFn();
-    expect(state.request).toHaveBeenLastCalledWith("GET", "/api/dashboard/executive/active-users");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("link", { name: /Users active now/ }).getAttribute("href")).toBe("/users?activeNow=true");
+    expect(screen.getByRole("link", { name: /Open incidents/ }).getAttribute("href")).toBe("/incidents/tracker?queue=all&open=true");
+    expect(screen.getByRole("link", { name: "View breached incidents" }).getAttribute("href")).toBe("/incidents/tracker?queue=all&overdue=true");
+    expect(screen.getByRole("link", { name: /Open service requests/ }).getAttribute("href")).toBe("/service-requests/tracker?queue=all&open=true");
+    expect(screen.getByRole("link", { name: "View overdue requests" }).getAttribute("href")).toBe("/service-requests/tracker?queue=all&overdue=true");
+    expect(screen.getByRole("link", { name: /Assets/ }).getAttribute("href")).toBe("/assets");
   });
-  it("filters breached incident records without including closed or not-yet-due rows", () => {
-    state.detail = [
-      { id: "i1", incidentNumber: "INC-1", title: "Overdue record", status: "Open", resolveDueAt: "2020-01-01" },
-      { id: "i2", title: "Resolved record", status: "Resolved", resolveDueAt: "2020-01-01" },
-      { id: "i3", title: "Not due", status: "Open", resolveDueAt: "2099-01-01" },
+  it("links every attention item directly with its supported destination filters", () => {
+    state.data.attentionQueue = [
+      { id: "overdue_incident:inc-1", type: "overdue_incident", title: "INC-1 · Printer", description: "Open · overdue", href: "/incidents/tracker", priority: "high", createdAt: null },
+      { id: "overdue_service_request:req-1", type: "overdue_service_request", title: "REQ-1 · Account setup", description: "Open · due 2026-01-01", href: "/service-requests/tracker", priority: "high", createdAt: null },
+      { id: "offboarding:emp-1", type: "offboarding", title: "Pending offboarding: Alex Rivera", description: "Clearance incomplete", href: "/employees", priority: "high", createdAt: null },
+      { id: "offline_server:srv-1", type: "offline_server", title: "SERVER-1", description: "Offline", href: "/servers", priority: "critical", createdAt: null },
+      { id: "overdue_maintenance:maint-1", type: "overdue_maintenance", title: "Overdue maintenance", description: "Quarterly server patching", href: "/maintenance", priority: "high", createdAt: null },
+      { id: "vendor_certification:cert-1", type: "vendor_certification", title: "Certification renewal: ISO 27001", description: "Northwind Systems", href: "/vendors", priority: "high", createdAt: null },
+      { id: "overdue_invoice:inv-1", type: "overdue_invoice", title: "Overdue invoice: INV-1", description: "Due 2026-01-01", href: "/finance/purchase-invoices", priority: "high", createdAt: null },
+      { id: "overdue_project_task:task-1", type: "overdue_project_task", title: "Patch production hosts", description: "ERP Upgrade", href: "/projects", priority: "high", createdAt: null },
+      { id: "overdue_risk_review:risk-1", type: "overdue_risk_review", title: "Risk review overdue: R-3", description: "Review is overdue", href: "/risks", priority: "high", createdAt: null },
+      { id: "change_approval:change-1", type: "change_approval", title: "CAB approval: CHG-1", description: "Review needed", href: "/changes", priority: "medium", createdAt: null },
+      { id: "expired_access:access-1", type: "expired_access", title: "Expired access: Finance ERP", description: "Alex Rivera · expiry", href: "/access-governance", priority: "critical", createdAt: null },
     ];
     render(<Dashboard />);
-    fireEvent.click(screen.getByRole("button", { name: "View breached incidents" }));
-    const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("Overdue record")).toBeTruthy();
-    expect(within(dialog).queryByText("Resolved record")).toBeNull();
-    expect(within(dialog).queryByText("Not due")).toBeNull();
-  });
-  it("shows real attention record details, rather than duplicating a count", () => {
-    render(<Dashboard />);
-    fireEvent.click(screen.getByRole("button", { name: /INC-1 · Printer/ }));
-    expect(within(screen.getByRole("dialog")).getByTestId("attention-record-detail").textContent).toContain("Open · overdue");
+    const attention = screen.getByText("Attention queue").closest("section")!;
+    const hrefByText = (pattern: RegExp) => within(attention).getByRole("link", { name: pattern }).getAttribute("href");
+    expect(hrefByText(/INC-1 · Printer/)).toBe("/incidents/tracker?queue=all&overdue=true&search=INC-1");
+    expect(hrefByText(/REQ-1 · Account setup/)).toBe("/service-requests/tracker?queue=all&overdue=true&search=REQ-1");
+    expect(hrefByText(/Pending offboarding: Alex Rivera/)).toBe("/employees?view=disabled&search=Alex+Rivera");
+    expect(hrefByText(/SERVER-1/)).toBe("/servers?status=offline&search=SERVER-1");
+    expect(hrefByText(/Overdue maintenance/)).toBe("/maintenance?overdue=true&search=Quarterly+server+patching");
+    expect(hrefByText(/Certification renewal: ISO 27001/)).toBe("/vendors?search=Northwind+Systems");
+    expect(hrefByText(/Overdue invoice: INV-1/)).toBe("/finance/purchase-invoices?overdue=true&search=INV-1");
+    expect(hrefByText(/Patch production hosts/)).toBe("/projects?status=Active&search=ERP+Upgrade");
+    expect(hrefByText(/Risk review overdue: R-3/)).toBe("/risks?search=R-3");
+    expect(hrefByText(/CAB approval: CHG-1/)).toBe("/changes?approval=change-1");
+    expect(hrefByText(/Expired access: Finance ERP/)).toBe("/access-governance?status=expired&search=Finance+ERP");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
   it("hides zero summary rows without changing pulse totals or rates", () => {
     state.data.domainMetrics.assets.available = 0;
@@ -135,13 +141,13 @@ describe("dashboard operational command view", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Hide zero rows" }));
     expect(screen.queryByText("Available")).toBeNull();
     expect(screen.getByText("4 / 8 in-service assets")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Users active now 6/ })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Users active now 6/ })).toBeTruthy();
   });
   it("hides disabled and unauthorized domains and sensitive user drilldowns", () => {
     state.role = "it_manager"; state.permissions = ["ticket_view_all"];
     state.disabled.add("project_management");
     render(<Dashboard />);
-    expect(screen.queryByRole("button", { name: /Users active now/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Users active now/ })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Financial" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Project Management" })).toBeNull();
   });
@@ -154,28 +160,20 @@ describe("dashboard operational command view", () => {
     expect(state.refetch).toHaveBeenCalledOnce();
     state.data.presence.activeUsersNow = 9; state.isError = false; view.rerender(<Dashboard />);
     expect(screen.queryByTestId("dashboard-stale-indicator")).toBeNull();
-    expect(screen.getByRole("button", { name: /Users active now 9/ })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Users active now 9/ })).toBeTruthy();
   });
   it("shows a blocking retry only before initial data exists", () => {
     state.data = undefined; state.isError = true; render(<Dashboard />);
     expect(screen.getByText("Executive data is unavailable")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
-  it("replaces grouped activity on refresh instead of appending old rows", () => {
-    const view = render(<Dashboard />);
-    expect(screen.getByText("Laptop A-1")).toBeTruthy();
-    state.data.recentActivity = [{ ...state.data.recentActivity[0], id: "a2", recordName: "Monitor B-2", groupCount: 1 }];
-    view.rerender(<Dashboard />);
-    expect(screen.queryByText("Laptop A-1")).toBeNull();
-    expect(screen.getAllByText("Monitor B-2")).toHaveLength(1);
-  });
-  it("renders the operational domains and drawer in Arabic RTL", () => {
+  it("renders the operational domains and direct navigation in Arabic RTL", () => {
     localStorage.setItem("assetflow-language", "ar");
     render(<LanguageProvider><Dashboard /></LanguageProvider>);
     expect(screen.getByRole("heading", { name: "تسعة مجالات تشغيلية" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "إدارة المشاريع" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "عرض الحوادث المتجاوزة للمهلة" }));
-    expect(screen.getByRole("dialog").className).toContain("left-0");
+    expect(screen.getByRole("link", { name: "عرض الحوادث المتجاوزة للمهلة" }).getAttribute("href")).toBe("/incidents/tracker?queue=all&overdue=true");
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.documentElement.dir).toBe("rtl");
   });
 });

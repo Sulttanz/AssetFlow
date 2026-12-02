@@ -99,8 +99,13 @@ export default function AccessGovernance() {
   const [employeeFilter, setEmployeeFilter] = useState("all");
   const [systemFilter, setSystemFilter] = useState("all");
   const [accessTypeFilter, setAccessTypeFilter] = useState<"all" | AccessType>("all");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => {
+    const requested = new URLSearchParams(window.location.search).get("status");
+    return requested === "active" || requested === "expiring" || requested === "expired" || requested === "expiry_review" || requested === "revoked"
+      ? requested
+      : "all";
+  });
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [pageSize, setPageSize] = useState<PageSize>(20);
   const [page, setPage] = useState(1);
   const [editingRecord, setEditingRecord] = useState<AccessRecord | null>(null);

@@ -55,7 +55,10 @@ export default function Servers() {
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [osPlatform, setOsPlatform] = useState("all");
   const [environment, setEnvironment] = useState("all");
-  const [status, setStatus] = useState("all");
+  const [status, setStatus] = useState(() => {
+    const requested = new URLSearchParams(window.location.search).get("status");
+    return requested === "online" || requested === "maintenance" || requested === "offline" ? requested : "all";
+  });
   const [pageSize, setPageSize] = useState(20);
   const [page, setPage] = useState(1);
   const [formOpen, setFormOpen] = useState(false);

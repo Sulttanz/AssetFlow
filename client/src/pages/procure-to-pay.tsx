@@ -20,6 +20,7 @@ import { previewDocumentTotals } from "@shared/procurement-pricing";
 import { DocumentPricingControls, LinePricingControls, type DocumentPricingFields, type LinePricingFields } from "@/components/finance/procurement-pricing-controls";
 import { formatDocumentNumberPreview } from "@shared/finance-document-numbering";
 import type { FinanceDocumentSequence, FinanceTaxRate } from "@shared/schema";
+import { useLanguage } from "@/hooks/use-language";
 
 type Vendor = { id: string; name: string; code?: string | null; taxId?: string | null };
 type OrderLine = { id: string; description: string; itemType: string; quantity: number; unitPrice: string; consumableId: string | null; warehouseLocationId: string | null };
@@ -50,10 +51,12 @@ export function PurchaseReturnsPage() { return <ProcureToPay section="returns" /
 
 export default function ProcureToPay({ section = "quotations" }: { section?: ProcurementSection }) {
   const { toast } = useToast();
+  const { t } = useLanguage();
   const [quoteSearch, setQuoteSearch] = useState("");
   const [quoteStatusFilter, setQuoteStatusFilter] = useState("__all__");
-  const [invoiceSearch, setInvoiceSearch] = useState("");
+  const [invoiceSearch, setInvoiceSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState("__all__");
+  const [invoiceOverdueOnly, setInvoiceOverdueOnly] = useState(() => new URLSearchParams(window.location.search).get("overdue") === "true");
   const [returnSearch, setReturnSearch] = useState("");
   const [returnStatusFilter, setReturnStatusFilter] = useState("__all__");
   const [quoteOpen, setQuoteOpen] = useState(false);
@@ -214,7 +217,9 @@ export default function ProcureToPay({ section = "quotations" }: { section?: Pro
     const query = invoiceSearch.trim().toLowerCase();
     const matchesSearch = !query || `${invoice.invoiceNumber} ${vendorName} ${poNumber} ${invoice.status} ${invoice.paymentStatus}`.toLowerCase().includes(query);
     const matchesStatus = invoiceStatusFilter === "__all__" || invoice.status === invoiceStatusFilter || invoice.paymentStatus === invoiceStatusFilter;
-    return matchesSearch && matchesStatus;
+    const isOverdue = invoice.dueDate < today() && invoice.paymentStatus.toLowerCase() !== "paid" &&
+      !["void", "rejected"].includes(invoice.status.toLowerCase());
+    return matchesSearch && matchesStatus && (!invoiceOverdueOnly || isOverdue);
   });
   const filteredReturns = (returnsQuery.data ?? []).filter(row => {
     const vendorName = vendorsQuery.data?.find(vendor => vendor.id === row.vendorId)?.name ?? "";
@@ -467,6 +472,7 @@ export default function ProcureToPay({ section = "quotations" }: { section?: Pro
           <div className="relative w-full sm:max-w-sm"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input aria-label="Search purchase invoices" className="pl-9" placeholder="Search invoice, vendor, or PO" value={invoiceSearch} onChange={event => setInvoiceSearch(event.target.value)} /></div>
           <Select value={invoiceStatusFilter} onValueChange={setInvoiceStatusFilter}><SelectTrigger aria-label="Filter invoices by status" className="w-full sm:w-56"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__all__">All statuses</SelectItem>{["pending", "approved", "received", "void", "paid", "partially_paid"].map(status => <SelectItem key={status} value={status}>{status.replace("_", " ")}</SelectItem>)}</SelectContent></Select>
         </div>}
+        {section === "invoices" && invoiceOverdueOnly && <Button type="button" size="sm" variant="outline" className="mb-3" onClick={() => setInvoiceOverdueOnly(false)}>{t("Overdue only")} · {t("Clear filter")}</Button>}
          {section === "invoices" && <Card><CardHeader><CardTitle>Purchase invoices & payment history</CardTitle><p className="text-sm text-muted-foreground">Saving the invoice that completes every ordered PO quantity receives inventory in the same transaction. Invoice approval and payment remain separate controls. <a className="font-medium text-primary underline-offset-4 hover:underline" href="/finance/purchase-orders">View purchase orders</a>.</p></CardHeader><CardContent className="overflow-x-auto"><table className="w-full min-w-[760px] text-sm"><thead><tr className="border-b text-left text-muted-foreground"><th className="p-2">Invoice</th><th className="p-2">Vendor / PO</th><th className="p-2">Due date</th><th className="p-2">Total</th><th className="p-2">Payment status</th><th className="p-2">Workflow</th><th className="p-2">Actions</th></tr></thead><tbody className="divide-y">
           {filteredInvoices.map(invoice => {
             const vendor = vendorsQuery.data?.find(row => row.id === invoice.vendorId)?.name ?? "Vendor";

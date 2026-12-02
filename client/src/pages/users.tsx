@@ -16,6 +16,8 @@ import UserForm from "@/components/users/user-form";
 import { Eye, Edit, Trash2, Users, UserPlus, Shield, Link2, UserRoundX } from "lucide-react";
 import type { UserWithDetails } from "@shared/schema";
 import { getRoleDisplayName } from "@shared/role-catalog";
+import { useLanguage } from "@/hooks/use-language";
+import { Link } from "wouter";
 import {
   Pagination,
   PaginationContent,
@@ -28,7 +30,9 @@ import {
 const ITEMS_PER_PAGE = 10;
 
 export default function UsersPage() {
+  const { t } = useLanguage();
   const [searchQuery, setSearchQuery] = useState("");
+  const [activeNowOnly] = useState(() => new URLSearchParams(window.location.search).get("activeNow") === "true");
   const [selectedUser, setSelectedUser] = useState<UserWithDetails | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [isViewDialogOpen, setIsViewDialogOpen] = useState(false);
@@ -38,6 +42,13 @@ export default function UsersPage() {
   const { data: users, isLoading } = useQuery<UserWithDetails[]>({
     queryKey: ["/api/users"],
   });
+  const activeSessionsQuery = useQuery<{ users: { id: string }[]; available?: boolean }>({
+    queryKey: ["/api/dashboard/executive/active-users"],
+    queryFn: async () => (await apiRequest("GET", "/api/dashboard/executive/active-users")).json(),
+    enabled: activeNowOnly,
+  });
+  const activeSessionUserIds = new Set((activeSessionsQuery.data?.users ?? []).map(sessionUser => sessionUser.id));
+  const isPageLoading = isLoading || (activeNowOnly && activeSessionsQuery.isLoading);
   const { data: employeeOptions = [] } = useQuery<{ id: string; employeeId: string | null; firstName: string; lastName: string }[]>({
     queryKey: ["/api/users/employee-options"],
   });
@@ -65,7 +76,7 @@ export default function UsersPage() {
   const filteredUsers = users?.filter(user => {
     const searchLower = searchQuery.toLowerCase();
     const roles = user.roles?.map(r => getRoleDisplayName(r.name)).join(" ") || "";
-    return (
+    return (!activeNowOnly || (activeSessionsQuery.data?.available !== false && activeSessionUserIds.has(user.id))) && (
       user.firstName.toLowerCase().includes(searchLower) ||
       user.lastName.toLowerCase().includes(searchLower) ||
       (user.email ?? "").toLowerCase().includes(searchLower) ||
@@ -89,7 +100,7 @@ export default function UsersPage() {
   // Reset to page 1 when search changes
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery]);
+  }, [searchQuery, activeNowOnly]);
 
   // Clamp currentPage to valid range when total pages changes
   useEffect(() => {
@@ -142,7 +153,7 @@ export default function UsersPage() {
     }
   };
 
-  if (isLoading) {
+  if (isPageLoading) {
     return (
       <div className="space-y-6">
         <Header
@@ -167,6 +178,15 @@ export default function UsersPage() {
         title="User Management"
         description="Manage system users, roles, and permissions"
       />
+
+      {activeNowOnly && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-sm">
+        <span>{activeSessionsQuery.isLoading
+          ? t("Checking current signed-in sessions…")
+          : activeSessionsQuery.isError || activeSessionsQuery.data?.available === false
+            ? t("Current signed-in session details are temporarily unavailable.")
+            : `${t("Showing current signed-in users")} · ${filteredUsers?.length ?? 0}`}</span>
+        <Link href="/users" className="font-medium text-primary underline underline-offset-2">{t("Clear filter")}</Link>
+      </div>}
 
       <Card>
         <CardContent className="p-6">
@@ -271,7 +291,11 @@ export default function UsersPage() {
                 {(!filteredUsers || filteredUsers.length === 0) && (
                   <TableRow>
                     <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
-                      {searchQuery ? "No users found matching your search." : "No users found. Add your first user to get started."}
+                      {activeNowOnly
+                        ? activeSessionsQuery.isError || activeSessionsQuery.data?.available === false
+                          ? t("Current signed-in session details are temporarily unavailable.")
+                          : t("No users are currently signed in.")
+                        : searchQuery ? "No users found matching your search." : "No users found. Add your first user to get started."}
                     </TableCell>
                   </TableRow>
                 )}

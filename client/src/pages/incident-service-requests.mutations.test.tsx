@@ -160,6 +160,22 @@ describe("incident operations mutation state", () => {
     expect(screen.getByText("REQ-DONE")).toBeTruthy();
     expect(screen.queryByText("REQ-SUBMITTED")).toBeNull();
   });
+  it("honors an open-only dashboard link for service requests", async () => {
+    authState.permissions = ["system_admin"];
+    window.history.replaceState({}, "", "/service-requests/tracker?queue=all&open=true");
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input) === "/api/service-requests") return response([
+        { id: "open", requestNumber: "REQ-OPEN", title: "Open request", fulfillmentStatus: "Submitted", fulfillmentStage: "Submitted" },
+        { id: "closed", requestNumber: "REQ-CLOSED", title: "Closed request", fulfillmentStatus: "Completed", fulfillmentStage: "Completed" },
+      ]);
+      if (String(input) === "/api/incidents/options") return response({ projects: [], users: [], assignmentGroups: [], slaPolicies: [] });
+      return response([]);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(<QueryClientProvider client={queryClient}><ServiceRequestsPage /></QueryClientProvider>);
+    expect(await screen.findByText("REQ-OPEN")).toBeTruthy();
+    expect(screen.queryByText("REQ-CLOSED")).toBeNull();
+  });
   it("submits assignment, independent workflow details, and resolution fields, then refreshes incident state", async () => {
     renderPage();
     const incidentRow = (await screen.findByText("INC-2026-0001")).closest("tr");
