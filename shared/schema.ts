@@ -1407,6 +1407,7 @@ export const servers = pgTable("servers", {
   ipAddress: text("ip_address"),
   osPlatform: text("os_platform").notNull(),
   environment: text("environment").notNull(),
+  purpose: text("purpose"),
   cpuRamSpecs: text("cpu_ram_specs"),
   location: text("location"),
   status: text("status").notNull().default("online"),
@@ -2198,6 +2199,10 @@ export const insertServerSchema = createInsertSchema(servers, {
   ipAddress: z.string().trim().max(100).nullable().optional(),
   osPlatform: z.string().trim().min(1).max(120),
   environment: z.enum(["production", "staging", "development"]),
+  purpose: z.preprocess(
+    value => typeof value === "string" && !value.trim() ? null : value,
+    z.string().trim().max(120).nullable(),
+  ).optional(),
   cpuRamSpecs: z.string().trim().max(1000).nullable().optional(),
   location: z.string().trim().max(255).nullable().optional(),
   status: z.enum(["online", "maintenance", "offline"]),

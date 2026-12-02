@@ -16,6 +16,10 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { formatDateDisplay } from "@/lib/date-utils";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { SearchableCombobox } from "@/components/ui/searchable-combobox";
+import { useLanguage } from "@/hooks/use-language";
+import { normalizeServerPurpose } from "@shared/server-purpose";
+import { buildServerPurposeOptions } from "@/lib/server-purpose-options";
 
 type ServerRecord = {
   id: string;
@@ -23,9 +27,11 @@ type ServerRecord = {
   ipAddress: string | null;
   osPlatform: string;
   environment: "production" | "staging" | "development";
+  purpose: string | null;
   cpuRamSpecs: string | null;
   location: string | null;
   status: "online" | "maintenance" | "offline";
+  hostedApplications?: { id: string; name: string }[];
   createdAt: string;
   updatedAt: string;
 };
@@ -41,6 +47,7 @@ const emptyForm: ServerFormData = {
   ipAddress: "",
   osPlatform: "",
   environment: "production",
+  purpose: "",
   cpuRamSpecs: "",
   location: "",
   status: "online",
@@ -50,6 +57,7 @@ const labelize = (value: string) => value.replaceAll("_", " ").replace(/\b\w/g, 
 
 export default function Servers() {
   const { toast } = useToast();
+  const { t } = useLanguage();
   const { user } = useAuth();
   const canManageCmdb = !!user?.permissions?.includes("asset_update");
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
@@ -85,6 +93,7 @@ export default function Servers() {
     },
   });
   const { data: platforms = [] } = useQuery<Option[]>({ queryKey: ["/api/dropdowns/options/os_platform"] });
+  const { data: configuredPurposeOptions = [] } = useQuery<Option[]>({ queryKey: ["/api/dropdowns/options/server_purpose"] });
   const { data: applicationOptions = [] } = useQuery<ApplicationOption[]>({ queryKey: ["/api/cmdb/application-options"], enabled: canManageCmdb });
   const { data: hostedApplications, isFetching: hostedApplicationsLoading, isError: hostedApplicationsError } = useQuery<HostedApplication[]>({
     queryKey: ["/api/servers", editing?.id, "applications"],
@@ -109,6 +118,7 @@ export default function Servers() {
         ...form,
         applicationIds: selectedApplicationIds,
         ipAddress: form.ipAddress?.trim() || null,
+        purpose: form.purpose?.trim() || null,
         cpuRamSpecs: form.cpuRamSpecs?.trim() || null,
         location: form.location?.trim() || null,
       };
@@ -143,6 +153,7 @@ export default function Servers() {
       ipAddress: record.ipAddress ?? "",
       osPlatform: record.osPlatform,
       environment: record.environment,
+      purpose: record.purpose ?? "",
       cpuRamSpecs: record.cpuRamSpecs ?? "",
       location: record.location ?? "",
       status: record.status,
@@ -153,6 +164,10 @@ export default function Servers() {
   const maxPage = Math.max(1, Math.ceil((data?.total ?? 0) / pageSize));
   const rangeStart = data?.total ? (page - 1) * pageSize + 1 : 0;
   const rangeEnd = Math.min(page * pageSize, data?.total ?? 0);
+  const purposeOptions = useMemo(
+    () => buildServerPurposeOptions(configuredPurposeOptions, editing?.purpose, t),
+    [configuredPurposeOptions, editing?.purpose, t],
+  );
 
   return (
     <div className="space-y-6 p-4 md:p-6">
@@ -161,7 +176,7 @@ export default function Servers() {
       <FilterBar className="flex-col lg:flex-row lg:items-center" aria-label="Server search and filters">
         <div className="relative min-w-0 flex-1">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Search hostname, IP, OS, environment, specs, or location…" className="pl-9" aria-label="Search servers" />
+          <Input value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder={t("Search hostname, purpose, IP, OS, environment, apps, specs, or location…")} className="pl-9" aria-label={t("Search servers")} />
         </div>
         <Select value={osPlatform} onValueChange={value => { setOsPlatform(value); setPage(1); }}>
           <SelectTrigger className="w-full lg:w-48"><SelectValue placeholder="OS Platform" /></SelectTrigger>
@@ -180,19 +195,27 @@ export default function Servers() {
       <div className="overflow-x-auto rounded-xl border bg-card">
         <Table>
           <TableHeader><TableRow>
-            <TableHead>Hostname</TableHead><TableHead>IP Address</TableHead><TableHead>OS Platform</TableHead>
-            <TableHead>Environment</TableHead><TableHead>CPU / RAM</TableHead><TableHead>Location</TableHead>
+            <TableHead>{t("Hostname")}</TableHead><TableHead>{t("Server Purpose")}</TableHead><TableHead>{t("IP Address")}</TableHead><TableHead>{t("OS Platform")}</TableHead>
+            <TableHead>{t("Environment")}</TableHead><TableHead>{t("Hosted Applications")}</TableHead><TableHead>CPU / RAM</TableHead><TableHead>{t("Location")}</TableHead>
             <TableHead>Status</TableHead><TableHead>Updated</TableHead><TableHead className="text-right">Actions</TableHead>
           </TableRow></TableHeader>
           <TableBody>
-            {isLoading ? <TableRow><TableCell colSpan={9} className="py-12 text-center text-muted-foreground">Loading servers…</TableCell></TableRow>
-              : (data?.data ?? []).length === 0 ? <TableRow><TableCell colSpan={9} className="py-12 text-center text-muted-foreground"><ServerIcon className="mx-auto mb-2 h-5 w-5" />No servers match these filters.</TableCell></TableRow>
+            {isLoading ? <TableRow><TableCell colSpan={11} className="py-12 text-center text-muted-foreground">{t("Loading servers…")}</TableCell></TableRow>
+              : (data?.data ?? []).length === 0 ? <TableRow><TableCell colSpan={11} className="py-12 text-center text-muted-foreground"><ServerIcon className="mx-auto mb-2 h-5 w-5" />{t("No servers match these filters.")}</TableCell></TableRow>
                 : data!.data.map(record => (
                   <TableRow key={record.id}>
                     <TableCell className="font-medium">{record.hostname}</TableCell>
+                    <TableCell>{record.purpose
+                      ? (purposeOptions.find(option => normalizeServerPurpose(option.value) === normalizeServerPurpose(record.purpose!))?.label ?? record.purpose)
+                      : <span className="text-muted-foreground">{t("Unspecified")}</span>}</TableCell>
                     <TableCell className="font-mono text-xs">{record.ipAddress || "—"}</TableCell>
                     <TableCell>{platforms.find(option => option.value === record.osPlatform)?.label ?? record.osPlatform}</TableCell>
                     <TableCell>{labelize(record.environment)}</TableCell>
+                    <TableCell className="max-w-[240px]">
+                      {record.hostedApplications?.length
+                        ? <span className="break-words">{record.hostedApplications.map(application => application.name).join(", ")}</span>
+                        : <span className="text-muted-foreground">{t("No hosted applications")}</span>}
+                    </TableCell>
                     <TableCell className="max-w-[200px] truncate" title={record.cpuRamSpecs ?? ""}>{record.cpuRamSpecs || "—"}</TableCell>
                     <TableCell>{record.location || "—"}</TableCell>
                     <TableCell><Badge variant={record.status === "online" ? "default" : record.status === "offline" ? "destructive" : "secondary"}>{labelize(record.status)}</Badge></TableCell>
@@ -224,13 +247,22 @@ export default function Servers() {
 
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-          <DialogHeader><DialogTitle>{editing ? "Edit Server" : "Add Server"}</DialogTitle><DialogDescription>Operating system choices are maintained in System Dropdowns.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{editing ? "Edit Server" : "Add Server"}</DialogTitle><DialogDescription>{t("Operating system and custom purpose choices can be maintained in System Dropdowns.")}</DialogDescription></DialogHeader>
           <form className="space-y-4" onSubmit={event => { event.preventDefault(); saveMutation.mutate(); }}>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2"><Label htmlFor="server-hostname">Hostname</Label><Input id="server-hostname" required maxLength={255} value={form.hostname} onChange={event => setForm(current => ({ ...current, hostname: event.target.value }))} /></div>
               <div className="space-y-2"><Label htmlFor="server-ip">IP Address</Label><Input id="server-ip" maxLength={100} value={form.ipAddress ?? ""} onChange={event => setForm(current => ({ ...current, ipAddress: event.target.value }))} /></div>
               <div className="space-y-2"><Label>OS Platform</Label><Select value={form.osPlatform} onValueChange={value => setForm(current => ({ ...current, osPlatform: value }))}><SelectTrigger><SelectValue placeholder="Select platform" /></SelectTrigger><SelectContent>{platforms.map(option => <SelectItem key={option.id} value={option.value}>{option.label}</SelectItem>)}</SelectContent></Select></div>
               <div className="space-y-2"><Label>Environment</Label><Select value={form.environment} onValueChange={value => setForm(current => ({ ...current, environment: value as ServerFormData["environment"] }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="production">Production</SelectItem><SelectItem value="staging">Staging</SelectItem><SelectItem value="development">Development</SelectItem></SelectContent></Select></div>
+              <div className="space-y-2"><Label>{t("Server Purpose")}</Label><SearchableCombobox
+                ariaLabel={t("Server Purpose")}
+                value={form.purpose ?? ""}
+                onChange={value => setForm(current => ({ ...current, purpose: value }))}
+                placeholder={t("Unspecified")}
+                searchPlaceholder={t("Search purpose…")}
+                emptyMessage={t("No matching server purposes.")}
+                options={[{ value: "", label: t("Unspecified") }, ...purposeOptions]}
+              /></div>
               <div className="space-y-2"><Label htmlFor="server-specs">CPU / RAM Specs</Label><Input id="server-specs" maxLength={1000} value={form.cpuRamSpecs ?? ""} onChange={event => setForm(current => ({ ...current, cpuRamSpecs: event.target.value }))} /></div>
               <div className="space-y-2"><Label htmlFor="server-location">Location</Label><Input id="server-location" maxLength={255} value={form.location ?? ""} onChange={event => setForm(current => ({ ...current, location: event.target.value }))} /></div>
               <div className="space-y-2"><Label>Status</Label><Select value={form.status} onValueChange={value => setForm(current => ({ ...current, status: value as ServerFormData["status"] }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="online">Online</SelectItem><SelectItem value="maintenance">Maintenance</SelectItem><SelectItem value="offline">Offline</SelectItem></SelectContent></Select></div>

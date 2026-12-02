@@ -94,6 +94,7 @@ import { getSignedInPresence, getSignedInPresenceDetails } from "./dashboard-pre
 import { getIncidentMetrics } from "./dashboard-incidents";
 import { getDashboardDomainData } from "./dashboard-domain-metrics";
 import { registerStorageConfigurationRoutes } from "./storage-configuration";
+import { canonicalServerPurpose, normalizeServerPurpose, STANDARD_SERVER_PURPOSES } from "@shared/server-purpose";
 
 // Column order is part of the import format; both template and export use it.
 const assetSpreadsheetColumns = [
@@ -4441,6 +4442,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         hostname: servers.hostname,
         ipAddress: servers.ipAddress,
         environment: servers.environment,
+        purpose: servers.purpose,
         status: servers.status,
         osPlatform: servers.osPlatform,
         location: servers.location,
@@ -4473,6 +4475,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           ilike(servers.ipAddress, term),
           ilike(servers.osPlatform, term),
           ilike(servers.environment, term),
+          ilike(servers.purpose, term),
           ilike(servers.cpuRamSpecs, term),
           ilike(servers.location, term),
         )!);
@@ -4484,7 +4487,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .limit(pageSize).offset((page - 1) * pageSize),
         db.select({ total: sql<number>`count(*)::int` }).from(servers).where(where),
       ]);
-      res.json({ data, total, page, pageSize });
+      const hostedApplications = data.length ? await db.select({
+        serverId: applicationServerLinks.serverId,
+        id: cmdbApplications.id,
+        name: cmdbApplications.name,
+      }).from(applicationServerLinks)
+        .innerJoin(cmdbApplications, eq(cmdbApplications.id, applicationServerLinks.applicationId))
+        .where(inArray(applicationServerLinks.serverId, data.map(server => server.id)))
+        .orderBy(asc(cmdbApplications.name)) : [];
+      const applicationsByServer = new Map<string, { id: string; name: string }[]>();
+      for (const application of hostedApplications) {
+        const serverApps = applicationsByServer.get(application.serverId) ?? [];
+        serverApps.push({ id: application.id, name: application.name });
+        applicationsByServer.set(application.serverId, serverApps);
+      }
+      res.json({
+        data: data.map(server => ({ ...server, hostedApplications: applicationsByServer.get(server.id) ?? [] })),
+        total, page, pageSize,
+      });
     } catch (error) {
       respondWithApiError(res, error, "Failed to load servers");
     }
@@ -4497,6 +4517,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await hasActiveDropdownValue("os_platform", input.osPlatform))) {
         return res.status(400).json({ message: "Select an active OS platform from System Dropdowns" });
       }
+      if (input.purpose && !STANDARD_SERVER_PURPOSES.some(option => normalizeServerPurpose(option.value) === normalizeServerPurpose(input.purpose!))
+        && !(await hasActiveDropdownValue("server_purpose", input.purpose))) {
+        return res.status(400).json({ message: "Select a supported server purpose or an active Server Purpose option from System Dropdowns" });
+      }
+      if (input.purpose) input.purpose = canonicalServerPurpose(input.purpose);
       const row = await db.transaction(async tx => {
         const [created] = await tx.insert(servers).values(input).returning();
         await syncServerApplications(tx, created.id, applicationIds);
@@ -4523,6 +4548,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const [previous] = await db.select().from(servers).where(eq(servers.id, req.params.id));
       if (!previous) return res.status(404).json({ message: "Server not found" });
+      if (input.purpose && input.purpose !== previous.purpose
+        && !STANDARD_SERVER_PURPOSES.some(option => normalizeServerPurpose(option.value) === normalizeServerPurpose(input.purpose!))
+        && !(await hasActiveDropdownValue("server_purpose", input.purpose))) {
+        return res.status(400).json({ message: "Select a supported server purpose or an active Server Purpose option from System Dropdowns" });
+      }
+      if (input.purpose) input.purpose = canonicalServerPurpose(input.purpose);
       const row = await db.transaction(async tx => {
         const [updated] = await tx.update(servers).set({ ...input, updatedAt: new Date() })
           .where(eq(servers.id, req.params.id)).returning();

@@ -35,6 +35,7 @@ const categories = [
   { value: "kb_category", label: "Knowledge Base Category", group: "Service & configuration" },
   { value: "service_category", label: "Service Catalog Category", group: "Service & configuration" },
   { value: "os_platform", label: "Operating System Platform", group: "Service & configuration" },
+  { value: "server_purpose", label: "Server Purpose / Role", group: "Service & configuration" },
   { value: "configuration_document_type", label: "Configuration Document Type", group: "Service & configuration" },
   { value: "ticketCategory", label: "Ticket Category", group: "Service & configuration" },
   { value: "criticality", label: "Criticality", group: "Risk & compliance" },

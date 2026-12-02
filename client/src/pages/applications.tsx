@@ -17,6 +17,8 @@ import { useAuth } from "@/hooks/use-auth";
 import { useModules } from "@/hooks/use-modules";
 import { formatDateDisplay } from "@/lib/date-utils";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { useLanguage } from "@/hooks/use-language";
+import { STANDARD_SERVER_PURPOSES, normalizeServerPurpose } from "@shared/server-purpose";
 
 type ApplicationRecord = {
   id: string;
@@ -37,7 +39,7 @@ type ApplicationRecord = {
 type ListResponse = { data: ApplicationRecord[]; total: number; page: number; pageSize: number };
 type Option = { id: string; value: string; label: string; isActive: boolean };
 type EmployeeOption = { id: string; firstName: string; lastName: string; employeeId?: string; status?: string };
-type HostedServer = { id: string; hostname: string; ipAddress: string | null; environment: string; status: string; osPlatform: string; location: string | null };
+type HostedServer = { id: string; hostname: string; ipAddress: string | null; purpose: string | null; environment: string; status: string; osPlatform: string; location: string | null };
 type ApplicationFormData = Omit<ApplicationRecord, "id" | "businessOwnerName" | "technicalOwnerName" | "createdAt" | "updatedAt">;
 
 const emptyForm: ApplicationFormData = {
@@ -55,6 +57,7 @@ const labelize = (value: string) => value.replaceAll("_", " ").replace(/\b\w/g, 
 
 export default function Applications() {
   const { toast } = useToast();
+  const { t } = useLanguage();
   const { user } = useAuth();
   const canManageCmdb = !!user?.permissions?.includes("asset_update");
   const [search, setSearch] = useState("");
@@ -87,6 +90,7 @@ export default function Applications() {
     },
   });
   const { data: categoryOptions = [] } = useQuery<Option[]>({ queryKey: ["/api/dropdowns/options/application_category"] });
+  const { data: serverPurposeOptions = [] } = useQuery<Option[]>({ queryKey: ["/api/dropdowns/options/server_purpose"] });
   const { isModuleEnabled } = useModules();
   const { data: employees = [] } = useQuery<EmployeeOption[]>({ queryKey: ["/api/employees"], enabled: canManageCmdb && isModuleEnabled("asset_management") });
   const { data: hostedServers = [], isLoading: hostedServersLoading } = useQuery<HostedServer[]>({
@@ -255,12 +259,17 @@ export default function Applications() {
               <TabsContent value="infrastructure" className="pt-4">
                 <div className="overflow-x-auto rounded-lg border">
                   <Table>
-                    <TableHeader><TableRow><TableHead>Server</TableHead><TableHead>IP Address</TableHead><TableHead>Environment</TableHead><TableHead>Platform</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+                    <TableHeader><TableRow><TableHead>Server</TableHead><TableHead>{t("Server Purpose")}</TableHead><TableHead>IP Address</TableHead><TableHead>Environment</TableHead><TableHead>Platform</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
                     <TableBody>
-                      {hostedServersLoading ? <TableRow><TableCell colSpan={5} className="py-8 text-center text-muted-foreground">Loading hosted infrastructure…</TableCell></TableRow>
-                        : hostedServers.length === 0 ? <TableRow><TableCell colSpan={5} className="py-8 text-center text-muted-foreground">No servers are linked to this application.</TableCell></TableRow>
+                      {hostedServersLoading ? <TableRow><TableCell colSpan={6} className="py-8 text-center text-muted-foreground">Loading hosted infrastructure…</TableCell></TableRow>
+                        : hostedServers.length === 0 ? <TableRow><TableCell colSpan={6} className="py-8 text-center text-muted-foreground">No servers are linked to this application.</TableCell></TableRow>
                           : hostedServers.map(server => <TableRow key={server.id}>
                             <TableCell className="font-medium">{server.hostname}</TableCell>
+                            <TableCell>{server.purpose
+                              ? (t(STANDARD_SERVER_PURPOSES.find(option => option.value === normalizeServerPurpose(server.purpose!))?.label
+                                ?? serverPurposeOptions.find(option => normalizeServerPurpose(option.value) === normalizeServerPurpose(server.purpose!))?.label
+                                ?? server.purpose))
+                              : <span className="text-muted-foreground">{t("Unspecified")}</span>}</TableCell>
                             <TableCell className="font-mono text-xs">{server.ipAddress || "—"}</TableCell>
                             <TableCell>{labelize(server.environment)}</TableCell>
                             <TableCell>{server.osPlatform}</TableCell>
