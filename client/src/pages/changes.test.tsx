@@ -849,8 +849,6 @@ describe("change detail CAB approvals", () => {
     const addButton = within(panel).getByRole("button", { name: "Add Approver" }) as HTMLButtonElement;
     expect(addButton.disabled).toBe(false);
 
-    await user.click(within(panel).getByRole("combobox"));
-    expect(await screen.findByRole("option", { name: "Riley Reviewer" })).toBeTruthy();
     latestUsers = users.map(account => account.id === "reviewer" ? { ...account, isActive: false } : account);
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
 
@@ -860,6 +858,14 @@ describe("change detail CAB approvals", () => {
       expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
       expect(addButton.disabled).toBe(true);
     });
+    expect(within(panel).getByText("This account was disabled and can’t be added. Select another active account.")).toBeTruthy();
+
+    await user.click(within(panel).getByRole("combobox"));
+    expect(await screen.findByRole("option", { name: "Alice" })).toBeTruthy();
+    await user.click(screen.getByRole("option", { name: "Alice" }));
+
+    expect(within(panel).queryByText("This account was disabled and can’t be added. Select another active account.")).toBeNull();
+    expect(addButton.disabled).toBe(false);
   });
 
   it("hides self-assignment for a previously removed member", async () => {
