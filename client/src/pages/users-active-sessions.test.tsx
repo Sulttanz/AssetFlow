@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
@@ -51,9 +51,15 @@ describe("Users active-session dashboard filter", () => {
     expect(screen.getByText(/Showing current signed-in users/)).toBeTruthy();
     const query = state.queryOptions.find(option => option.queryKey[0] === "/api/dashboard/executive/active-users");
     expect(query.enabled).toBe(true);
+    expect(query.staleTime).toBe(10_000);
+    expect(query.refetchOnMount).toBe("always");
+    expect(query.refetchOnWindowFocus).toBe(true);
+    expect(query.refetchInterval).toBe(15_000);
     await query.queryFn();
     expect(state.requests).toEqual(["/api/dashboard/executive/active-users"]);
     expect(screen.getByRole("link", { name: "Clear filter" }).getAttribute("href")).toBe("/users");
+    fireEvent.click(screen.getByRole("link", { name: "Clear filter" }));
+    expect(await screen.findByTestId("text-name-other-user")).toBeTruthy();
   });
 
   it("does not show unrelated user rows when live session details are unavailable", () => {

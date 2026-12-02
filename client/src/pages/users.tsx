@@ -17,7 +17,7 @@ import { Eye, Edit, Trash2, Users, UserPlus, Shield, Link2, UserRoundX } from "l
 import type { UserWithDetails } from "@shared/schema";
 import { getRoleDisplayName } from "@shared/role-catalog";
 import { useLanguage } from "@/hooks/use-language";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
 import {
   Pagination,
   PaginationContent,
@@ -32,7 +32,8 @@ const ITEMS_PER_PAGE = 10;
 export default function UsersPage() {
   const { t } = useLanguage();
   const [searchQuery, setSearchQuery] = useState("");
-  const [activeNowOnly] = useState(() => new URLSearchParams(window.location.search).get("activeNow") === "true");
+  const searchParams = useSearch();
+  const activeNowOnly = new URLSearchParams(searchParams).get("activeNow") === "true";
   const [selectedUser, setSelectedUser] = useState<UserWithDetails | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [isViewDialogOpen, setIsViewDialogOpen] = useState(false);
@@ -46,6 +47,10 @@ export default function UsersPage() {
     queryKey: ["/api/dashboard/executive/active-users"],
     queryFn: async () => (await apiRequest("GET", "/api/dashboard/executive/active-users")).json(),
     enabled: activeNowOnly,
+    staleTime: 10_000,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
+    refetchInterval: activeNowOnly ? 15_000 : false,
   });
   const activeSessionUserIds = new Set((activeSessionsQuery.data?.users ?? []).map(sessionUser => sessionUser.id));
   const isPageLoading = isLoading || (activeNowOnly && activeSessionsQuery.isLoading);

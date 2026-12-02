@@ -174,7 +174,7 @@ export default function Dashboard() {
     } else if (item.type === "change_approval") {
       params.set("approval", item.id.replace(/^change_approval:/, ""));
     } else if (item.type === "expired_access") {
-      params.set("status", "expired");
+      params.set("status", "expiry_review");
       search(item.title.replace(/^Expired access: /, ""));
     } else if (item.type === "offline_server") {
       params.set("status", "offline");

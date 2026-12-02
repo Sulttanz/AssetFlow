@@ -131,7 +131,7 @@ describe("dashboard operational command view", () => {
     expect(hrefByText(/Patch production hosts/)).toBe("/projects?status=Active&search=ERP+Upgrade");
     expect(hrefByText(/Risk review overdue: R-3/)).toBe("/risks?search=R-3");
     expect(hrefByText(/CAB approval: CHG-1/)).toBe("/changes?approval=change-1");
-    expect(hrefByText(/Expired access: Finance ERP/)).toBe("/access-governance?status=expired&search=Finance+ERP");
+    expect(hrefByText(/Expired access: Finance ERP/)).toBe("/access-governance?status=expiry_review&search=Finance+ERP");
     expect(screen.queryByRole("dialog")).toBeNull();
   });
   it("hides zero summary rows without changing pulse totals or rates", () => {
