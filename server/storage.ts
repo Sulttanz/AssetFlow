@@ -116,7 +116,7 @@ async function ensureDefaultChangeStagesInTransaction(tx: any, changeId: string)
 }
 
 async function requireActiveChangeAssignee(tx: any, userId?: string | null) {
-  if (!userId) return;
+  if (userId === null || userId === undefined) return;
   const [user] = await tx.select({ isActive: users.isActive })
     .from(users)
     .where(eq(users.id, userId))

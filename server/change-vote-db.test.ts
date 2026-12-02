@@ -486,6 +486,8 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     const inactiveAssigneeId = randomUUID();
     const statusMissingAssigneeId = randomUUID();
     const changeId = randomUUID();
+    const previouslyAssignedChangeId = randomUUID();
+    const previouslyAssignedUpdateChangeId = randomUUID();
     const stageChangeId = randomUUID();
     const stageId = randomUUID();
 
@@ -500,7 +502,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       },
       {
         id: inactiveAssigneeId, username: `inactive-${inactiveAssigneeId}`, email: `${inactiveAssigneeId}@example.invalid`,
-        password: "test-only", firstName: "Inactive", lastName: "Assignee", isActive: false,
+        password: "test-only", firstName: "Inactive", lastName: "Assignee", isActive: true,
       },
       {
         id: statusMissingAssigneeId, username: `status-missing-${statusMissingAssigneeId}`,
@@ -517,20 +519,30 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         id: stageChangeId, changeNumber: `TEST-${stageChangeId}`, title: "Direct stage assignment",
         status: "in_progress",
       },
+      {
+        id: previouslyAssignedChangeId, changeNumber: `TEST-${previouslyAssignedChangeId}`,
+        title: "Previously assigned change", status: "draft", assignedToId: inactiveAssigneeId,
+      },
+      {
+        id: previouslyAssignedUpdateChangeId, changeNumber: `TEST-${previouslyAssignedUpdateChangeId}`,
+        title: "Previously assigned change update", status: "draft", assignedToId: inactiveAssigneeId,
+      },
     ]);
     await db.insert(changeEnvironmentStages).values({
       id: stageId, changeId: stageChangeId, environment: "development", order: 1,
+      assignedToId: inactiveAssigneeId,
     });
+    await db.update(users).set({ isActive: false }).where(eq(users.id, inactiveAssigneeId));
 
     const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
     const headers = { "content-type": "application/json", "x-test-user": managerId };
-    const assignChange = (assignedToId: string) => fetch(`${baseUrl}/api/changes/${changeId}/assign`, {
+    const assignChange = (assignedToId: string | null, targetChangeId = changeId) => fetch(`${baseUrl}/api/changes/${targetChangeId}/assign`, {
       method: "POST", headers, body: JSON.stringify({ assignedToId }),
     });
-    const updateChangeAssignment = (assignedToId: string) => fetch(`${baseUrl}/api/changes/${changeId}`, {
+    const updateChangeAssignment = (assignedToId: string | null, targetChangeId = changeId) => fetch(`${baseUrl}/api/changes/${targetChangeId}`, {
       method: "PUT", headers, body: JSON.stringify({ assignedToId }),
     });
-    const assignStage = (assignedToId: string) => fetch(`${baseUrl}/api/changes/${stageChangeId}/stages/${stageId}`, {
+    const assignStage = (assignedToId: string | null) => fetch(`${baseUrl}/api/changes/${stageChangeId}/stages/${stageId}`, {
       method: "PUT", headers, body: JSON.stringify({ assignedToId }),
     });
 
@@ -548,7 +560,18 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       const [unchangedStage] = await db.select().from(changeEnvironmentStages)
         .where(eq(changeEnvironmentStages.id, stageId));
       expect(unchangedChange.assignedToId).toBeNull();
-      expect(unchangedStage.assignedToId).toBeNull();
+      expect(unchangedStage.assignedToId).toBe(inactiveAssigneeId);
+
+      expect((await assignChange(null, previouslyAssignedChangeId)).status).toBe(200);
+      expect((await updateChangeAssignment(null, previouslyAssignedUpdateChangeId)).status).toBe(200);
+      expect((await assignStage(null)).status).toBe(200);
+      const [clearedChange] = await db.select().from(changes).where(eq(changes.id, previouslyAssignedChangeId));
+      const [clearedUpdateChange] = await db.select().from(changes).where(eq(changes.id, previouslyAssignedUpdateChangeId));
+      const [clearedStage] = await db.select().from(changeEnvironmentStages)
+        .where(eq(changeEnvironmentStages.id, stageId));
+      expect(clearedChange.assignedToId).toBeNull();
+      expect(clearedUpdateChange.assignedToId).toBeNull();
+      expect(clearedStage.assignedToId).toBeNull();
 
       expect((await assignChange(activeAssigneeId)).status).toBe(200);
       expect((await updateChangeAssignment(activeAssigneeId)).status).toBe(200);
