@@ -1,4 +1,5 @@
 export interface ServiceRequestMetrics {
+  approvalPending?: number;
   open: number;
   pending: number;
   inProgress: number;

@@ -10,6 +10,7 @@ export interface SignedInUserDetail {
   roles: string[];
   lastLogin: string | null;
   sessionExpiresAt: string;
+  status: "Active";
 }
 
 export async function getSignedInPresence(now: Date) {
@@ -77,7 +78,7 @@ export async function getSignedInPresenceDetails(now: Date, limit = 100): Promis
         INNER JOIN roles r ON r.id = ur.role_id
         GROUP BY ur.user_id
       )
-      SELECT cu.id, coalesce(nullif(concat_ws(' ', cu.first_name, cu.last_name), ''), cu.username) AS name,
+      SELECT cu.id, 'Active' AS status, coalesce(nullif(concat_ws(' ', cu.first_name, cu.last_name), ''), cu.username) AS name,
         cu.username, cu.employee_number AS "employeeNumber", cu.department, cu.job_title AS "jobTitle",
         coalesce(ur.role_names, ARRAY[]::text[]) AS roles, cu.last_login AS "lastLogin",
         cu.session_expires_at AS "sessionExpiresAt"

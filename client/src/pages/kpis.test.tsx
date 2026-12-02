@@ -97,10 +97,23 @@ describe("KPI Dashboard metric scope and controls", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Hide zero rows" }));
     expect(screen.getByTestId("service-request-status-approved")).toBeTruthy();
   });
-  it("does not label an unavailable session read as a measured live count", () => {
+  it("keeps live raw counters out of the KPI report headline", () => {
     state.data.presence = { activeUsersNow: 0, available: false };
     render(<KpiDashboard />);
-    expect(screen.getByText("Session count temporarily unavailable.")).toBeTruthy();
+    expect(screen.queryByText("Users active now")).toBeNull();
+    expect(screen.queryByText("Session count temporarily unavailable.")).toBeNull();
+    expect(screen.getByRole("region", { name: "Incident KPIs" })).toBeTruthy();
+  });
+  it("keeps filters compact and places snapshot guidance in an accessible disclosure", () => {
+    render(<KpiDashboard />);
+    expect(screen.getByTestId("kpi-filter-bar")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "30d" })).toBeTruthy();
+    const guidance = screen.getByText("How to read these KPIs").closest("details");
+    expect(guidance?.hasAttribute("open")).toBe(false);
+    fireEvent.click(screen.getByText("How to read these KPIs"));
+    expect(guidance?.hasAttribute("open")).toBe(true);
+    expect(screen.getByText("KPI snapshot refreshes automatically every 60 seconds; use Refresh for an immediate update.")).toBeTruthy();
+    expect(screen.getByText("For percentage metrics, the detail line shows the measured numerator and denominator when available; — means no eligible sample.")).toBeTruthy();
   });
   it("renders no-SLA data as unavailable rather than false 0% compliance", () => {
     state.data.serviceRequests.slaCompliance = null;

@@ -66,14 +66,14 @@ export function groupDashboardActivityRows(
   for (const row of uniqueBy(rows, item => item.id)) {
     const activityRow: DashboardActivity = {
       ...row,
-      recordName: row.recordName.trim() || row.recordId.trim() || row.tableName,
+      recordName: String(row.recordName ?? "").trim() || String(row.recordId ?? "").trim() || row.tableName,
       href: activityRoutes[row.tableName] ?? "/dashboard",
       groupCount: 1,
     };
     const key = row.recordId ? `${row.tableName}:${row.recordId}` : "";
     const previous = key ? newestGroupByRecord.get(key) : undefined;
     const timestamp = new Date(row.timestamp).getTime();
-    const oldest = previous?.groupOldestAt ?? Number.NaN;
+    const oldest = previous ? new Date(previous.timestamp).getTime() : Number.NaN;
     if (row.action.toUpperCase() === "UPDATE" && previous &&
         previous.action.toUpperCase() === "UPDATE" && Number.isFinite(timestamp) &&
         Number.isFinite(oldest) && oldest - timestamp <= windowMs) {
@@ -118,14 +118,14 @@ export async function getDashboardDomainData(
         (SELECT count(*)::int FROM assets WHERE lower(btrim(status)) IN ('available', 'in store')) AS assets_available,
         (SELECT count(*)::int FROM assets WHERE lower(btrim(status)) IN ('maintenance', 'in maintenance')) AS assets_in_maintenance,
         (SELECT count(*)::int FROM employees) AS employee_total,
-        (SELECT count(*)::int FROM employees WHERE lower(status) = 'active') AS employee_active,
-        (SELECT count(*)::int FROM employees e WHERE lower(e.status) = 'disabled' AND e.offboarded_date IS NOT NULL
+        (SELECT count(*)::int FROM employees WHERE lower(btrim(status)) = 'active' AND offboarded_date IS NULL) AS employee_active,
+        (SELECT count(*)::int FROM employees e WHERE lower(btrim(e.status)) IN ('disabled', 'offboarding', 'offboarded', 'inactive')
           AND (SELECT count(DISTINCT c.clearance_type) FROM employee_offboarding_clearances c
             WHERE c.employee_id = e.id AND c.offboarding_date = e.offboarded_date
               AND c.status IN ('verified', 'waived')
               AND c.clearance_type IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')) < 3) AS pending_offboarding,
-        (SELECT count(*)::int FROM employees e WHERE lower(e.status) = 'disabled' AND e.offboarded_date IS NOT NULL) AS offboarding_eligible,
-        (SELECT count(*)::int FROM employees e WHERE lower(e.status) = 'disabled' AND e.offboarded_date IS NOT NULL
+        (SELECT count(*)::int FROM employees e WHERE lower(btrim(e.status)) IN ('disabled', 'offboarding', 'offboarded', 'inactive')) AS offboarding_eligible,
+        (SELECT count(*)::int FROM employees e WHERE lower(btrim(e.status)) IN ('disabled', 'offboarding', 'offboarded', 'inactive') AND e.offboarded_date IS NOT NULL
           AND (SELECT count(DISTINCT c.clearance_type) FROM employee_offboarding_clearances c
             WHERE c.employee_id = e.id AND c.offboarding_date = e.offboarded_date
               AND c.status IN ('verified', 'waived')

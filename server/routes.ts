@@ -5969,7 +5969,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/dashboard/executive/active-users", requireAuth, requirePermission("user_view"), async (_req, res) => {
+  app.get("/api/dashboard/executive/active-users", requireAuth, requireAnyPermission("user_view", "system_admin"), async (_req, res) => {
     const result = await getSignedInPresenceDetails(new Date());
     res.json(result);
   });
@@ -6085,22 +6085,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
           Other: sql<number>`count(*) FILTER (WHERE upper(coalesce(${cmdbApplications.criticalityRating}, '')) NOT IN ('P1', 'P2', 'P3', 'P4'))::int`,
         }).from(cmdbApplications).where(sql`lower(${cmdbApplications.status}) = 'active'`) : [],
         assetEnabled ? db.select({ total: sql<number>`count(*)::int` }).from(employees).where(and(
-          eq(employees.status, "disabled"),
+          sql`lower(btrim(${employees.status})) IN ('disabled', 'offboarding', 'offboarded', 'inactive')`,
           sql`(SELECT count(DISTINCT c.clearance_type)
                FROM employee_offboarding_clearances c
                WHERE c.employee_id = ${employees.id}
-                 AND c.offboarding_date = ${employees.offboardedDate}) < 3`,
+                  AND c.offboarding_date = ${employees.offboardedDate}
+                  AND c.status IN ('verified', 'waived')
+                  AND c.clearance_type IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')) < 3`,
         )) : [],
         assetEnabled ? db.select({
           id: employees.id,
           title: sql<string>`${employees.firstName} || ' ' || ${employees.lastName}`,
           createdAt: employees.offboardedDate,
         }).from(employees).where(and(
-          eq(employees.status, "disabled"),
+          sql`lower(btrim(${employees.status})) IN ('disabled', 'offboarding', 'offboarded', 'inactive')`,
           sql`(SELECT count(DISTINCT c.clearance_type)
                FROM employee_offboarding_clearances c
                WHERE c.employee_id = ${employees.id}
-                 AND c.offboarding_date = ${employees.offboardedDate}) < 3`,
+                  AND c.offboarding_date = ${employees.offboardedDate}
+                  AND c.status IN ('verified', 'waived')
+                  AND c.clearance_type IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')) < 3`,
         )).limit(8) : [],
         itsmEnabled ? db.selectDistinct({
           id: changes.id,

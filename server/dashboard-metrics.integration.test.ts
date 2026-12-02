@@ -10,7 +10,7 @@ const state = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock("./db", () => ({ pool: { query: (...args: unknown[]) => state.query(...args) } }));
 import { getServiceRequestMetrics } from "./dashboard-service-requests";
 import { getIncidentMetrics } from "./dashboard-incidents";
-import { getSignedInPresence } from "./dashboard-presence";
+import { getSignedInPresence, getSignedInPresenceDetails } from "./dashboard-presence";
 import { getDashboardDomainData } from "./dashboard-domain-metrics";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" && process.env.VITEST_NATIVE_PG === "1";
@@ -179,6 +179,14 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
     expect(await getSignedInPresence(now)).toEqual({ activeUsersNow: 1, available: true });
     expect(await getSignedInPresence(ago(-2))).toEqual({ activeUsersNow: 0, available: true });
   });
+  it("returns one Active session-detail row per user with no revoked or duplicate sessions", async () => {
+    const result = await getSignedInPresenceDetails(now);
+    expect(result.available).toBe(true);
+    expect(result.users).toHaveLength(1);
+    expect(result.users[0]).toMatchObject({ id: "active", name: "Active User", status: "Active" });
+    expect(result.users[0].roles).toEqual([]);
+    expect(new Date(result.users[0].lastLogin!).toISOString()).toBe(ago(1).toISOString());
+  });
   it("aggregates current operational signals and period-based KPIs across every enabled domain", async () => {
     const result = await getDashboardDomainData({
       assets: true, cmdb: true, itsm: true, projects: true, risk: true,
@@ -215,6 +223,8 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
     });
     expect(result.actions.some(action => action.type === "overdue_risk_review")).toBe(true);
     expect(result.actions.some(action => action.type === "overdue_maintenance")).toBe(true);
+    expect(result.actions.some(action => action.type === "overdue_incident" && action.title.includes("I1"))).toBe(true);
+    expect(result.actions.some(action => action.type === "overdue_service_request" && action.title.includes("R1"))).toBe(true);
     expect(new Set(result.actions.map(action => `${action.type}:${action.id}`)).size).toBe(result.actions.length);
     expect(new Set(result.activity.map(activity => activity.id)).size).toBe(result.activity.length);
   });

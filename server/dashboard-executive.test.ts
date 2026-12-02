@@ -28,7 +28,10 @@ vi.mock("./auth", () => ({
   requireAuth: (req: express.Request, res: express.Response, next: express.NextFunction) =>
     req.isAuthenticated() ? next() : res.sendStatus(401),
   requirePermission: () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
-  requireAnyPermission: () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
+  requireAnyPermission: (...permissions: string[]) => async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const granted = await state.storage.getUserPermissions(req.user?.id);
+    return permissions.some(permission => granted.includes(permission)) ? next() : res.sendStatus(403);
+  },
   hashPassword: vi.fn(),
 }));
 import { registerRoutes } from "./routes";
@@ -106,6 +109,18 @@ describe("executive dashboard reporting controls", () => {
   });
   const get = (query = "", actor = "admin") => fetch(`${base}/api/dashboard/executive${query}`, {
     headers: actor ? { "x-test-user": actor } : {},
+  });
+
+  it("requires sign-in and user-management permission before exposing active session records", async () => {
+    expect((await get("/active-users", "")).status).toBe(401);
+    expect((await get("/active-users", "employee")).status).toBe(403);
+    expect(state.pool.query).not.toHaveBeenCalled();
+    state.pool.query.mockResolvedValueOnce({ rows: [{ id: "admin", name: "Test Admin", status: "Active", roles: ["System Administrator"] }] });
+    const response = await get("/active-users");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ available: true, users: [{ id: "admin", status: "Active" }] });
+    expect(state.pool.query.mock.calls[0][0]).toContain("DISTINCT ON (u.id)");
+    expect(state.db.insert).not.toHaveBeenCalled();
   });
 
   it.each([7, 30, 90])("bounds SLA resolution dates to the selected %i-day period", async days => {

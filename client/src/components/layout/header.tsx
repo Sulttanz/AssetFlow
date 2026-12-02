@@ -33,6 +33,7 @@ interface HeaderProps {
   showAddButton?: boolean;
   showSearch?: boolean;
   compactTitleActions?: boolean;
+  utilityBar?: boolean;
   searchPlaceholder?: string;
   onSearch?: (query: string) => void;
   children?: React.ReactNode;
@@ -79,6 +80,7 @@ export default function Header({
   showAddButton = true,
   showSearch = true,
   compactTitleActions = false,
+  utilityBar = false,
   searchPlaceholder = "Search...",
   onSearch,
   children,
@@ -115,7 +117,9 @@ export default function Header({
       data-testid="page-header"
     >
       {/* Row 1: Title + Bell (always visible) */}
-      <div className={compactTitleActions
+      <div className={utilityBar
+        ? "flex flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+        : compactTitleActions
         ? "executive-dashboard-header-panel flex flex-col items-stretch gap-3 rounded-xl border px-4 py-3 shadow-sm lg:flex-row lg:items-center lg:justify-between"
         : "flex flex-col items-stretch gap-3 sm:flex-row sm:items-start sm:justify-between"}
         data-testid={compactTitleActions ? "executive-dashboard-header-panel" : undefined}
@@ -130,7 +134,9 @@ export default function Header({
         </div>
 
         {/* Bell always stays in the top-right corner on mobile */}
-        <div className={compactTitleActions
+        <div className={utilityBar
+          ? "flex min-w-0 items-center gap-2 sm:ms-auto"
+          : compactTitleActions
           ? "flex w-full min-w-0 flex-col items-stretch gap-2 lg:w-auto lg:flex-row lg:items-center lg:shrink-0"
           : "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:flex sm:w-auto sm:shrink-0"}>
           {compactTitleActions && children && <div className="min-w-0 flex-1 lg:max-w-[650px]">{children}</div>}

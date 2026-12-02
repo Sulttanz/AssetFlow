@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { groupDashboardActivityRows } from "./dashboard-domain-metrics";
+import { incidentLifecycleGroup, isServiceRequestApprovalPending, isServiceRequestOpen, serviceRequestStage } from "@shared/itsm-lifecycle";
 
 const activity = (overrides: Partial<{
   id: string; recordId: string; action: string; tableName: string; recordName: string;
@@ -36,5 +37,26 @@ describe("dashboard recent activity grouping", () => {
     expect(rows.map(row => row.id)).toEqual(["new", "other", "old"]);
     expect(rows[0].recordName).toBe("asset-1");
     expect(rows.every(row => (row.groupCount ?? 1) >= 1)).toBe(true);
+  });
+});
+
+describe("read-only tracker lifecycle classification", () => {
+  it("includes pending incidents in open backlog and cancelled incidents in terminal counts", () => {
+    const statuses = ["New", "Open", "In_Progress", "Pending", "Resolved", "Closed", "Cancelled"];
+    expect(statuses.map(incidentLifecycleGroup)).toEqual(["active", "active", "active", "pending", "closed", "closed", "closed"]);
+    expect(statuses.filter(status => incidentLifecycleGroup(status) !== "closed")).toHaveLength(4);
+  });
+  it("keeps approval decisions independent from fulfillment and prioritizes terminal status", () => {
+    const submitted = { fulfillmentStatus: "Submitted", approvalStatus: "pending" };
+    const completed = { fulfillmentStatus: "Completed", fulfillmentStage: "Submitted", approvalStatus: "pending" };
+    const progressing = { fulfillmentStatus: "Submitted", fulfillmentStage: "In Procurement", approvalStatus: "approved" };
+    expect(serviceRequestStage(submitted)).toBe("submitted");
+    expect(isServiceRequestApprovalPending(submitted)).toBe(true);
+    expect(isServiceRequestOpen(submitted)).toBe(true);
+    expect(serviceRequestStage(completed)).toBe("completed");
+    expect(isServiceRequestOpen(completed)).toBe(false);
+    expect(isServiceRequestOpen(progressing)).toBe(true);
+    expect(isServiceRequestApprovalPending(progressing)).toBe(false);
+    expect(serviceRequestStage({ fulfillmentStatus: "Submitted", completedAt: "2026-12-02" })).toBe("completed");
   });
 });

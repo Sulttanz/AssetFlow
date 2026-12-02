@@ -11,7 +11,7 @@ export async function getServiceRequestMetrics(
   const result = await pool.query<Record<string, unknown>>(`
     WITH request_rows AS (
       SELECT *,
-        CASE WHEN lower(btrim(fulfillment_status)) IN ('completed', 'cancelled', 'rejected')
+        CASE WHEN lower(btrim(fulfillment_status)) IN ('completed', 'cancelled', 'rejected', 'closed')
           THEN lower(btrim(fulfillment_status))
           WHEN completed_at IS NOT NULL THEN 'completed'
           ELSE lower(coalesce(nullif(btrim(fulfillment_stage), ''), fulfillment_status))
@@ -19,7 +19,7 @@ export async function getServiceRequestMetrics(
       FROM service_requests
     ), classified AS (
       SELECT *,
-        stage NOT IN ('completed', 'cancelled', 'rejected') AS is_open,
+        stage NOT IN ('completed', 'cancelled', 'rejected', 'closed') AS is_open,
         stage = 'completed' AND completed_at <= $1
           AND ($2::timestamp IS NULL OR completed_at >= $2) AS completed_in_period
       FROM request_rows
@@ -38,6 +38,7 @@ export async function getServiceRequestMetrics(
       count(*) FILTER (WHERE created_at >= $3::timestamp AND created_at < $2)::int AS "createdPreviousPeriod",
       count(*) FILTER (WHERE stage = 'submitted')::int AS "submitted",
       count(*) FILTER (WHERE stage = 'pending approval')::int AS "pendingApproval",
+      count(*) FILTER (WHERE is_open AND lower(btrim(coalesce(approval_status, ''))) = 'pending')::int AS "approvalPending",
       count(*) FILTER (WHERE stage = 'approved')::int AS "approved",
       count(*) FILTER (WHERE stage IN ('in procurement', 'fulfilling', 'in progress'))::int AS "inProcurement",
       count(*) FILTER (WHERE stage = 'ready for delivery')::int AS "readyForDelivery",
@@ -55,6 +56,7 @@ export async function getServiceRequestMetrics(
     completedInPeriod: number("completedInPeriod"), createdInPeriod: number("createdInPeriod"),
     createdPreviousPeriod: number("createdPreviousPeriod"), slaEligible: number("slaEligible"),
     slaWithin: number("slaWithin"), slaBreached: number("slaBreached"),
+    approvalPending: number("approvalPending"),
     slaCompliance: number("slaEligible") ? Math.round(number("slaWithin") / number("slaEligible") * 100) : null,
     byStatus: Object.fromEntries([
       "submitted", "pendingApproval", "approved", "inProcurement", "readyForDelivery",

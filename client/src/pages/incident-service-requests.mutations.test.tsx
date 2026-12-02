@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const toastSpy = vi.hoisted(() => vi.fn());
@@ -17,7 +17,7 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: toastSpy }),
 }));
 
-import { IncidentsPage } from "./incident-service-requests";
+import { IncidentsPage, ServiceRequestsPage } from "./incident-service-requests";
 
 const originalIncident = {
   id: "incident-1",
@@ -110,9 +110,56 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  window.history.replaceState({}, "", "/");
 });
 
 describe("incident operations mutation state", () => {
+  it("excludes cancelled incidents from the open count and honors an overdue dashboard drilldown", async () => {
+    authState.permissions = ["system_admin"];
+    window.history.replaceState({}, "", "/incidents/tracker?queue=all&overdue=true");
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input) === "/api/incidents") return response([
+        { ...originalIncident, id: "late", incidentNumber: "INC-LATE", title: "Overdue item", resolveDueAt: "2020-01-01" },
+        { ...originalIncident, id: "cancelled", incidentNumber: "INC-CANCELLED", status: "Cancelled", resolveDueAt: "2020-01-01" },
+        { ...originalIncident, id: "future", incidentNumber: "INC-FUTURE", resolveDueAt: "2099-01-01" },
+      ]);
+      if (String(input) === "/api/incidents/options") return response({ projects: [], users: [], assignmentGroups: [], slaPolicies: [] });
+      return response([]);
+    });
+    renderPage();
+    expect(await screen.findByText("INC-LATE")).toBeTruthy();
+    expect(screen.queryByText("INC-CANCELLED")).toBeNull();
+    expect(screen.queryByText("INC-FUTURE")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Overdue only · Clear filter" }));
+    expect(await screen.findByText("INC-CANCELLED")).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("group", { name: "Incident status" })).getByRole("button", { name: /Completed \/ Closed/ }));
+    expect(screen.getByText("INC-CANCELLED")).toBeTruthy();
+    expect(screen.queryByText("INC-LATE")).toBeNull();
+  });
+  it("classifies submitted and approved requests by fulfillment, independently of approval decisions", async () => {
+    authState.permissions = ["system_admin"];
+    window.history.replaceState({}, "", "/service-requests/tracker?queue=all");
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input) === "/api/service-requests") return response([
+        { id: "r1", requestNumber: "REQ-SUBMITTED", title: "Submitted request", fulfillmentStatus: "Submitted", fulfillmentStage: "Submitted", approvalStatus: "approved", cost: "0" },
+        { id: "r2", requestNumber: "REQ-PROCUREMENT", title: "Procurement request", fulfillmentStatus: "Submitted", fulfillmentStage: "In Procurement", approvalStatus: "pending", cost: "0" },
+        { id: "r3", requestNumber: "REQ-DONE", title: "Completed request", fulfillmentStatus: "Completed", fulfillmentStage: "Submitted", approvalStatus: "pending", cost: "0" },
+      ]);
+      if (String(input) === "/api/incidents/options") return response({ projects: [], users: [], assignmentGroups: [] });
+      return response([]);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(<QueryClientProvider client={queryClient}><ServiceRequestsPage /></QueryClientProvider>);
+    expect(await screen.findByText("REQ-SUBMITTED")).toBeTruthy();
+    const filter = screen.getByRole("group", { name: "Service request status" });
+    fireEvent.click(within(filter).getByRole("button", { name: /Submitted \/ Awaiting Fulfillment/ }));
+    expect(screen.getByText("REQ-SUBMITTED")).toBeTruthy();
+    expect(screen.queryByText("REQ-PROCUREMENT")).toBeNull();
+    expect(screen.queryByText("REQ-DONE")).toBeNull();
+    fireEvent.click(within(filter).getByRole("button", { name: /Completed \/ Closed/ }));
+    expect(screen.getByText("REQ-DONE")).toBeTruthy();
+    expect(screen.queryByText("REQ-SUBMITTED")).toBeNull();
+  });
   it("submits assignment, independent workflow details, and resolution fields, then refreshes incident state", async () => {
     renderPage();
     const incidentRow = (await screen.findByText("INC-2026-0001")).closest("tr");

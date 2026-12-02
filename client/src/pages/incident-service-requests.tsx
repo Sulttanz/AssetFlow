@@ -1,4 +1,5 @@
 import { SearchableSelect } from "@/components/ui/searchable-select";
+import { incidentLifecycleGroup, isServiceRequestOpen, serviceRequestStage } from "@shared/itsm-lifecycle";
 import { formatDateDisplay as appFormatDate, formatDateTime as appFormatDateTime } from "@/lib/date-utils";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,6 +22,7 @@ import { AlertTriangle, CheckCircle2, Ticket, UserX } from "lucide-react";
 import { checkedResponse } from "@/components/service-catalog/types";
 import { Link } from "wouter";
 import { serviceApprovalRoles } from "@shared/service-catalog";
+import { useLanguage } from "@/hooks/use-language";
 import type { CatalogField } from "@shared/service-catalog";
 
 type CatalogApprovalDetail = {
@@ -38,6 +40,10 @@ type CatalogApprovalDetail = {
 type QueueScope = "mine" | "assigned" | "all";
 type LifecycleFilter = "all" | "active" | "pending" | "closed";
 
+function initialQueueScope(): QueueScope {
+  return new URLSearchParams(window.location.search).get("queue") === "all" ? "all" : "mine";
+}
+
 const lifecycleOptions: { value: LifecycleFilter; label: string }[] = [
   { value: "all", label: "All" },
   { value: "active", label: "Open / In Progress" },
@@ -51,9 +57,10 @@ function QueuePills<T extends string>({ label, value, options, onChange }: {
   options: { value: T; label: string; count?: number }[];
   onChange: (value: T) => void;
 }) {
-  return <div role="group" aria-label={label} className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border bg-muted/60 p-1">
+  const { t } = useLanguage();
+  return <div role="group" aria-label={t(label)} className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border bg-muted/60 p-1">
     {options.map(option => <Button key={option.value} type="button" size="sm" variant="ghost" className={`h-8 rounded-md px-2.5 text-xs sm:px-3 ${value === option.value ? "bg-background text-foreground shadow-sm hover:bg-background" : "text-muted-foreground"}`} aria-pressed={value === option.value} onClick={() => onChange(option.value)}>
-      <span>{option.label}</span>{option.count !== undefined && <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] leading-none ${value === option.value ? "bg-primary/10 text-primary" : "bg-background/80 text-muted-foreground"}`}>{option.count}</span>}
+      <span>{t(option.label)}</span>{option.count !== undefined && <span className={`ms-1.5 rounded-full px-1.5 py-0.5 text-[10px] leading-none ${value === option.value ? "bg-primary/10 text-primary" : "bg-background/80 text-muted-foreground"}`}>{option.count}</span>}
     </Button>)}
   </div>;
 }
@@ -78,8 +85,13 @@ function matchesSmartSearch(query: string, values: unknown[]): boolean {
 }
 
 export function IncidentsPage() {
+  const { t } = useLanguage();
   const queryClient = useQueryClient();
-  const [queueScope, setQueueScope] = useState<QueueScope>("mine");
+  const [queueScope, setQueueScope] = useState<QueueScope>(initialQueueScope);
+  const [dashboardFilter, setDashboardFilter] = useState(() => {
+    const query = new URLSearchParams(window.location.search);
+    return query.get("overdue") === "true" ? "overdue" : query.get("open") === "true" ? "open" : "";
+  });
   const [lifecycleFilter, setLifecycleFilter] = useState<LifecycleFilter>("all");
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [assigneeFilter, setAssigneeFilter] = useState("");
@@ -111,13 +123,13 @@ export function IncidentsPage() {
       : queueScope === "assigned"
         ? row.assigneeId === user?.id || row.assignedToId === user?.id
         : canViewAll;
-    const status = row.status.toLowerCase();
+    const status = incidentLifecycleGroup(row.status);
     const matchesLifecycle = lifecycleFilter === "all" ||
-      (lifecycleFilter === "active" && ["new", "open", "in progress", "in_progress"].includes(status)) ||
-      (lifecycleFilter === "pending" && status === "pending") ||
-      (lifecycleFilter === "closed" && ["resolved", "closed"].includes(status));
+      lifecycleFilter === status;
     const matchesAssignee = !assigneeFilter || (row.assigneeId ?? row.assignedToId) === assigneeFilter;
-    return matchesQueue && matchesLifecycle && matchesAssignee && matchesSmartSearch(search, [
+    const matchesDashboard = !dashboardFilter || (incidentLifecycleGroup(row.status) !== "closed" &&
+      (dashboardFilter !== "overdue" || Boolean(row.resolveDueAt && new Date(row.resolveDueAt).getTime() <= Date.now())));
+    return matchesQueue && matchesLifecycle && matchesAssignee && matchesDashboard && matchesSmartSearch(search, [
       row.incidentNumber, row.title, row.creatorName, row.requesterName,
       row.creatorEmail, row.requesterEmail, row.creatorPhone, row.creatorMobile,
       row.requesterPhone, row.requesterMobile,
@@ -125,7 +137,7 @@ export function IncidentsPage() {
     ]);
   });
   const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
-  const openIncidents = incidents.filter(row => !["Resolved", "Closed"].includes(row.status));
+   const openIncidents = incidents.filter(row => incidentLifecycleGroup(row.status) !== "closed");
   const incidentMetrics = [
     { label: "Total Open Tickets", count: openIncidents.length, icon: Ticket, color: "#2563eb" },
     { label: "Unassigned Queue", count: openIncidents.filter(row => !(row as any).assigneeId && !(row as any).assignedToId).length, icon: UserX, color: "#d97706" },
@@ -158,9 +170,9 @@ export function IncidentsPage() {
   };
   const incidentStatusCounts = {
     all: incidents.length,
-    active: incidents.filter(row => ["new", "open", "in progress", "in_progress"].includes(row.status.toLowerCase())).length,
-    pending: incidents.filter(row => row.status.toLowerCase() === "pending").length,
-    closed: incidents.filter(row => ["resolved", "closed"].includes(row.status.toLowerCase())).length,
+    active: incidents.filter(row => incidentLifecycleGroup(row.status) === "active").length,
+    pending: incidents.filter(row => incidentLifecycleGroup(row.status) === "pending").length,
+    closed: incidents.filter(row => incidentLifecycleGroup(row.status) === "closed").length,
   };
   const selected = incidents.find(incident => incident.id === selectedId);
   const { data: activity = [] } = useQuery<{ id: string; action: string; details: string | null; createdAt: string; actorName: string | null }[]>({
@@ -231,6 +243,7 @@ export function IncidentsPage() {
 
   return <div className="space-y-5 p-6">
     <div className="flex flex-wrap items-center justify-between gap-3"><Header title="Incident Tracker" description="Triage, assign, and resolve incidents across support queues." showAddButton={false} showSearch={false} /></div>
+    {dashboardFilter && <Button variant="outline" size="sm" onClick={() => setDashboardFilter("")}>{t(dashboardFilter === "overdue" ? "Overdue only" : "Open only")} · {t("Clear filter")}</Button>}
     <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">{incidentMetrics.map(({ label, count, icon: Icon, color }) => <Card key={label} className="overflow-hidden border-l-4" style={{ borderLeftColor: color }}><CardContent className="flex items-center justify-between gap-3 p-4"><div><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold">{count}</p></div><Icon aria-hidden="true" className="h-5 w-5 shrink-0" style={{ color }} /></CardContent></Card>)}</div>
     <div className="space-y-2">
       <div className="flex flex-col gap-2 sm:flex-row">
@@ -243,7 +256,7 @@ export function IncidentsPage() {
           { value: "assigned", label: "Assigned to Me", count: incidentQueueCounts.assigned },
           ...(canViewAll ? [{ value: "all" as const, label: "All Incidents", count: incidentQueueCounts.all }] : []),
         ]} />
-        <QueuePills label="Incident status" value={lifecycleFilter} onChange={setLifecycleFilter} options={lifecycleOptions.map(option => ({ ...option, count: incidentStatusCounts[option.value] }))} />
+        <QueuePills label="Incident status" value={lifecycleFilter} onChange={setLifecycleFilter} options={lifecycleOptions.map(option => ({ ...option, label: option.value === "pending" ? "Pending" : option.label, count: incidentStatusCounts[option.value] }))} />
       </div>
     </div>
     <Card className="overflow-hidden">{isLoading ? <p className="p-6 text-sm text-muted-foreground">Loading incidents…</p> : visibleIncidents.length === 0 ? <div className="p-12 text-center"><h2 className="font-semibold">No incidents in this view</h2><p className="mt-1 text-sm text-muted-foreground">Try another queue or status filter.</p></div> :
@@ -303,8 +316,13 @@ export function IncidentsPage() {
 }
 
 export function ServiceRequestsPage() {
+  const { t } = useLanguage();
   const queryClient = useQueryClient();
-  const [queueScope, setQueueScope] = useState<QueueScope>("mine");
+  const [queueScope, setQueueScope] = useState<QueueScope>(initialQueueScope);
+  const [dashboardFilter, setDashboardFilter] = useState(() => {
+    const query = new URLSearchParams(window.location.search);
+    return query.get("overdue") === "true" ? "overdue" : query.get("open") === "true" ? "open" : "";
+  });
   const [lifecycleFilter, setLifecycleFilter] = useState<LifecycleFilter>("all");
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
   const [assigneeFilter, setAssigneeFilter] = useState("");
@@ -329,13 +347,15 @@ export function ServiceRequestsPage() {
       : queueScope === "assigned"
         ? row.assigneeId === user?.id || row.assignedToId === user?.id || (canViewAll && Boolean(row.assignmentGroup))
         : canViewAll;
-    const stage = (row.fulfillmentStage ?? row.fulfillmentStatus ?? "").toLowerCase();
+    const stage = serviceRequestStage(row);
     const matchesLifecycle = lifecycleFilter === "all" ||
-      (lifecycleFilter === "active" && !["completed", "rejected", "closed", "cancelled"].includes(stage) && row.approvalStatus !== "pending") ||
-      (lifecycleFilter === "pending" && row.approvalStatus === "pending") ||
-      (lifecycleFilter === "closed" && ["completed", "rejected", "closed", "cancelled"].includes(stage));
+      (lifecycleFilter === "active" && isServiceRequestOpen(row) && !["submitted", "pending approval", "approved"].includes(stage)) ||
+      (lifecycleFilter === "pending" && isServiceRequestOpen(row) && ["submitted", "pending approval", "approved"].includes(stage)) ||
+      (lifecycleFilter === "closed" && !isServiceRequestOpen(row));
     const matchesAssignee = !assigneeFilter || (row.assigneeId ?? row.assignedToId) === assigneeFilter;
-    return matchesQueue && matchesLifecycle && matchesAssignee && matchesSmartSearch(search, [
+    const matchesDashboard = !dashboardFilter || (isServiceRequestOpen(row) &&
+      (dashboardFilter !== "overdue" || Boolean(row.fulfillmentDueAt && new Date(row.fulfillmentDueAt).getTime() <= Date.now())));
+    return matchesQueue && matchesLifecycle && matchesAssignee && matchesDashboard && matchesSmartSearch(search, [
       row.requestNumber, row.title, row.requesterName, row.requesterEmail,
       row.requesterPhone, row.requesterMobile,
       row.projectName, row.projectId,
@@ -352,7 +372,7 @@ export function ServiceRequestsPage() {
     enabled: Boolean(selectedId),
   });
   const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
-  const openRequests = requests.filter(row => !["Completed", "Rejected", "Cancelled"].includes(row.fulfillmentStage ?? row.fulfillmentStatus));
+  const openRequests = requests.filter(isServiceRequestOpen);
   const requestMetrics = [
     { label: "Total Open Requests", count: openRequests.length, icon: Ticket, color: "#2563eb" },
     { label: "Unassigned Queue", count: openRequests.filter(row => !(row as any).assigneeId && !(row as any).assignedToId).length, icon: UserX, color: "#d97706" },
@@ -370,9 +390,9 @@ export function ServiceRequestsPage() {
   };
   const requestStatusCounts = {
     all: requests.length,
-    active: requests.filter(row => !["completed", "rejected", "closed", "cancelled"].includes((row.fulfillmentStage ?? row.fulfillmentStatus).toLowerCase()) && row.approvalStatus !== "pending").length,
-    pending: requests.filter(row => row.approvalStatus === "pending").length,
-    closed: requests.filter(row => ["completed", "rejected", "closed", "cancelled"].includes((row.fulfillmentStage ?? row.fulfillmentStatus).toLowerCase())).length,
+    active: requests.filter(row => isServiceRequestOpen(row) && !["submitted", "pending approval", "approved"].includes(serviceRequestStage(row))).length,
+    pending: requests.filter(row => isServiceRequestOpen(row) && ["submitted", "pending approval", "approved"].includes(serviceRequestStage(row))).length,
+    closed: requests.filter(row => !isServiceRequestOpen(row)).length,
   };
   const selected = requests.find(request => request.id === selectedId);
   const selectedRequesterId = selected?.requesterId;
@@ -441,6 +461,7 @@ export function ServiceRequestsPage() {
   const canApproveCatalog = serviceApprovalRoles(user).length > 0;
   return <div className="space-y-5 p-6">
     <div className="flex flex-wrap items-center justify-between gap-3"><Header title="Request Tracker" description="Track request stages, approvals, and asset fulfillment." showAddButton={false} showSearch={false} /></div>
+    {dashboardFilter && <Button variant="outline" size="sm" onClick={() => setDashboardFilter("")}>{t(dashboardFilter === "overdue" ? "Overdue only" : "Open only")} · {t("Clear filter")}</Button>}
     <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">{requestMetrics.map(({ label, count, icon: Icon, color }) => <Card key={label} className="overflow-hidden border-l-4" style={{ borderLeftColor: color }}><CardContent className="flex items-center justify-between gap-3 p-4"><div><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold">{count}</p></div><Icon aria-hidden="true" className="h-5 w-5 shrink-0" style={{ color }} /></CardContent></Card>)}</div>
     <div className="space-y-2">
       <div className="flex flex-col gap-2 sm:flex-row">
@@ -453,14 +474,14 @@ export function ServiceRequestsPage() {
           { value: "assigned", label: "Assigned to Me", count: requestQueueCounts.assigned },
           ...(canViewAll ? [{ value: "all" as const, label: "All Requests", count: requestQueueCounts.all }] : []),
         ]} />
-        <QueuePills label="Service request status" value={lifecycleFilter} onChange={setLifecycleFilter} options={lifecycleOptions.map(option => ({ ...option, count: requestStatusCounts[option.value] }))} />
+        <QueuePills label="Service request status" value={lifecycleFilter} onChange={setLifecycleFilter} options={lifecycleOptions.map(option => ({ ...option, label: option.value === "pending" ? "Submitted / Awaiting Fulfillment" : option.label, count: requestStatusCounts[option.value] }))} />
       </div>
     </div>
     <Card className="overflow-hidden">{isLoading ? <p className="p-6 text-sm text-muted-foreground">Loading service requests…</p> : visibleRequests.length === 0 ? <div className="p-12 text-center"><h2 className="font-semibold">No service requests in this view</h2><p className="mt-1 text-sm text-muted-foreground">Try another queue or status filter.</p></div> :
       <Table><TableHeader><TableRow><TableHead>Request</TableHead><TableHead>Request Date</TableHead><TableHead>Target Completion</TableHead><TableHead>Completed</TableHead><TableHead>Catalog Item</TableHead><TableHead>Stage</TableHead><TableHead>Approval</TableHead><TableHead>Project</TableHead><TableHead>Assignment Group</TableHead><TableHead>Assignee</TableHead><TableHead>Cost</TableHead><TableHead>Requester</TableHead></TableRow></TableHeader>
         <TableBody>{visibleRequests.map(request => {
           const row = request as ServiceRequest & { projectName?: string; catalogItemName?: string; requesterName?: string; assigneeName?: string };
-          const stage = row.fulfillmentStage ?? ({ Submitted: "Submitted", Approved: "Approved", Fulfilling: "In Procurement", Completed: "Completed", Rejected: "Rejected" } as Record<string, string>)[row.fulfillmentStatus] ?? "Submitted";
+          const stage = serviceRequestStage(row).replace(/\b\w/g, character => character.toUpperCase());
           return <TableRow key={row.id} className="cursor-pointer" onClick={() => {
               setSelectedId(row.id); setAssignmentGroup(row.assignmentGroup ?? ""); setAssigneeId(row.assigneeId ?? row.assignedToId ?? ""); setSelectedAssetId(""); setFulfillmentLocationId(""); setClosureNote((row as any).closureNote ?? "");
           }}>

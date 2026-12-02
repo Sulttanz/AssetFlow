@@ -1,15 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import Header from "@/components/layout/header";
 import { useModules } from "@/hooks/use-modules";
 import {
   Ticket, Server, AlertTriangle, GitMerge, BriefcaseBusiness,
-  Clock, CheckCircle2, TrendingUp, TrendingDown,
-  Minus, ShieldCheck, RefreshCw, Zap, Calendar,
+  Clock, CheckCircle2, TrendingUp,
+  ShieldCheck, RefreshCw, Zap, Calendar,
   AlertCircle, PackageCheck, Wrench, BarChart3, Info,
-  Activity, Target, ArrowUp, ArrowDown,
+  Activity, Target,
 } from "lucide-react";
 import { format } from "date-fns";
 import { Link } from "wouter";
@@ -185,7 +184,7 @@ function KpiCard({
 }) {
   const { t } = useLanguage();
   return (
-    <div className="rounded-xl border bg-card p-4 flex flex-col gap-2">
+    <div className="group flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3 transition-[border-color,box-shadow] duration-150 hover:border-primary/35 hover:shadow-sm focus-within:border-primary/50">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-medium text-muted-foreground">{t(label)}</p>
         <div className="flex shrink-0 items-center gap-2">
@@ -276,117 +275,53 @@ export default function KpiDashboard() {
 
   return (
     <div className="flex-1 overflow-y-auto bg-background">
-      <Header
-        title={t("KPI Dashboard")}
-        description={t("Performance, targets and period comparisons across enabled domains.")}
-        showAddButton={false}
-      >
-        <div className="flex min-w-0 flex-col gap-2 text-start">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-muted-foreground">{t("Timeframe")}</span>
+      <Header title={t("KPI Dashboard")} showAddButton={false} compactTitleActions>
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-start" data-testid="kpi-filter-bar">
+          <span className="text-xs font-medium text-muted-foreground">{t("Timeframe")}</span>
           {([7, 30, 90] as const).map(days => <Button key={days} type="button" size="sm"
-            variant={days === timeframe ? "default" : "outline"} aria-pressed={days === timeframe}
+            className="h-9 px-3" variant={days === timeframe ? "default" : "outline"} aria-pressed={days === timeframe}
             onClick={() => setTimeframe(days)}>{days}d</Button>)}
-          <label className="flex min-h-11 items-center gap-2 text-xs">
+          <label className="flex min-h-9 items-center gap-2 rounded-md px-2 text-xs transition-colors hover:bg-accent">
             <input type="checkbox" checked={hideZeroRows} onChange={event => setHideZeroRows(event.target.checked)} />
             {t("Hide zero rows")}
           </label>
-          <label className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground">
+          <label className="flex min-h-9 items-center gap-2 text-xs text-muted-foreground">
             {t("Domain scope")}
             <select aria-label={t("Domain scope")} value={domainScope} onChange={event => setDomainScope(event.target.value)}
-              className="min-h-11 max-w-[240px] rounded-md border border-input bg-background px-2 text-foreground">
+              className="min-h-9 max-w-[240px] rounded-md border border-input bg-background px-2 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <option value="all">{t("All enabled domains")}</option>
               {domainOptions.filter(([, , enabled]) => enabled).map(([key, label]) =>
                 <option key={key} value={key}>{t(label)}</option>)}
             </select>
           </label>
-        <button
-          onClick={() => refetch()}
-          disabled={isFetching}
-          className="flex min-h-11 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? "animate-spin" : ""}`} />
-          {dataUpdatedAt ? `${t("Updated")} ${format(new Date(dataUpdatedAt), "h:mm a")}` : t("Refresh")}
-        </button>
-        </div>
-        <p className="text-xs text-muted-foreground">{t("KPI snapshot refreshes automatically every 60 seconds; use Refresh for an immediate update.")}</p>
-        <p className="text-xs text-muted-foreground">{t("Targets are suggested dashboard benchmarks, not configured organizational commitments. Snapshot metrics do not imply historical availability.")}</p>
-        <p className="text-xs text-muted-foreground">{t("Timeframe applies to incident/request resolutions, maintenance completion, and risk review events; inventory, financial, and open-queue KPIs are current snapshots.")}</p>
-        <p className="text-xs text-muted-foreground">{t("Hide zero rows affects breakdowns only, not totals or percentages.")}</p>
+          <button
+            type="button"
+            onClick={() => refetch()}
+            disabled={isFetching}
+            className="flex min-h-9 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+          >
+            <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+            {dataUpdatedAt ? `${t("Updated")} ${format(new Date(dataUpdatedAt), "h:mm a")}` : t("Refresh")}
+          </button>
         </div>
       </Header>
 
       <main className="p-3 space-y-4 sm:p-6 sm:space-y-6 text-start">
+        <details className="group rounded-lg border bg-card/70 px-3 py-2 text-xs text-muted-foreground">
+          <summary className="w-fit cursor-pointer rounded-sm font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            {t("How to read these KPIs")}
+          </summary>
+          <div className="grid gap-1.5 pt-3 leading-relaxed sm:grid-cols-2">
+            <p>{t("KPI snapshot refreshes automatically every 60 seconds; use Refresh for an immediate update.")}</p>
+            <p>{t("Targets are suggested dashboard benchmarks, not configured organizational commitments. Snapshot metrics do not imply historical availability.")}</p>
+            <p>{t("Timeframe applies to incident/request resolutions, maintenance completion, and risk review events; inventory, financial, and open-queue KPIs are current snapshots.")}</p>
+            <p>{t("Hide zero rows affects breakdowns only, not totals or percentages.")}</p>
+            <p>{t("For percentage metrics, the detail line shows the measured numerator and denominator when available; — means no eligible sample.")}</p>
+          </div>
+        </details>
         {isError && <p role="status" className="rounded-lg border border-amber-500/30 p-3 text-sm">{t(kpi
           ? "Showing the last loaded snapshot. Refresh failed; retrying automatically."
           : "We could not retrieve the current operational snapshot. Try again in a moment.")}</p>}
-
-        {/* ── Headline row ───────────────────────────────────────────────── */}
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4">
-          {showDomain("itsm") && itsmEnabled && <KpiCard
-            icon={Ticket}
-             label="Open incidents"
-             value={kpi?.incidents.open ?? null}
-            accent="bg-blue-50 text-blue-600"
-            loading={isLoading}
-             sub="Current backlog · all creation dates"
-          />}
-           <KpiCard icon={Activity} label="Users active now" value={kpi?.presence?.activeUsersNow ?? null}
-             loading={isLoading} sub={kpi?.presence?.available === false ? "Session count temporarily unavailable."
-               : "Unique signed-in users with an unexpired session; separate from Active employees."} />
-            {showDomain("assets") && assetEnabled && <KpiCard
-            icon={Server}
-            label="Asset Utilization"
-            value={kpi ? `${kpi.assets.utilization}%` : null}
-            accent="bg-green-50 text-green-600"
-            loading={isLoading}
-            valueClass={statusColor(kpi?.assets.utilization ?? null, { good: 60, warn: 40 })}
-             sub={kpi ? `${kpi.assets.byStatus.assigned} / ${kpi.assets.utilizationDenominator} · ${t("In-service assets assigned")}` : undefined}
-           />}
-          {showDomain("itsm") && itsmEnabled && (
-            <KpiCard
-              icon={AlertTriangle}
-              label="Unresolved problems"
-              value={kpi?.problems.unresolved ?? null}
-              accent="bg-orange-50 text-orange-600"
-              loading={isLoading}
-              valueClass={kpi?.problems.unresolved ? (kpi.problems.unresolved > 3 ? "text-red-500" : "text-amber-500") : "text-green-600"}
-               sub="Current total · all dates"
-            />
-          )}
-          {showDomain("itsm") && itsmEnabled && (
-            <KpiCard
-              icon={GitMerge}
-              label="Change Success Rate"
-              value={kpi?.changes.successRate !== null && kpi?.changes.successRate !== undefined ? `${kpi.changes.successRate}%` : null}
-              accent="bg-purple-50 text-purple-600"
-              loading={isLoading}
-              valueClass={statusColor(kpi?.changes.successRate ?? null, { good: 90, warn: 75 })}
-               sub="Completed / completed plus failed · all time"
-            />
-          )}
-           {showDomain("operations") && !itsmEnabled && assetEnabled && (
-            <KpiCard
-              icon={Wrench}
-              label="In Maintenance"
-              value={kpi?.assets.inMaintenance ?? null}
-              accent="bg-amber-50 text-amber-600"
-              loading={isLoading}
-              sub="Assets currently in maintenance"
-            />
-          )}
-           {showDomain("assets") && !itsmEnabled && assetEnabled && (
-            <KpiCard
-              icon={AlertCircle}
-              label="Warranty Expiring (90d)"
-              value={kpi?.assets.expiringWarranty90 ?? null}
-              accent="bg-red-50 text-red-600"
-              loading={isLoading}
-              valueClass={kpi?.assets.expiringWarranty90 ? "text-red-500" : "text-green-600"}
-              sub={kpi?.assets.expiringWarranty30 ? `${kpi.assets.expiringWarranty30} expiring in 30 days` : "None in 30 days"}
-            />
-          )}
-        </div>
 
         {/* ── Tickets section ────────────────────────────────────────────── */}
         {itsmEnabled && showDomain("itsm") && (
@@ -440,7 +375,7 @@ export default function KpiDashboard() {
                 loading={isLoading}
                  sub={<span>{t("Resolved within SLA target")}: {kpi?.incidents.slaMet ?? 0} / {kpi?.incidents.slaEligible ?? 0}</span>}
               />
-              <div className="rounded-xl border bg-card p-4 flex flex-col gap-2">
+              <div className="rounded-lg border bg-card p-3 flex flex-col gap-2">
                  <p className="text-xs font-medium text-muted-foreground">{t("Open incidents by priority")}</p>
                 {isLoading ? <Skeleton className="h-20 w-full" /> : (
                   <div className="space-y-1.5 mt-1">
@@ -488,7 +423,7 @@ export default function KpiDashboard() {
         {/* ── Assets section ─────────────────────────────────────────────── */}
           {assetEnabled && showDomain("assets") && <div role="region" aria-label={t("Asset KPIs")} className="rounded-xl border overflow-hidden">
           <SectionHeader icon={Server} title="Asset KPIs" color="bg-green-50 text-green-800 border-b" href="/assets" />
-          <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="p-3 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
             <KpiCard
               icon={Target}
               label="Total Assets"
@@ -505,6 +440,7 @@ export default function KpiDashboard() {
               loading={isLoading}
               sub={
                 <div>
+                  <p>{kpi?.assets.byStatus.assigned ?? 0} / {kpi?.assets.utilizationDenominator ?? 0} · {t("In-service assets assigned")}</p>
                   <ProgressBar
                     value={kpi?.assets.utilization ?? 0}
                     max={100}
@@ -579,7 +515,7 @@ export default function KpiDashboard() {
         {itsmEnabled && showDomain("itsm") && (
           <div role="region" aria-label={t("Problem KPIs")} className="rounded-xl border overflow-hidden">
             <SectionHeader icon={AlertTriangle} title="Problem KPIs" color="bg-orange-50 text-orange-800 border-b" href="/problems" />
-            <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="p-3 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
               <KpiCard
                 icon={AlertTriangle}
                 label="Open Problems"
@@ -775,7 +711,7 @@ export default function KpiDashboard() {
                         max={100}
                         color={(kpi.changes.successRate ?? 0) >= 90 ? "bg-green-500" : (kpi.changes.successRate ?? 0) >= 75 ? "bg-amber-400" : "bg-red-500"}
                       />
-                       <p className="mt-1">{t("Completed / completed plus failed · all time")}</p>
+                        <p className="mt-1">{t("Completed")} {kpi.changes.byStatus.completed ?? 0} / {(kpi.changes.byStatus.completed ?? 0) + (kpi.changes.byStatus.failed ?? 0)} · {t("All time")}</p>
                     </div>
                   ) : undefined
                 }
