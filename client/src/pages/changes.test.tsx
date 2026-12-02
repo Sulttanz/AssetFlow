@@ -881,19 +881,24 @@ describe("change detail CAB approvals", () => {
     const freshUsers = [
       cachedUsers[0],
       { id: "fresh-reviewer", username: "fresh", firstName: "Fresh", lastName: "Reviewer", isActive: true },
+      { id: "disabled-reviewer", username: "disabled", firstName: "Disabled", lastName: "Reviewer", isActive: false },
     ];
     // Freeze background polling, not React Query's notification timeouts.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { user, panel } = await openApprovals([], [], [], [], cachedUsers);
     let userListRequests = 0;
     let rejectInitialUserListRequest!: (error: Error) => void;
-    let resolveRetry!: (response: unknown) => void;
+    let rejectFirstRetry!: (error: Error) => void;
+    let resolveSecondRetry!: (response: unknown) => void;
     const initialRequest = new Promise((_, reject) => { rejectInitialUserListRequest = reject; });
-    const retryRequest = new Promise(resolve => { resolveRetry = resolve; });
+    const firstRetryRequest = new Promise((_, reject) => { rejectFirstRetry = reject; });
+    const secondRetryRequest = new Promise(resolve => { resolveSecondRetry = resolve; });
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       if (url === "/api/users") {
         userListRequests++;
-        return userListRequests === 1 ? initialRequest : retryRequest;
+        if (userListRequests === 1) return initialRequest;
+        if (userListRequests === 2) return firstRetryRequest;
+        return secondRetryRequest;
       }
       if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) };
       if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] };
@@ -911,6 +916,7 @@ describe("change detail CAB approvals", () => {
     expect(userListRequests).toBe(1); // No automatic retry/backoff.
     expect(queryClient.getQueryData<UserSummaryFixture[]>(["/api/users"])?.some(account => account.id === "reviewer" && account.isActive)).toBe(true);
     expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
+    expect((within(panel).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
     const addButton = within(panel).getByText("Add Approver").closest("button") as HTMLButtonElement;
     expect(addButton.disabled).toBe(true);
 
@@ -918,14 +924,29 @@ describe("change detail CAB approvals", () => {
     expect(await within(panel).findByText("Refreshing account eligibility…")).toBeTruthy();
     expect(userListRequests).toBe(2);
     expect(addButton.disabled).toBe(true);
+    await act(async () => { rejectFirstRetry(new Error("Temporary user-list failure")); });
+    expect(await within(panel).findByText("Could not refresh account eligibility. No users are available until a refresh succeeds.")).toBeTruthy();
+    expect(userListRequests).toBe(2);
+    expect(queryClient.getQueryData<UserSummaryFixture[]>(["/api/users"])?.some(account => account.id === "reviewer" && account.isActive)).toBe(true);
+    expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
     expect(screen.queryByRole("option", { name: "Fresh Reviewer" })).toBeNull();
-    await act(async () => { resolveRetry({ ok: true, json: async () => freshUsers }); });
+    expect((within(panel).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(addButton.disabled).toBe(true);
+
+    fireEvent.click(within(panel).getByText("Retry").closest("button")!);
+    expect(await within(panel).findByText("Refreshing account eligibility…")).toBeTruthy();
+    expect(userListRequests).toBe(3);
+    expect(addButton.disabled).toBe(true);
+    expect(screen.queryByRole("option", { name: "Fresh Reviewer" })).toBeNull();
+    await act(async () => { resolveSecondRetry({ ok: true, json: async () => freshUsers }); });
 
     expect(await screen.findByRole("option", { name: "Fresh Reviewer" })).toBeTruthy();
+    expect(within(panel).queryByText("Could not refresh account eligibility. No users are available until a refresh succeeds.")).toBeNull();
     expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Disabled Reviewer" })).toBeNull();
     fireEvent.click(screen.getByRole("option", { name: "Fresh Reviewer" }));
     expect(addButton.disabled).toBe(false);
-    expect(userListRequests).toBe(2);
+    expect(userListRequests).toBe(3);
   });
 
   it("removes a disabled account from an open picker and disables its selected assignment", async () => {
