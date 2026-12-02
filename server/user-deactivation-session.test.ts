@@ -2,6 +2,7 @@
 import express from "express";
 import type { Server } from "node:http";
 import session from "express-session";
+import { createHmac } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const authTestState = vi.hoisted(() => ({
@@ -24,9 +25,10 @@ const authTestState = vi.hoisted(() => ({
     if (!sql.includes('DELETE FROM "sessions"')) throw new Error("Unexpected database query");
     if (authTestState.sessionDeleteError) throw authTestState.sessionDeleteError;
     const userId = values[0];
+    const excludedSessionId = values[1];
     let rowCount = 0;
     for (const [id, savedSession] of authTestState.sessions) {
-      if (savedSession.passport?.user === userId) {
+      if (savedSession.passport?.user === userId && (!excludedSessionId || id !== excludedSessionId)) {
         authTestState.sessions.delete(id);
         rowCount++;
       }
@@ -253,6 +255,20 @@ describe("user deactivation session revocation", () => {
     return cookie!;
   }
 
+  function addSecondSession(cookie: string): string {
+    const signedCookie = decodeURIComponent(cookie.slice("connect.sid=".length));
+    const currentSessionId = signedCookie.slice(2, signedCookie.lastIndexOf("."));
+    const currentSession = authTestState.sessions.get(currentSessionId);
+    if (!currentSession) throw new Error("Expected the signed-in session to be stored");
+    const secondSessionId = `additional-${currentSessionId}`;
+    authTestState.sessions.set(secondSessionId, structuredClone(currentSession));
+    const signature = createHmac("sha256", process.env.SESSION_SECRET!)
+      .update(secondSessionId)
+      .digest("base64")
+      .replace(/=+$/, "");
+    return `connect.sid=${encodeURIComponent(`s:${secondSessionId}.${signature}`)}`;
+  }
+
   async function setAccountActive(cookie: string, isActive: boolean) {
     return fetch(`${baseUrl}/api/users/target`, {
       method: "PUT",
@@ -286,6 +302,93 @@ describe("user deactivation session revocation", () => {
 
     const freshSession = await signIn("target");
     expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: freshSession } })).status).toBe(200);
+  });
+
+  it("ends only the other sessions for the signed-in user after a password change", async () => {
+    const currentSession = await signIn("target");
+    const otherTargetSession = addSecondSession(currentSession);
+    const otherUserSession = await signIn("other");
+    for (const cookie of [currentSession, otherTargetSession, otherUserSession]) {
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie } })).status).toBe(200);
+    }
+
+    const changed = await fetch(`${baseUrl}/api/profile/password`, {
+      method: "POST",
+      headers: { cookie: currentSession, "content-type": "application/json" },
+      body: JSON.stringify({
+        currentPassword: "correct horse battery staple",
+        newPassword: "New-correct-horse-battery-123!",
+      }),
+    });
+    expect(changed.status).toBe(200);
+    expect(await changed.json()).toEqual({ success: true });
+
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: currentSession } })).status).toBe(200);
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: otherTargetSession } })).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: otherUserSession } })).status).toBe(200);
+
+    const targetSessions = Array.from(authTestState.sessions.entries())
+      .filter(([, saved]) => saved.passport?.user === "target");
+    expect(targetSessions).toHaveLength(1);
+    expect(targetSessions[0][1].loginStamp).toBeTruthy();
+    const currentSessionId = decodeURIComponent(currentSession.slice("connect.sid=".length))
+      .slice(2)
+      .split(".")[0];
+    expect(targetSessions[0][0]).toBe(currentSessionId);
+    expect(authTestState.query).toHaveBeenCalledWith(
+      expect.stringContaining('AND sid <> $2'),
+      ["target", currentSessionId],
+    );
+    const passwordChangeClient = authTestState.clients
+      .filter(client => client.query.mock.calls.some(([sql, values]) =>
+        sql.includes("pg_advisory_lock(") && values[0] === "user-session:target"))
+      .at(-1)!;
+    expect(passwordChangeClient.query).toHaveBeenCalledWith(
+      "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+      ["user-session:target"],
+    );
+    expect(passwordChangeClient.query).toHaveBeenCalledWith(
+      "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+      ["user-session:target"],
+    );
+    expect(passwordChangeClient.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a login verified with the old password before the password change", async () => {
+    const currentSession = await signIn("target");
+    let lookupStarted!: () => void;
+    const lookupReached = new Promise<void>(resolve => { lookupStarted = resolve; });
+    let resumeLookup!: () => void;
+    const lookupGate = new Promise<void>(resolve => { resumeLookup = resolve; });
+    authTestState.lookupGate = {
+      username: "target",
+      entered: lookupStarted,
+      wait: lookupGate,
+    };
+
+    const pendingLogin = fetch(`${baseUrl}/api/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "target", password: "correct horse battery staple" }),
+    });
+    await lookupReached;
+
+    const changed = await fetch(`${baseUrl}/api/profile/password`, {
+      method: "POST",
+      headers: { cookie: currentSession, "content-type": "application/json" },
+      body: JSON.stringify({
+        currentPassword: "correct horse battery staple",
+        newPassword: "New-correct-horse-battery-123!",
+      }),
+    });
+    expect(changed.status).toBe(200);
+
+    authTestState.lookupGate = null;
+    resumeLookup();
+    expect((await pendingLogin).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: currentSession } })).status).toBe(200);
+    expect(Array.from(authTestState.sessions.values())
+      .filter(saved => saved.passport?.user === "target")).toHaveLength(1);
   });
 
   it("keeps the account active and its session valid when stored sessions cannot be revoked", async () => {

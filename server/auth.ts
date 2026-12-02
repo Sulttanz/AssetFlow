@@ -179,6 +179,14 @@ export function setupAuth(app: Express) {
           res.status(401).json({ error: "Account is inactive" });
           return;
         }
+        // Password changes use this same lock. Recheck the credential after
+        // acquiring it so a login verified with an old password cannot create
+        // a session after the password change has completed.
+        if (typeof req.body?.password !== "string" ||
+            !await comparePasswords(req.body.password, currentUser.password)) {
+          res.status(401).json({ error: "Invalid username or password" });
+          return;
+        }
 
         // Serialize invalidation and persistence with both concurrent logins
         // and account deactivation; the new session is the only one retained.
@@ -269,6 +277,15 @@ export async function invalidateUserSessions(userId: string): Promise<void> {
   await pool.query(
     `DELETE FROM "sessions" WHERE sess::jsonb->'passport'->>'user' = $1`,
     [userId],
+  );
+}
+
+export async function invalidateOtherUserSessions(userId: string, currentSessionId: string): Promise<void> {
+  await pool.query(
+    `DELETE FROM "sessions"
+     WHERE sess::jsonb->'passport'->>'user' = $1
+       AND sid <> $2`,
+    [userId, currentSessionId],
   );
 }
 

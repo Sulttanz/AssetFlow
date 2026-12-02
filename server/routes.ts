@@ -10,7 +10,7 @@ import { getBlackoutOverlapDates } from "@shared/change-blackout";
 import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
 import { createServer, type Server } from "http";
 import { storage, computeTicketSlaDates } from "./storage";
-import { setupAuth, requireAuth, requirePermission, requireAnyPermission, hashPassword, comparePasswords, cabStreamHasAccess, cabStreamHasActiveAccount, invalidateUserSessions, withUserSessionLock } from "./auth";
+import { setupAuth, requireAuth, requirePermission, requireAnyPermission, hashPassword, comparePasswords, cabStreamHasAccess, cabStreamHasActiveAccount, invalidateUserSessions, invalidateOtherUserSessions, withUserSessionLock } from "./auth";
 import { registerSystemClearDataRoute } from "./system-clear-data-route";
 import multer from "multer";
 import { deleteStoredFile, persistUploadedFile, sendStoredFile } from "./file-storage";
@@ -946,14 +946,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
         changeReportPageSize: updated.changeReportPageSize ?? null,
       };
     },
-    changePassword: async (userId, currentPassword, newPassword) => {
-      const user = await storage.getUser(userId);
-      if (!user) return "not_found";
-      if (!await comparePasswords(currentPassword, user.password)) return "invalid_current_password";
-      const password = await hashPassword(newPassword);
-      const updated = await storage.updateUser(userId, { password });
-      return updated ? "changed" : "not_found";
-    },
+    changePassword: async (userId, currentPassword, newPassword, currentSessionId, currentSession) =>
+      withUserSessionLock(userId, async () => {
+        const user = await storage.getUser(userId);
+        if (!user) return "not_found";
+        if (!await comparePasswords(currentPassword, user.password)) return "invalid_current_password";
+        const password = await hashPassword(newPassword);
+        // A new marker makes sessions that were already handling requests
+        // fail authentication if they attempt to save themselves after cleanup.
+        const lastLogin = new Date(Math.max(
+          Date.now(),
+          (user.lastLogin ? new Date(user.lastLogin).getTime() : 0) + 1,
+        ));
+        const updated = await storage.updateUser(userId, { password, lastLogin });
+        if (!updated) return "not_found";
+        currentSession.loginStamp = lastLogin.toISOString();
+        await invalidateOtherUserSessions(userId, currentSessionId);
+        return "changed";
+      }),
     auditProfileUpdate: async (req, before, after) => {
       const fields = (profile: typeof before) => ({
         firstName: profile.firstName,

@@ -67,6 +67,8 @@ export type ProfileRouteServices = {
     userId: string,
     currentPassword: string,
     newPassword: string,
+    currentSessionId: string,
+    currentSession: { loginStamp?: string },
   ) => Promise<ProfilePasswordChangeResult>;
   auditProfileUpdate?: (
     request: any,
@@ -221,6 +223,8 @@ export function registerProfileRoutes(
         userId,
         parsed.data.currentPassword,
         parsed.data.newPassword,
+        req.sessionID,
+        req.session,
       );
       if (result === "not_found") return res.status(404).json({ message: "Account not found" });
       if (result === "invalid_current_password") {
