@@ -3999,6 +3999,31 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       const [missingAudit] = await db.select().from(auditLogs).where(eq(auditLogs.recordId, approvalId));
       expect(missingAudit).toBeUndefined();
       expect(await storage.getChangeApprovals(changeId)).toHaveLength(1);
+
+      await appPool.query("DROP TRIGGER reject_cab_removal_audit ON audit_logs");
+      const retryResponse = await fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
+        method: "DELETE",
+        headers: { "x-test-user": managerId },
+      });
+      expect(retryResponse.status).toBe(200);
+      expect(await retryResponse.json()).toEqual({ success: true });
+
+      const [removedAssignment] = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.id, approvalId));
+      expect(removedAssignment).toMatchObject({
+        id: approvalId,
+        removedById: managerId,
+      });
+      expect(removedAssignment.removedAt).toBeInstanceOf(Date);
+      expect(await storage.getChangeApprovals(changeId)).toHaveLength(0);
+      const removalAudits = await db.select().from(auditLogs).where(eq(auditLogs.recordId, approvalId));
+      expect(removalAudits).toHaveLength(1);
+      expect(removalAudits[0]).toMatchObject({
+        action: "DELETE",
+        tableName: "change_approvals",
+        recordId: approvalId,
+        userId: managerId,
+      });
     } finally {
       await appPool.query("DROP TRIGGER IF EXISTS reject_cab_removal_audit ON audit_logs");
       await appPool.query("DROP FUNCTION IF EXISTS reject_cab_removal_audit()");
