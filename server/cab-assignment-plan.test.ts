@@ -239,6 +239,7 @@ describe("CAB assignment history lookup index", () => {
           const historySizes = [8_000, 64_000, 450_000];
           const lookupRounds = 25;
           const report: {
+            distribution: "spread" | "concentrated";
             historySize: number;
             matchingRows: number;
             indexBytes: number;
@@ -247,153 +248,168 @@ describe("CAB assignment history lookup index", () => {
           }[] = [];
 
           for (const historySize of historySizes) {
-            const withIndexTable = "cab_assignment_benchmark_with_index";
-            const withoutIndexTable = "cab_assignment_benchmark_without_index";
-            await client.query(`
-              DROP TABLE IF EXISTS ${withIndexTable}, ${withoutIndexTable};
-              CREATE TABLE ${withIndexTable} (
-                id varchar NOT NULL,
-                change_id varchar NOT NULL,
-                original_approver_id varchar NOT NULL,
-                removed_at timestamp
-              );
-              CREATE TABLE ${withoutIndexTable} (
-                id varchar NOT NULL,
-                change_id varchar NOT NULL,
-                original_approver_id varchar NOT NULL,
-                removed_at timestamp
-              );
-            `);
-
-            for (const table of [withIndexTable, withoutIndexTable]) {
+            for (const distribution of ["spread", "concentrated"] as const) {
+              const withIndexTable = "cab_assignment_benchmark_with_index";
+              const withoutIndexTable = "cab_assignment_benchmark_without_index";
               await client.query(`
-                INSERT INTO ${table} (id, change_id, original_approver_id, removed_at)
-                SELECT
-                  'approval-' || approval_no,
-                  'change-' || (((approval_no - 1) / 4) + 1),
-                  'approver-' || (approval_no % 256),
-                  CASE WHEN approval_no % 19 = 0 THEN TIMESTAMP '2026-01-01 00:00:00' ELSE NULL END
-                FROM generate_series(1, $1::int) AS approval_rows(approval_no);
-              `, [historySize]);
-              // Duplicate historical assignments remain valid audit rows.
-              await client.query(`
-                INSERT INTO ${table} (id, change_id, original_approver_id, removed_at)
-                VALUES (
-                  'historical-duplicate',
-                  'change-' || ((($1 - 1) / 4) + 1),
-                  'approver-' || ($1 % 256),
-                  TIMESTAMP '2026-01-01 00:00:00'
+                DROP TABLE IF EXISTS ${withIndexTable}, ${withoutIndexTable};
+                CREATE TABLE ${withIndexTable} (
+                  id varchar NOT NULL,
+                  change_id varchar NOT NULL,
+                  original_approver_id varchar NOT NULL,
+                  removed_at timestamp
                 );
-              `, [historySize]);
-            }
+                CREATE TABLE ${withoutIndexTable} (
+                  id varchar NOT NULL,
+                  change_id varchar NOT NULL,
+                  original_approver_id varchar NOT NULL,
+                  removed_at timestamp
+                );
+              `);
 
-            await client.query(`
-              CREATE INDEX cab_assignment_benchmark_lookup_idx
-                ON ${withIndexTable} (change_id, original_approver_id);
-              ANALYZE ${withIndexTable};
-              ANALYZE ${withoutIndexTable};
-            `);
-
-            const changeId = `change-${Math.ceil(historySize / 4)}`;
-            const approverId = `approver-${historySize % 256}`;
-            const lookupSql = (table: string) => `
-              SELECT id, removed_at
-              FROM ${table}
-              WHERE change_id = $1 AND original_approver_id = $2
-            `;
-
-            const compareRows = async (table: string) => {
-              const result = await client.query(lookupSql(table), [changeId, approverId]);
-              return result.rows
-                .map(row => ({
-                  id: String(row.id),
-                  removedAt: row.removed_at === null
-                    ? null
-                    : new Date(row.removed_at).toISOString(),
-                }))
-                .sort((left, right) => left.id.localeCompare(right.id));
-            };
-
-            const indexedRows = await compareRows(withIndexTable);
-            const unindexedRows = await compareRows(withoutIndexTable);
-            expect(indexedRows).toEqual(unindexedRows);
-            expect(indexedRows.map(row => row.id)).toEqual([
-              `approval-${historySize}`,
-              "historical-duplicate",
-            ].sort((left, right) => left.localeCompare(right)));
-
-            const explain = async (table: string) => {
-              const result = await client.query(
-                `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${lookupSql(table)}`,
-                [changeId, approverId],
-              );
-              const json = result.rows[0]?.["QUERY PLAN"] as unknown;
-              const [plan] = typeof json === "string"
-                ? JSON.parse(json) as { Plan: PlanNode }[]
-                : json as { Plan: PlanNode }[];
-              return flattenPlan(plan.Plan);
-            };
-            const indexedPlan = await explain(withIndexTable);
-            const unindexedPlan = await explain(withoutIndexTable);
-            expect(indexedPlan.some(node =>
-              node["Index Name"] === "cab_assignment_benchmark_lookup_idx" &&
-              ["Index Scan", "Bitmap Index Scan"].includes(node["Node Type"]),
-            )).toBe(true);
-            expect(unindexedPlan.some(node =>
-              node["Node Type"] === "Seq Scan" &&
-              node["Relation Name"] === withoutIndexTable,
-            )).toBe(true);
-
-            const sizeResult = await client.query(
-              "SELECT pg_relation_size($1::regclass)::bigint AS index_bytes",
-              ["cab_assignment_benchmark_lookup_idx"],
-            );
-            const indexBytes = Number(sizeResult.rows[0]?.index_bytes);
-            expect(indexBytes).toBeGreaterThan(0);
-
-            const elapsedSamples: Record<"withIndex" | "withoutIndex", number[]> = {
-              withIndex: [],
-              withoutIndex: [],
-            };
-            const tables = {
-              withIndex: withIndexTable,
-              withoutIndex: withoutIndexTable,
-            } as const;
-            for (let round = 0; round < lookupRounds + 3; round += 1) {
-              const order = round % 2 === 0
-                ? ["withIndex", "withoutIndex"] as const
-                : ["withoutIndex", "withIndex"] as const;
-              for (const scenario of order) {
-                const startedAt = performance.now();
-                const result = await client.query(lookupSql(tables[scenario]), [changeId, approverId]);
-                const elapsedMs = performance.now() - startedAt;
-                expect(result.rowCount).toBe(indexedRows.length);
-                if (round >= 3) elapsedSamples[scenario].push(elapsedMs);
+              for (const table of [withIndexTable, withoutIndexTable]) {
+                await client.query(`
+                  INSERT INTO ${table} (id, change_id, original_approver_id, removed_at)
+                  SELECT
+                    'approval-' || approval_no,
+                    CASE
+                      WHEN $2 = 'concentrated' AND approval_no <= (($1::int * 9) / 10)
+                        THEN 'change-1'
+                      WHEN $2 = 'concentrated'
+                        THEN 'change-' || ((((approval_no - (($1::int * 9) / 10) - 1) / 4) + 2))
+                      ELSE 'change-' || (((approval_no - 1) / 4) + 1)
+                    END,
+                    'approver-' || (approval_no % 256),
+                    CASE WHEN approval_no % 19 = 0 THEN TIMESTAMP '2026-01-01 00:00:00' ELSE NULL END
+                  FROM generate_series(1, $1::int) AS approval_rows(approval_no);
+                `, [historySize, distribution]);
               }
-            }
 
-            const median = (values: number[]) => {
-              const ordered = [...values].sort((left, right) => left - right);
-              return ordered[Math.floor(ordered.length / 2)];
-            };
-            const withIndexTotal = elapsedSamples.withIndex.reduce((sum, value) => sum + value, 0);
-            const withoutIndexTotal = elapsedSamples.withoutIndex.reduce((sum, value) => sum + value, 0);
-            report.push({
-              historySize,
-              matchingRows: indexedRows.length,
-              indexBytes,
-              withIndex: {
-                medianMsPerLookup: median(elapsedSamples.withIndex),
-                totalElapsedMs: withIndexTotal,
-              },
-              withoutIndex: {
-                medianMsPerLookup: median(elapsedSamples.withoutIndex),
-                totalElapsedMs: withoutIndexTotal,
-              },
-            });
+              const changeId = distribution === "spread"
+                ? `change-${Math.ceil(historySize / 4)}`
+                : "change-1";
+              const approverId = distribution === "spread"
+                ? `approver-${historySize % 256}`
+                : "approver-1";
+              const duplicateBaseId = distribution === "spread"
+                ? `approval-${historySize}`
+                : "approval-1";
+
+              // Keep duplicate historical assignments legal and searchable for both distributions.
+              for (const table of [withIndexTable, withoutIndexTable]) {
+                await client.query(`
+                  INSERT INTO ${table} (id, change_id, original_approver_id, removed_at)
+                  VALUES ('historical-duplicate', $1, $2, TIMESTAMP '2026-01-01 00:00:00')
+                `, [changeId, approverId]);
+              }
+
+              await client.query(`
+                CREATE INDEX cab_assignment_benchmark_lookup_idx
+                  ON ${withIndexTable} (change_id, original_approver_id);
+                ANALYZE ${withIndexTable};
+                ANALYZE ${withoutIndexTable};
+              `);
+
+              const lookupSql = (table: string) => `
+                SELECT id, removed_at
+                FROM ${table}
+                WHERE change_id = $1 AND original_approver_id = $2
+              `;
+
+              const compareRows = async (table: string) => {
+                const result = await client.query(lookupSql(table), [changeId, approverId]);
+                return result.rows
+                  .map(row => ({
+                    id: String(row.id),
+                    removedAt: row.removed_at === null
+                      ? null
+                      : new Date(row.removed_at).toISOString(),
+                  }))
+                  .sort((left, right) => left.id.localeCompare(right.id));
+              };
+
+              const indexedRows = await compareRows(withIndexTable);
+              const unindexedRows = await compareRows(withoutIndexTable);
+              const resultIds = indexedRows.map(row => row.id);
+              expect(indexedRows).toEqual(unindexedRows);
+              expect(resultIds).toContain(duplicateBaseId);
+              expect(resultIds).toContain("historical-duplicate");
+              expect(resultIds.length).toBeGreaterThanOrEqual(2);
+
+              const explain = async (table: string) => {
+                const result = await client.query(
+                  `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${lookupSql(table)}`,
+                  [changeId, approverId],
+                );
+                const json = result.rows[0]?.["QUERY PLAN"] as unknown;
+                const [plan] = typeof json === "string"
+                  ? JSON.parse(json) as { Plan: PlanNode }[]
+                  : json as { Plan: PlanNode }[];
+                return flattenPlan(plan.Plan);
+              };
+              const indexedPlan = await explain(withIndexTable);
+              const unindexedPlan = await explain(withoutIndexTable);
+              expect(indexedPlan.some(node =>
+                node["Index Name"] === "cab_assignment_benchmark_lookup_idx" &&
+                ["Index Scan", "Bitmap Index Scan"].includes(node["Node Type"]),
+              )).toBe(true);
+              expect(unindexedPlan.some(node =>
+                node["Node Type"] === "Seq Scan" &&
+                node["Relation Name"] === withoutIndexTable,
+              )).toBe(true);
+
+              const sizeResult = await client.query(
+                "SELECT pg_relation_size($1::regclass)::bigint AS index_bytes",
+                ["cab_assignment_benchmark_lookup_idx"],
+              );
+              const indexBytes = Number(sizeResult.rows[0]?.index_bytes);
+              expect(indexBytes).toBeGreaterThan(0);
+
+              const elapsedSamples: Record<"withIndex" | "withoutIndex", number[]> = {
+                withIndex: [],
+                withoutIndex: [],
+              };
+              const tables = {
+                withIndex: withIndexTable,
+                withoutIndex: withoutIndexTable,
+              } as const;
+              for (let round = 0; round < lookupRounds + 3; round += 1) {
+                const order = round % 2 === 0
+                  ? ["withIndex", "withoutIndex"] as const
+                  : ["withoutIndex", "withIndex"] as const;
+                for (const scenario of order) {
+                  const startedAt = performance.now();
+                  const result = await client.query(lookupSql(tables[scenario]), [changeId, approverId]);
+                  const elapsedMs = performance.now() - startedAt;
+                  expect(result.rowCount).toBe(indexedRows.length);
+                  if (round >= 3) elapsedSamples[scenario].push(elapsedMs);
+                }
+              }
+
+              const median = (values: number[]) => {
+                const ordered = [...values].sort((left, right) => left - right);
+                return ordered[Math.floor(ordered.length / 2)];
+              };
+              const withIndexTotal = elapsedSamples.withIndex.reduce((sum, value) => sum + value, 0);
+              const withoutIndexTotal = elapsedSamples.withoutIndex.reduce((sum, value) => sum + value, 0);
+              report.push({
+                distribution,
+                historySize,
+                matchingRows: indexedRows.length,
+                indexBytes,
+                withIndex: {
+                  medianMsPerLookup: median(elapsedSamples.withIndex),
+                  totalElapsedMs: withIndexTotal,
+                },
+                withoutIndex: {
+                  medianMsPerLookup: median(elapsedSamples.withoutIndex),
+                  totalElapsedMs: withoutIndexTotal,
+                },
+              });
+            }
           }
 
-          console.info("CAB assignment history lookup benchmark", JSON.stringify({
+          console.info("CAB assignment history lookup benchmark by distribution", JSON.stringify({
             lookupRounds,
             workloads: report,
           }));
