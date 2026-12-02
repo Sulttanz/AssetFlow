@@ -75,6 +75,7 @@ import { registerItComponentsComplianceRoutes } from "./it-components-compliance
 import { registerComplianceControlCoverageReportRoute } from "./compliance-control-coverage-report";
 import { registerDataMigrationRoutes } from "./data-migration-center";
 import { registerProjectManagementRoutes } from "./project-management";
+import { getProjectRiskReviewAlerts } from "./project-workspace";
 import { IncidentTransitionError, transitionIncident } from "./incident-lifecycle";
 import { registerPersonnelReportRoute } from "./personnel-report";
 import { resolveIncidentContractContext } from "./incident-contract-resolution";
@@ -6188,8 +6189,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const in90Days = new Date(today); in90Days.setDate(today.getDate() + 90);
       const in30Days = new Date(today); in30Days.setDate(today.getDate() + 30);
       const currentUserId = (req.user as any).id;
-      const [assetEnabled, itsmEnabled] = await Promise.all([
-        isFeatureEnabled("asset_management"), isFeatureEnabled("itsm"),
+      const [assetEnabled, itsmEnabled, projectsEnabled] = await Promise.all([
+        isFeatureEnabled("asset_management"), isFeatureEnabled("itsm"), isFeatureEnabled("project_management"),
       ]);
       const currentUserPermissions = assetEnabled || itsmEnabled
         ? await storage.getUserPermissions(currentUserId)
@@ -6206,7 +6207,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         itsmEnabled ? storage.getPendingCabAlertChanges(currentUserId) : [],
         canManageChanges ? storage.getDisabledCabAlertChanges() : [],
       ]);
-      const [renewalNotifications, incidentSlaNotifications, accountSecurityNotifications] = await Promise.all([
+      const [renewalNotifications, incidentSlaNotifications, accountSecurityNotifications, riskReviewAlerts] = await Promise.all([
         assetEnabled
           ? db.select().from(systemNotifications).where(and(
             eq(systemNotifications.userId, currentUserId),
@@ -6226,9 +6227,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           eq(systemNotifications.type, "account_security"),
           eq(systemNotifications.isRead, false),
         )).orderBy(desc(systemNotifications.createdAt)).limit(25),
+        projectsEnabled ? getProjectRiskReviewAlerts(currentUserId, today) : [],
       ]);
 
-      const alerts: any[] = [];
+      const alerts: any[] = [...riskReviewAlerts];
 
       // Warranty expiring alerts
       for (const asset of assets) {

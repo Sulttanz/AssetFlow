@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Pool } from "pg";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as s from "@shared/schema";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 
@@ -249,6 +249,100 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
     }
     expect((await request(url, "PATCH", { title: "Rewritten after approval" })).status).toBe(409);
     expect((await request(url, "DELETE")).status).toBe(409);
+  });
+
+  describe("owner risk review reminders", () => {
+    const now = new Date("2031-01-01T23:59:59.000Z");
+    const fixtureProjects: string[] = [];
+    afterEach(async () => {
+      for (const id of fixtureProjects.splice(0)) {
+        await db.delete(s.projects).where(eq(s.projects.id, id));
+      }
+    });
+    const seed = async () => {
+      const id = randomUUID();
+      await db.insert(s.projects).values({ id, name: `Reminder fixture ${id}`, title: "Reminder fixture" });
+      fixtureProjects.push(id);
+      await db.insert(s.projectTeamMembers).values({ projectId: id, userId: member });
+      const [risk] = await db.insert(s.projectRisks).values({
+        projectId: id, title: "Review cutover", ownerId: member, reviewDate: "2031-01-31", probability: 3, impact: 3,
+      }).returning();
+      return { projectId: id, risk };
+    };
+    const reminders = async (projectId: string, userId = member, at = now) => {
+      const { getProjectRiskReviewAlerts } = await import("./project-workspace");
+      return (await getProjectRiskReviewAlerts(userId, at)).filter(alert => alert.projectId === projectId);
+    };
+
+    it("covers the inclusive 30-day window, due day and overdue transition without duplicates", async () => {
+      const { projectId, risk } = await seed();
+      expect(await reminders(projectId)).toEqual([expect.objectContaining({
+        riskId: risk.id, severity: "medium", title: "Risk review due soon: Review cutover",
+        message: "Reminder fixture — Review cutover: your risk review is due soon (31-01-2031).",
+        link: `/projects/${projectId}?tab=risks`,
+      })]);
+      expect(await reminders(projectId)).toHaveLength(1);
+      expect(await reminders(projectId, member, new Date("2030-12-31T23:59:59Z"))).toEqual([]);
+      expect(await reminders(projectId, member, new Date("2031-01-31T23:59:59Z")))
+        .toEqual([expect.objectContaining({ severity: "medium", title: "Risk review due today: Review cutover" })]);
+      expect(await reminders(projectId, member, new Date("2031-02-01T00:00:00Z")))
+        .toEqual([expect.objectContaining({ severity: "high", title: "Risk review overdue: Review cutover" })]);
+      // Ownership, not project management or broad visibility, selects recipients.
+      expect(await reminders(projectId, manager)).toEqual([]);
+      expect(await reminders(projectId, admin)).toEqual([]);
+      expect(await reminders(projectId, other)).toEqual([]);
+    });
+
+    it("immediately reconciles resolved risks, review changes, reassignment and account deactivation", async () => {
+      const { projectId, risk } = await seed();
+      const update = (values: Partial<typeof s.projectRisks.$inferInsert>) =>
+        db.update(s.projectRisks).set(values).where(eq(s.projectRisks.id, risk.id));
+      for (const status of ["Closed", "Mitigated"]) {
+        await update({ status });
+        expect(await reminders(projectId)).toEqual([]);
+      }
+      await update({ status: "Identified", reviewDate: null });
+      expect(await reminders(projectId)).toEqual([]);
+      await update({ reviewDate: "2031-02-01" });
+      expect(await reminders(projectId)).toEqual([]);
+      await update({ reviewDate: "2031-01-31", ownerId: null });
+      expect(await reminders(projectId)).toEqual([]);
+      await update({ ownerId: manager });
+      expect(await reminders(projectId)).toEqual([]);
+      await db.insert(s.projectManagers).values({ projectId, userId: manager });
+      expect(await reminders(projectId, manager)).toHaveLength(1);
+      await db.update(s.users).set({ isActive: false }).where(eq(s.users.id, manager));
+      try {
+        expect(await reminders(projectId, manager)).toEqual([]);
+      } finally {
+        await db.update(s.users).set({ isActive: true }).where(eq(s.users.id, manager));
+      }
+      await db.delete(s.projectRisks).where(eq(s.projectRisks.id, risk.id));
+      expect(await reminders(projectId, manager)).toEqual([]);
+    });
+
+    it("never treats risk ownership as access and rechecks membership, task access and global permissions", async () => {
+      const { projectId } = await seed();
+      await db.delete(s.projectTeamMembers).where(eq(s.projectTeamMembers.projectId, projectId));
+      expect(await reminders(projectId)).toEqual([]);
+      const [task] = await db.insert(s.projectTasks).values({
+        projectId, title: "Assigned project work", assigneeId: member,
+      }).returning();
+      expect(await reminders(projectId)).toHaveLength(1);
+      await db.delete(s.projectTasks).where(eq(s.projectTasks.id, task.id));
+      expect(await reminders(projectId)).toEqual([]);
+      vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["project_view"]);
+      expect(await reminders(projectId)).toHaveLength(1);
+      vi.spyOn(storage, "getUserPermissions").mockResolvedValue([]);
+      expect(await reminders(projectId)).toEqual([]);
+      await db.insert(s.projectTeamMembers).values({ projectId, userId: member });
+      vi.spyOn(storage, "getUserRoles").mockResolvedValue([
+        { id: "end-user-role", name: "End User", description: null },
+      ] as any);
+      // The alerts API is shared by all personas, but a restricted persona
+      // cannot use it to read details from a project it cannot open.
+      expect(await reminders(projectId)).toEqual([]);
+    });
   });
 
   it("creates one linked project task after the project change receives its final approval", async () => {

@@ -1,13 +1,54 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Header from "./header";
 
-vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: [] }) }));
-vi.mock("wouter", () => ({ useLocation: () => ["/dashboard", vi.fn()] }));
-vi.mock("@/hooks/use-modules", () => ({ useModules: () => ({ isModuleEnabled: () => false }) }));
+const mocks = vi.hoisted(() => ({
+  query: vi.fn(),
+  navigate: vi.fn(),
+  moduleEnabled: vi.fn(),
+}));
+vi.mock("@tanstack/react-query", () => ({ useQuery: mocks.query }));
+vi.mock("wouter", () => ({ useLocation: () => ["/dashboard", mocks.navigate] }));
+vi.mock("@/hooks/use-modules", () => ({ useModules: () => ({ isModuleEnabled: mocks.moduleEnabled }) }));
 vi.mock("@/hooks/use-language", () => ({ useLanguage: () => ({ t: (text: string) => text }) }));
 
+beforeEach(() => {
+  mocks.query.mockReturnValue({ data: [] });
+  mocks.moduleEnabled.mockReturnValue(false);
+  mocks.navigate.mockReset();
+});
 afterEach(cleanup);
+
+describe("project risk reminders", () => {
+  const reminder = {
+    type: "project_risk_review", severity: "high",
+    message: "Infrastructure — Cutover: your risk review is overdue (01-12-2026).",
+    link: "/projects/project-123?tab=risks",
+  };
+
+  it("polls and opens the matching risk register when only projects are enabled", () => {
+    mocks.moduleEnabled.mockImplementation(key => key === "project_management");
+    mocks.query.mockReturnValue({ data: [reminder, { type: "ticket", message: "Hidden ticket" }] });
+    render(<Header title="Dashboard" description="Overview" />);
+    expect(mocks.query).toHaveBeenCalledWith(expect.objectContaining({
+      enabled: true, refetchInterval: 60_000,
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Notifications, 1 alerts" }));
+    expect(screen.getByText("Project Risk Reviews")).toBeTruthy();
+    expect(screen.queryByText("Hidden ticket")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: reminder.message }));
+    expect(mocks.navigate).toHaveBeenCalledWith(reminder.link);
+  });
+
+  it("hides cached risk reminders while the project module is disabled", () => {
+    mocks.moduleEnabled.mockImplementation(key => key === "asset_management");
+    mocks.query.mockReturnValue({ data: [reminder] });
+    render(<Header title="Assets" description="Inventory" />);
+    fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+    expect(screen.queryByText(reminder.message)).toBeNull();
+    expect(screen.getByText("No alerts at this time")).toBeTruthy();
+  });
+});
 
 describe("compact dashboard header", () => {
   it("places title, subtitle, timeframe controls and notification in one compact responsive panel", () => {

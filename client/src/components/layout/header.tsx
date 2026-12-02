@@ -15,7 +15,7 @@ import { useModules } from "@/hooks/use-modules";
 import { useLanguage } from "@/hooks/use-language";
 
 interface Alert {
-  type: "warranty" | "maintenance" | "budget" | "license" | "ticket" | "cab" | "service_contract" | "incident_sla";
+  type: "warranty" | "maintenance" | "budget" | "license" | "ticket" | "cab" | "service_contract" | "incident_sla" | "project_risk_review";
   message: string;
   severity: "critical" | "warning" | "info" | "high" | "medium" | "low";
   assetId?: number;
@@ -47,6 +47,7 @@ const alertIcons: Record<string, React.ComponentType<{ className?: string }>> = 
   cab: UserCheck,
   service_contract: FileSignature,
   incident_sla: AlertTriangle,
+  project_risk_review: Shield,
 };
 
 const severityColors: Record<string, string> = {
@@ -67,6 +68,7 @@ const alertNav: Record<string, string> = {
   cab: "/changes",
   service_contract: "/service-contracts",
   incident_sla: "/incidents/tracker",
+  project_risk_review: "/projects",
 };
 
 export default function Header({
@@ -87,14 +89,16 @@ export default function Header({
   const { isModuleEnabled } = useModules();
   const assetEnabled = isModuleEnabled("asset_management");
   const itsmEnabled = isModuleEnabled("itsm");
+  const projectsEnabled = isModuleEnabled("project_management");
 
   const { data: allAlerts = [] } = useQuery<Alert[]>({
     queryKey: ["/api/alerts"],
     refetchInterval: 60_000,
-    enabled: assetEnabled || itsmEnabled,
+    enabled: assetEnabled || itsmEnabled || projectsEnabled,
   });
   const alerts = allAlerts.filter(alert =>
-    ["ticket", "cab", "incident_sla"].includes(alert.type) ? itsmEnabled : assetEnabled);
+    alert.type === "project_risk_review" ? projectsEnabled :
+      ["ticket", "cab", "incident_sla"].includes(alert.type) ? itsmEnabled : assetEnabled);
 
   const criticalCount = alerts.filter((a) => a.severity === "critical" || a.severity === "high").length;
   const badgeCount = alerts.length;
@@ -177,7 +181,7 @@ export default function Header({
                         <div className="px-4 py-2 bg-muted/50">
                           <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground flex items-center gap-1">
                             <Icon className="h-3 w-3" />
-                            {t(type === "warranty" ? "Warranty Expiring" : type === "maintenance" ? "Overdue Maintenance" : type === "budget" ? "Budget Alerts" : type === "ticket" ? "Ticket SLA Alerts" : type === "incident_sla" ? "Incident SLA Escalations" : type === "cab" ? "CAB Votes" : type === "service_contract" ? "Support Contract Renewals" : "License Alerts")}
+                            {t(type === "project_risk_review" ? "Project Risk Reviews" : type === "warranty" ? "Warranty Expiring" : type === "maintenance" ? "Overdue Maintenance" : type === "budget" ? "Budget Alerts" : type === "ticket" ? "Ticket SLA Alerts" : type === "incident_sla" ? "Incident SLA Escalations" : type === "cab" ? "CAB Votes" : type === "service_contract" ? "Support Contract Renewals" : "License Alerts")}
                           </span>
                         </div>
                         {items.map((alert, idx) => (

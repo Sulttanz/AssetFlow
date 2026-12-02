@@ -36,6 +36,7 @@ import { isPersonaApiAllowed, isSystemAdministrator } from "@shared/personas";
 import { db } from "./db";
 import { storage } from "./storage";
 import { deleteStoredFile, persistUploadedFile, sendStoredFile } from "./file-storage";
+import { formatDateDisplay } from "@shared/date-format";
 
 type ProjectRequest = Request & { user?: { id?: string } };
 type ProjectTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -114,6 +115,70 @@ async function canViewProject(userId: string, projectId: string) {
     ))
     .limit(1);
   return Boolean(membership);
+}
+
+async function accessibleProjectIds(userId: string, globalViewer: boolean) {
+  const rows = globalViewer
+    ? await db.select({ id: projects.id }).from(projects)
+    : await db.selectDistinct({ id: projects.id }).from(projects)
+      .leftJoin(projectManagers, eq(projectManagers.projectId, projects.id))
+      .leftJoin(projectTeamMembers, eq(projectTeamMembers.projectId, projects.id))
+      .leftJoin(projectTasks, and(
+        eq(projectTasks.projectId, projects.id),
+        eq(projectTasks.assigneeId, userId),
+      ))
+      .where(or(
+        eq(projectManagers.userId, userId),
+        eq(projectTeamMembers.userId, userId),
+        eq(projectTasks.assigneeId, userId),
+      ));
+  return rows.map(project => project.id);
+}
+
+function riskReviewWindow(now: Date) {
+  const through = new Date(now);
+  through.setUTCDate(through.getUTCDate() + 30);
+  return { todayDate: now.toISOString().slice(0, 10), dueSoonThrough: through.toISOString().slice(0, 10) };
+}
+
+// Like pending CAB alerts, derive reminders from live state rather than storing
+// risk details that could outlive an assignment, review date or project access.
+export async function getProjectRiskReviewAlerts(userId: string, now = new Date()) {
+  const rights = await access(userId);
+  if (!isPersonaApiAllowed(rights.roles.map(role => role.name), rights.permissions, "/projects", "GET")) return [];
+  const projectIds = await accessibleProjectIds(userId, rights.globalViewer);
+  if (!projectIds.length) return [];
+  const { todayDate, dueSoonThrough } = riskReviewWindow(now);
+  const risks = await db.select({
+    id: projectRisks.id,
+    projectId: projectRisks.projectId,
+    title: projectRisks.title,
+    reviewDate: projectRisks.reviewDate,
+    projectTitle: projects.title,
+  }).from(projectRisks)
+    .innerJoin(projects, eq(projectRisks.projectId, projects.id))
+    .innerJoin(users, and(eq(users.id, projectRisks.ownerId), eq(users.isActive, true)))
+    .where(and(
+      eq(projectRisks.ownerId, userId),
+      inArray(projectRisks.projectId, projectIds),
+      isNotNull(projectRisks.reviewDate),
+      lte(projectRisks.reviewDate, dueSoonThrough),
+      sql`${projectRisks.status} NOT IN ('Closed', 'Mitigated')`,
+    ))
+    .orderBy(asc(projectRisks.reviewDate), asc(projectRisks.id));
+  return risks.map(risk => {
+    const overdue = risk.reviewDate! < todayDate;
+    const timing = overdue ? "overdue" : risk.reviewDate === todayDate ? "due today" : "due soon";
+    return {
+      type: "project_risk_review" as const,
+      severity: overdue ? "high" as const : "medium" as const,
+      title: `Risk review ${timing}: ${risk.title}`,
+      message: `${risk.projectTitle} — ${risk.title}: your risk review is ${timing} (${formatDateDisplay(risk.reviewDate)}).`,
+      riskId: risk.id,
+      projectId: risk.projectId,
+      link: `/projects/${encodeURIComponent(risk.projectId)}?tab=risks`,
+    };
+  });
 }
 
 async function canManageProject(userId: string, projectId: string) {
@@ -222,28 +287,10 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
     try {
       const query = z.object({ filter: z.enum(["all", "due-soon", "overdue"]).default("all") }).parse(req.query);
       const rights = await access(userId);
-      const accessibleProjects = rights.globalViewer
-        ? await db.select({ id: projects.id }).from(projects)
-        : await db.selectDistinct({ id: projects.id }).from(projects)
-          .leftJoin(projectManagers, eq(projectManagers.projectId, projects.id))
-          .leftJoin(projectTeamMembers, eq(projectTeamMembers.projectId, projects.id))
-          .leftJoin(projectTasks, and(
-            eq(projectTasks.projectId, projects.id),
-            eq(projectTasks.assigneeId, userId),
-          ))
-          .where(or(
-            eq(projectManagers.userId, userId),
-            eq(projectTeamMembers.userId, userId),
-            eq(projectTasks.assigneeId, userId),
-          ));
-      const projectIds = accessibleProjects.map(project => project.id);
+      const projectIds = await accessibleProjectIds(userId, rights.globalViewer);
       if (!projectIds.length) return res.json({ dueSoonCount: 0, overdueCount: 0, reviews: [] });
 
-      const today = new Date();
-      today.setUTCHours(0, 0, 0, 0);
-      const todayDate = today.toISOString().slice(0, 10);
-      today.setUTCDate(today.getUTCDate() + 30);
-      const dueSoonThrough = today.toISOString().slice(0, 10);
+      const { todayDate, dueSoonThrough } = riskReviewWindow(new Date());
       const dueRisks = await db.select({
         ...getTableColumns(projectRisks),
         projectTitle: projects.title,

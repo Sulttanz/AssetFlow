@@ -1,13 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const navigation = vi.hoisted(() => ({ setLocation: vi.fn() }));
-vi.mock("wouter", () => ({
+vi.mock("wouter", async importOriginal => ({
+  ...await importOriginal<typeof import("wouter")>(),
   Link: ({ href, children, ...props }: any) => <a href={href} {...props}>{children}</a>,
   useParams: () => ({ id: "project-1" }),
-  useLocation: () => ["/projects/project-1", navigation.setLocation],
 }));
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({ user: { id: "manager-1", permissions: ["project_manage", "project_view"], roles: [{ id: "manager", name: "it_manager" }] } }),
@@ -106,6 +105,7 @@ function renderPage() {
 }
 
 beforeEach(() => {
+  window.history.replaceState(null, "", "/projects/project-1");
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.startsWith("/api/projects/risk-reviews/queue")) {
@@ -117,10 +117,25 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
 });
 
 describe("Project command center", () => {
+  it("opens the linked risk register even when the same project is already open", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    expect(await screen.findByText("Delivery & financial health")).toBeTruthy();
+    act(() => window.history.pushState(null, "", "/projects/project-1?tab=risks"));
+    expect((await screen.findByRole("tab", { name: /Risk register/ })).getAttribute("data-state"))
+      .toBe("active");
+    expect((await screen.findAllByText("Production outage during cutover")).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("tab", { name: /Task board/ }));
+    expect(window.location.search).toBe("?tab=tasks");
+    act(() => window.history.pushState(null, "", "/projects/project-1?tab=risks"));
+    expect(screen.getByRole("tab", { name: /Risk register/ }).getAttribute("data-state")).toBe("active");
+  });
+
   it("shows EVM, milestone status, team, and linked CMDB assets", async () => {
     renderPage();
     expect(await screen.findByText("Delivery & financial health")).toBeTruthy();

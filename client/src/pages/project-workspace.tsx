@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ClipboardList, FileText, Pencil, ShieldAlert, ShieldCheck, Workflow } from "lucide-react";
-import { useLocation, useParams } from "wouter";
+import { useLocation, useParams, useSearch } from "wouter";
 import { isPersonaApiAllowed, isSystemAdministrator } from "@shared/personas";
 import { ProjectChangesTab } from "@/components/projects/project-changes-tab";
 import { ProjectDocumentsTab } from "@/components/projects/project-documents-tab";
@@ -32,6 +32,10 @@ function statusTone(status: string) {
 export default function ProjectWorkspacePage() {
   const { id = "" } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
+  const search = useSearch();
+  const requestedTab = new URLSearchParams(search).get("tab") ?? "overview";
+  const activeTab = ["overview", "tasks", "risks", "changes", "documents", "support-contracts"].includes(requestedTab)
+    ? requestedTab : "overview";
   const { user } = useAuth();
   const { isModuleEnabled } = useModules();
   const { toast } = useToast();
@@ -98,7 +102,7 @@ export default function ProjectWorkspacePage() {
         </div>
       </header>
 
-      <Tabs defaultValue={new URLSearchParams(window.location.search).get("tab") === "risks" ? "risks" : "overview"} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={tab => setLocation(`/projects/${encodeURIComponent(project.id)}?tab=${tab}`)} className="space-y-4">
         <TabsList className="h-auto w-full flex-wrap justify-start gap-1 bg-card p-1">
           <TabsTrigger value="overview" className="min-h-11"><Workflow className="mr-2 h-4 w-4" />Overview &amp; financials</TabsTrigger>
           <TabsTrigger value="tasks" className="min-h-11"><ClipboardList className="mr-2 h-4 w-4" />Task board</TabsTrigger>
