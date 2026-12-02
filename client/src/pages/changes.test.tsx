@@ -740,6 +740,82 @@ describe("change detail CAB approvals", () => {
     expect(screen.queryByRole("option", { name: "Missing Status Person" })).toBeNull();
   });
 
+  it("refreshes stage assignees when the picker opens after an account becomes inactive", async () => {
+    auth.isAdmin = true;
+    const users = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    const stages: StageTimelineFixture[] = [{
+      id: "stage-1", environment: "development", status: "pending", startedAt: null, completedAt: null,
+    }];
+    const { user } = await openApprovals([], [], [], stages, users);
+    await waitFor(() => expect(queryClient.getQueryState(["/api/users"])?.fetchStatus).toBe("idle"));
+
+    let resolveRefresh!: (response: { ok: boolean; json: () => Promise<UserSummaryFixture[]> }) => void;
+    const refreshResponse = new Promise<{ ok: boolean; json: () => Promise<UserSummaryFixture[]> }>(resolve => {
+      resolveRefresh = resolve;
+    });
+    const userListRequests = vi.fn(() => refreshResponse);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/users") return userListRequests();
+      if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) };
+      if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] };
+      if (url === "/api/changes/change-1") return { ok: true, json: async () => queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(["/api/changes", 1, "", "all", "all"])?.changes[0] };
+      return { ok: true, json: async () => [] };
+    }));
+
+    await user.click(screen.getByRole("tab", { name: /Environment/ }));
+    await user.click(screen.getAllByRole("button", { name: "Assign" }).at(-1)!);
+    const stageDialog = screen.getByRole("dialog", { name: "Assign: Development" });
+    expect(await within(stageDialog).findByText("Refreshing account eligibility…")).toBeTruthy();
+    expect(userListRequests).toHaveBeenCalledTimes(1);
+    expect(within(stageDialog).getByRole("combobox").hasAttribute("data-disabled")).toBe(true);
+
+    await act(async () => {
+      resolveRefresh({
+        ok: true,
+        json: async () => [users[0], { ...users[1], isActive: false }],
+      });
+    });
+
+    const assigneePicker = within(stageDialog).getByRole("combobox");
+    await waitFor(() => expect(assigneePicker.hasAttribute("data-disabled")).toBe(false));
+    await user.click(assigneePicker);
+    expect(screen.getByRole("option", { name: "Alice" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
+  });
+
+  it("does not offer cached stage assignees when the eligibility refresh fails", async () => {
+    auth.isAdmin = true;
+    const users = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    const stages: StageTimelineFixture[] = [{
+      id: "stage-1", environment: "development", status: "pending", startedAt: null, completedAt: null,
+    }];
+    const { user } = await openApprovals([], [], [], stages, users);
+    await waitFor(() => expect(queryClient.getQueryState(["/api/users"])?.fetchStatus).toBe("idle"));
+    const userListRequests = vi.fn(async () => ({ ok: false, status: 503, text: async () => "Temporary user-list failure" }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/users") return userListRequests();
+      if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) };
+      if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] };
+      if (url === "/api/changes/change-1") return { ok: true, json: async () => queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(["/api/changes", 1, "", "all", "all"])?.changes[0] };
+      return { ok: true, json: async () => [] };
+    }));
+
+    await user.click(screen.getByRole("tab", { name: /Environment/ }));
+    await user.click(screen.getAllByRole("button", { name: "Assign" }).at(-1)!);
+    const stageDialog = screen.getByRole("dialog", { name: "Assign: Development" });
+    expect(await within(stageDialog).findByRole("alert")).toBeTruthy();
+    expect(userListRequests).toHaveBeenCalledTimes(1);
+    expect(within(stageDialog).getByRole("combobox").hasAttribute("data-disabled")).toBe(true);
+    expect(within(stageDialog).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
+  });
+
   it("refreshes change assignees after page load before assignment and edit choices appear", async () => {
     auth.isAdmin = true;
     const users = [

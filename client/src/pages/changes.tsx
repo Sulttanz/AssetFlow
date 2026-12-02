@@ -241,12 +241,13 @@ const SLA_BADGE: Record<string, { label: string; cls: string }> = {
 };
 
 // ── Stage Pipeline ─────────────────────────────────────────────────────────────
-function StagePipeline({ stages, changeId, status: changeStatus, onUpdate, allUsers }: {
+function StagePipeline({ stages, changeId, status: changeStatus, onUpdate, allUsers, refreshUsers }: {
   stages: ChangeStage[];
   changeId: string;
   status: string;
   onUpdate: () => void;
   allUsers: UserSummary[];
+  refreshUsers: () => Promise<boolean>;
 }) {
   const { toast } = useToast();
   const { user } = useAuth();
@@ -259,7 +260,17 @@ function StagePipeline({ stages, changeId, status: changeStatus, onUpdate, allUs
   const [stageEvidence, setStageEvidence]   = useState("");
   const [stageAssignee, setStageAssignee]   = useState("");
   const [stageDueDate, setStageDueDate]     = useState("");
+  const [stageUsersRefreshState, setStageUsersRefreshState] = useState<"idle" | "refreshing" | "ready" | "error">("idle");
   const activeUsers = allUsers.filter(account => account.isActive === true);
+  const stageUsersAreVerified = stageUsersRefreshState === "ready";
+
+  async function openStageAssignment(stage: ChangeStage) {
+    setAssignDialog(stage);
+    setStageAssignee(stage.assignedToId ?? "__none__");
+    setStageDueDate(stage.dueDate ? stage.dueDate.split("T")[0] : "");
+    setStageUsersRefreshState("refreshing");
+    setStageUsersRefreshState(await refreshUsers() ? "ready" : "error");
+  }
 
   const updateStageMutation = useMutation({
     mutationFn: async (payload: { stageId: string; [k: string]: any }) => {
@@ -390,7 +401,7 @@ function StagePipeline({ stages, changeId, status: changeStatus, onUpdate, allUs
                     : <span className="italic">No assignee</span>}
                 </div>
                 {canManageChange && <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px] gap-1 text-blue-700 hover:bg-blue-50"
-                  onClick={() => { setAssignDialog(stage); setStageAssignee(stage.assignedToId ?? "__none__"); setStageDueDate(stage.dueDate ? stage.dueDate.split("T")[0] : ""); }}>
+                  onClick={() => { void openStageAssignment(stage); }}>
                   <UserCog className="h-3 w-3" />{stage.assignedToId ? "Reassign" : "Assign"}
                 </Button>}
               </div>
@@ -486,17 +497,25 @@ function StagePipeline({ stages, changeId, status: changeStatus, onUpdate, allUs
           <div className="space-y-4">
             <div>
               <label className="text-sm font-medium mb-1.5 block">Responsible Person</label>
-              <Select value={stageAssignee} onValueChange={setStageAssignee}>
+              <Select value={stageAssignee} onValueChange={setStageAssignee} disabled={!stageUsersAreVerified}>
                 <SelectTrigger><SelectValue placeholder="Select person…" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__none__">Unassigned</SelectItem>
-                  {activeUsers.map(u => (
+                  {stageUsersAreVerified && activeUsers.map(u => (
                     <SelectItem key={u.id} value={u.id}>
                       {`${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() || u.username}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+              {stageUsersRefreshState === "refreshing" && (
+                <p className="text-xs text-muted-foreground mt-1" role="status">Refreshing account eligibility…</p>
+              )}
+              {stageUsersRefreshState === "error" && (
+                <p className="text-xs text-destructive mt-1" role="alert">
+                  Could not refresh account eligibility. No users are available until a refresh succeeds.
+                </p>
+              )}
             </div>
             <div>
               <label className="text-sm font-medium mb-1.5 block">Due Date (SLA Deadline)</label>
@@ -508,7 +527,7 @@ function StagePipeline({ stages, changeId, status: changeStatus, onUpdate, allUs
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAssignDialog(null)}>Cancel</Button>
-            <Button disabled={updateStageMutation.isPending}
+            <Button disabled={updateStageMutation.isPending || !stageUsersAreVerified}
               onClick={() => assignDialog && updateStageMutation.mutate({
                 stageId:    assignDialog.id,
                 assignedToId: stageAssignee === "__none__" ? null : stageAssignee,
@@ -1549,6 +1568,7 @@ export default function Changes() {
                   changeId={currentChange.id}
                   status={currentChange.status}
                   allUsers={allUsers}
+                  refreshUsers={async () => (await refetchUsers()).isSuccess}
                   onUpdate={() => {
                     queryClient.invalidateQueries({ queryKey: ["/api/changes"] });
                   }}
