@@ -31,6 +31,7 @@ describe("CAB alert storage query", () => {
   ];
   const disabledApproverRows = [
     { id: "change-3", changeNumber: "CHG-000003", title: "Blocked change", type: "normal", status: "submitted", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-02T10:00:00Z") },
+    { id: "change-3", changeNumber: "CHG-000003", title: "Blocked change", type: "normal", status: "submitted", approverLabel: "Another Inactive Reviewer", approverId: "another-inactive-user", approverIsActive: false, createdAt: new Date("2026-10-02T10:00:00Z") },
     { id: "change-4", changeNumber: "CHG-000004", title: "Deleted approver change", type: "normal", status: "submitted", approverLabel: "Former Reviewer", approverId: null, approverIsActive: null, createdAt: new Date("2026-10-01T10:00:00Z") },
     { id: "change-5", changeNumber: "CHG-000005", title: "Started change", type: "normal", status: "in_progress", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-03T10:00:00Z") },
     { id: "change-6", changeNumber: "CHG-000006", title: "Closed change", type: "normal", status: "completed", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-04T10:00:00Z") },
@@ -159,6 +160,14 @@ describe("CAB alert storage query", () => {
         approverAccountStatus: "disabled",
       },
       {
+        id: "change-3",
+        changeNumber: "CHG-000003",
+        title: "Blocked change",
+        type: "normal",
+        approverLabel: "Another Inactive Reviewer",
+        approverAccountStatus: "disabled",
+      },
+      {
         id: "change-4",
         changeNumber: "CHG-000004",
         title: "Deleted approver change",
@@ -181,13 +190,17 @@ describe("CAB alert storage query", () => {
     expect(query.selection).toHaveProperty("approverLabel");
   });
 
-  it("stops returning an assigned approver as blocked after account reactivation", async () => {
+  it("keeps the remaining inactive approver after one assigned account is reactivated", async () => {
     const storage = new DatabaseStorage();
 
-    expect((await storage.getDisabledCabAlertChanges()).map(row => row.id)).toEqual(["change-3", "change-4"]);
+    expect((await storage.getDisabledCabAlertChanges())
+      .filter(row => row.id === "change-3").map(row => row.approverLabel))
+      .toEqual(["Inactive Reviewer", "Another Inactive Reviewer"]);
 
     disabledApproverRows[0].approverIsActive = true;
-    expect((await storage.getDisabledCabAlertChanges()).map(row => row.id)).toEqual(["change-4"]);
+    expect((await storage.getDisabledCabAlertChanges())
+      .filter(row => row.id === "change-3").map(row => row.approverLabel))
+      .toEqual(["Another Inactive Reviewer"]);
     expect(query.joins?.map(join => join.table)).toEqual([changeApprovals, users]);
     expect(query.whereSql).toContain('"users"."is_active" = $1');
     expect(query.whereParams).toEqual([false, "pending", "submitted"]);

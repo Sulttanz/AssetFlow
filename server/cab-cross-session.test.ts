@@ -390,36 +390,53 @@ describe("CAB route notifications across signed-in sessions", () => {
     }
   });
 
-  it("clears the manager blocker alert after an approver is re-enabled without changing assignments", async () => {
+  it("keeps the manager blocker alert for another inactive approver after reactivation", async () => {
     const manager = await login("manager");
-    let approverIsActive = false;
-    const assignedApproval: Approval = {
-      id: "approval-disabled-alice",
-      changeId: change.id,
-      approverId: "alice",
-      originalApproverId: "alice",
-      decision: "pending",
-      removedAt: null,
-      removedById: null,
-      decidedAt: null,
-    };
+    const inactiveApproverIds = new Set(["alice", "bob"]);
+    const assignedApprovals: Approval[] = [
+      {
+        id: "approval-disabled-alice",
+        changeId: change.id,
+        approverId: "alice",
+        originalApproverId: "alice",
+        decision: "pending",
+        removedAt: null,
+        removedById: null,
+        decidedAt: null,
+      },
+      {
+        id: "approval-disabled-bob",
+        changeId: change.id,
+        approverId: "bob",
+        originalApproverId: "bob",
+        decision: "pending",
+        removedAt: null,
+        removedById: null,
+        decidedAt: null,
+      },
+    ];
     const unrelatedCabAlert = {
       id: "change-2",
       changeNumber: "CHG-000002",
       title: "Other CAB review",
       type: "emergency",
     };
-    approvals.push(assignedApproval);
+    approvals.push(...assignedApprovals);
     store.getPendingCabAlertChanges.mockImplementation(async (userId: string) =>
       userId === "manager" ? [unrelatedCabAlert] : []);
-    store.getDisabledCabAlertChanges.mockImplementation(async () => approverIsActive ? [] : [{
-      id: change.id,
-      changeNumber: change.changeNumber,
-      title: change.title,
-      type: change.type,
-      approverLabel: "Disabled Reviewer",
-      approverAccountStatus: "disabled",
-    }]);
+    store.getDisabledCabAlertChanges.mockImplementation(async () => [
+      { approverId: "alice", approverLabel: "Disabled Reviewer" },
+      { approverId: "bob", approverLabel: "Another Disabled Reviewer" },
+    ]
+      .filter(approver => inactiveApproverIds.has(approver.approverId))
+      .map(approver => ({
+        id: change.id,
+        changeNumber: change.changeNumber,
+        title: change.title,
+        type: change.type,
+        approverLabel: approver.approverLabel,
+        approverAccountStatus: "disabled" as const,
+      })));
 
     const blockedResponse = await request("/api/alerts", manager);
     expect(blockedResponse.status).toBe(200);
@@ -431,12 +448,13 @@ describe("CAB route notifications across signed-in sessions", () => {
       },
       {
         title: "Blocked CAB: CHG-000001",
+        message: "CHG-000001 — Upgrade network is blocked by a pending assignment for disabled CAB approvers Disabled Reviewer, Another Disabled Reviewer. Remove the assignment and add an active approver.",
         changeId: "change-1",
         link: "/changes?approval=change-1",
       },
     ]);
 
-    approverIsActive = true;
+    inactiveApproverIds.delete("alice");
     const refreshedResponse = await request("/api/alerts", manager);
     expect(refreshedResponse.status).toBe(200);
     expect((await refreshedResponse.json()).filter((alert: { type: string }) => alert.type === "cab")).toMatchObject([
@@ -448,17 +466,23 @@ describe("CAB route notifications across signed-in sessions", () => {
         changeId: "change-2",
         link: "/changes?approval=change-2",
       },
+      {
+        type: "cab",
+        severity: "high",
+        title: "Blocked CAB: CHG-000001",
+        message: "CHG-000001 — Upgrade network is blocked by a pending assignment for disabled CAB approver Another Disabled Reviewer. Remove the assignment and add an active approver.",
+        changeId: "change-1",
+        link: "/changes?approval=change-1",
+      },
     ]);
     expect(store.getDisabledCabAlertChanges).toHaveBeenCalledTimes(2);
 
     const changesResponse = await request("/api/changes?page=1&pageSize=25", manager);
     expect(changesResponse.status).toBe(200);
-    expect((await changesResponse.json()).changes[0].approvals).toMatchObject([{
-      id: assignedApproval.id,
-      approverId: "alice",
-      decision: "pending",
-      removedAt: null,
-    }]);
+    expect((await changesResponse.json()).changes[0].approvals).toMatchObject([
+      { id: "approval-disabled-alice", approverId: "alice", decision: "pending", removedAt: null },
+      { id: "approval-disabled-bob", approverId: "bob", decision: "pending", removedAt: null },
+    ]);
   });
 
   async function openStream(cookie: string) {
