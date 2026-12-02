@@ -31,10 +31,11 @@ function uniqueBy<T>(items: T[], keyOf: (item: T) => string): T[] {
 }
 
 const emptyMetrics: DashboardDomainMetrics = {
+  assets: { total: 0, inService: 0, assigned: 0, available: 0, inMaintenance: 0, utilizationRate: null },
   employees: { total: 0, active: 0, pendingOffboarding: 0, completedOffboarding: 0, offboardingEligible: 0, offboardingCompletionRate: null },
   cmdb: { servers: 0, onlineServers: 0, offlineServers: 0, availabilityRate: null, activeApplications: 0, criticalApplications: 0 },
   vendors: { total: 0, active: 0, reviewsDue: 0, certifications: 0, currentCertifications: 0, certificationCurrencyRate: null },
-  financial: { budget: 0, spend: 0, budgetUtilizationRate: null, overdueInvoices: 0, pendingPurchaseOrders: 0 },
+  financial: { budget: 0, spend: 0, budgetUtilizationRate: null, currencyCode: "SAR", overdueInvoices: 0, pendingPurchaseOrders: 0 },
   operations: { scheduledMaintenance: 0, dueMaintenance: 0, overdueMaintenance: 0, completedInPeriod: 0, completedPreviousPeriod: 0, onTimeInPeriod: 0, onTimeRate: null, scheduledCompletedInPeriod: 0 },
   projects: { total: 0, active: 0, delayed: 0, tasks: 0, completedTasks: 0, overdueTasks: 0, taskCompletionRate: null, budget: 0, spend: 0, budgetUtilizationRate: null },
   risk: { total: 0, open: 0, highExposure: 0, overdueReviews: 0, mitigationActions: 0, completedMitigations: 0, mitigationCompletionRate: null, reviewsInPeriod: 0, reviewsPreviousPeriod: 0 },
@@ -52,6 +53,40 @@ const activityRoutes: Record<string, string> = {
   projects: "/projects", project_tasks: "/projects",
   risk_register: "/risks", risk_mitigation_actions: "/risks", risk_review_history: "/risks",
 };
+
+type ActivityRow = Omit<DashboardActivity, "href" | "groupCount">;
+
+export function groupDashboardActivityRows(
+  rows: ActivityRow[],
+  windowMs = 5 * 60_000,
+  limit = 12,
+): DashboardActivity[] {
+  const grouped: Array<DashboardActivity & { groupOldestAt?: number }> = [];
+  const newestGroupByRecord = new Map<string, DashboardActivity & { groupOldestAt?: number }>();
+  for (const row of uniqueBy(rows, item => item.id)) {
+    const activityRow: DashboardActivity = {
+      ...row,
+      recordName: row.recordName.trim() || row.recordId.trim() || row.tableName,
+      href: activityRoutes[row.tableName] ?? "/dashboard",
+      groupCount: 1,
+    };
+    const key = row.recordId ? `${row.tableName}:${row.recordId}` : "";
+    const previous = key ? newestGroupByRecord.get(key) : undefined;
+    const timestamp = new Date(row.timestamp).getTime();
+    const oldest = previous?.groupOldestAt ?? Number.NaN;
+    if (row.action.toUpperCase() === "UPDATE" && previous &&
+        previous.action.toUpperCase() === "UPDATE" && Number.isFinite(timestamp) &&
+        Number.isFinite(oldest) && oldest - timestamp <= windowMs) {
+      previous.groupCount = (previous.groupCount ?? 1) + 1;
+      previous.groupOldestAt = timestamp;
+      continue;
+    }
+    const groupedRow = Object.assign(activityRow, { groupOldestAt: timestamp });
+    grouped.push(groupedRow);
+    if (key) newestGroupByRecord.set(key, groupedRow);
+  }
+  return grouped.slice(0, limit).map(({ groupOldestAt: _ignored, ...row }) => row);
+}
 
 const recentActivityTables: Record<keyof DashboardModuleScope, string[]> = {
   assets: ["assets", "assignments", "employees", "employee_offboarding_clearances", "vendors", "vendor_certifications", "purchase_orders", "purchase_invoices", "budgets", "maintenance_records", "maintenance_schedules"],
@@ -77,6 +112,11 @@ export async function getDashboardDomainData(
   const [assetRow, cmdbRow, projectRow, riskRow] = await Promise.all([
     scope.assets ? queryOne(`
       SELECT
+        (SELECT count(*)::int FROM assets) AS asset_total,
+        (SELECT count(*)::int FROM assets WHERE lower(btrim(status)) NOT IN ('retired', 'disposed', 'lost', 'lost / missing', 'inactive')) AS assets_in_service,
+        (SELECT count(*)::int FROM assets WHERE lower(btrim(status)) NOT IN ('retired', 'disposed', 'lost', 'lost / missing', 'inactive') AND lower(btrim(status)) = 'assigned') AS assets_assigned,
+        (SELECT count(*)::int FROM assets WHERE lower(btrim(status)) IN ('available', 'in store')) AS assets_available,
+        (SELECT count(*)::int FROM assets WHERE lower(btrim(status)) IN ('maintenance', 'in maintenance')) AS assets_in_maintenance,
         (SELECT count(*)::int FROM employees) AS employee_total,
         (SELECT count(*)::int FROM employees WHERE lower(status) = 'active') AS employee_active,
         (SELECT count(*)::int FROM employees e WHERE lower(e.status) = 'disabled' AND e.offboarded_date IS NOT NULL
@@ -98,6 +138,7 @@ export async function getDashboardDomainData(
         (SELECT count(*)::int FROM vendor_certifications WHERE expiry_date >= $1::date) AS current_certifications,
         (SELECT coalesce(sum(budget_amount), 0)::float8 FROM budgets WHERE fiscal_year = extract(year FROM $1::date)::int) AS current_budget,
         (SELECT coalesce(sum(coalesce(spent_amount, 0)), 0)::float8 FROM budgets WHERE fiscal_year = extract(year FROM $1::date)::int) AS current_spend,
+        (SELECT currency_code FROM finance_tax_settings ORDER BY id LIMIT 1) AS currency_code,
         (SELECT count(*)::int FROM purchase_invoices WHERE due_date < $1::date
           AND lower(payment_status) <> 'paid' AND lower(status) NOT IN ('void', 'rejected')) AS overdue_invoices,
         (SELECT count(*)::int FROM purchase_orders WHERE lower(status) = 'pending') AS pending_purchase_orders,
@@ -156,6 +197,13 @@ export async function getDashboardDomainData(
   ]);
 
   if (assetRow) {
+    const assetsInService = number(assetRow, "assets_in_service");
+    metrics.assets = {
+      total: number(assetRow, "asset_total"), inService: assetsInService,
+      assigned: number(assetRow, "assets_assigned"), available: number(assetRow, "assets_available"),
+      inMaintenance: number(assetRow, "assets_in_maintenance"),
+      utilizationRate: rate(number(assetRow, "assets_assigned"), assetsInService),
+    };
     const offboardingEligible = number(assetRow, "offboarding_eligible");
     const certifications = number(assetRow, "certifications");
     const maintenanceCompleted = number(assetRow, "maintenance_completed_period");
@@ -174,6 +222,7 @@ export async function getDashboardDomainData(
     const spend = number(assetRow, "current_spend");
     metrics.financial = {
       budget, spend, budgetUtilizationRate: rate(spend, budget),
+      currencyCode: String(assetRow.currency_code ?? "SAR").toUpperCase(),
       overdueInvoices: number(assetRow, "overdue_invoices"), pendingPurchaseOrders: number(assetRow, "pending_purchase_orders"),
     };
     metrics.operations = {
@@ -217,6 +266,19 @@ export async function getDashboardDomainData(
 
   const actionQueries: Array<{ enabled: boolean; sql: string }> = [
     { enabled: scope.cmdb, sql: `SELECT id, 'offline_server' AS type, hostname AS title, coalesce(status, 'Offline') AS description, '/servers' AS href, 'critical' AS priority, updated_at AS "createdAt" FROM servers WHERE lower(status) = 'offline' ORDER BY updated_at DESC NULLS LAST LIMIT 5` },
+    { enabled: scope.itsm, sql: `SELECT id, 'overdue_incident' AS type, coalesce(nullif(incident_number, ''), id) || ' · ' || title AS title, 'Open · due ' || resolve_due_at::text AS description, '/incidents/tracker' AS href, CASE WHEN upper(coalesce(priority, '')) IN ('P1', 'CRITICAL', 'URGENT') THEN 'critical' ELSE 'high' END AS priority, resolve_due_at AS "createdAt" FROM incidents WHERE lower(status) NOT IN ('resolved', 'closed', 'cancelled') AND resolve_due_at <= $1 ORDER BY resolve_due_at LIMIT 8` },
+    { enabled: scope.itsm, sql: `WITH classified AS (
+        SELECT id, request_number, title, fulfillment_due_at,
+          CASE WHEN lower(btrim(fulfillment_status)) IN ('completed', 'cancelled', 'rejected', 'closed') THEN lower(btrim(fulfillment_status))
+            WHEN completed_at IS NOT NULL THEN 'completed'
+            ELSE lower(coalesce(nullif(btrim(fulfillment_stage), ''), fulfillment_status)) END AS stage
+        FROM service_requests
+      )
+      SELECT id, 'overdue_service_request' AS type, coalesce(nullif(request_number, ''), id) || ' · ' || title AS title,
+        'Open · due ' || fulfillment_due_at::text AS description, '/service-requests/tracker' AS href, 'high' AS priority,
+        fulfillment_due_at AS "createdAt"
+      FROM classified WHERE stage NOT IN ('completed', 'cancelled', 'rejected', 'closed') AND fulfillment_due_at <= $1
+      ORDER BY fulfillment_due_at LIMIT 8` },
     { enabled: scope.assets, sql: `SELECT c.id, 'vendor_certification' AS type, 'Certification renewal: ' || c.certification_name AS title, v.name AS description, '/vendors' AS href, CASE WHEN c.expiry_date < CURRENT_DATE THEN 'critical' ELSE 'high' END AS priority, c.expiry_date AS "createdAt" FROM vendor_certifications c INNER JOIN vendors v ON v.id = c.vendor_id WHERE c.expiry_date <= CURRENT_DATE + 30 ORDER BY c.expiry_date LIMIT 5` },
     { enabled: scope.assets, sql: `SELECT id, 'overdue_invoice' AS type, 'Overdue invoice: ' || invoice_number AS title, 'Due ' || due_date::text AS description, '/finance/purchase-invoices' AS href, 'high' AS priority, due_date AS "createdAt" FROM purchase_invoices WHERE due_date < CURRENT_DATE AND lower(payment_status) <> 'paid' AND lower(status) NOT IN ('void', 'rejected') ORDER BY due_date LIMIT 5` },
     { enabled: scope.assets, sql: `SELECT id, 'overdue_maintenance' AS type, 'Overdue maintenance' AS title, coalesce(description, maintenance_type) AS description, '/maintenance' AS href, 'high' AS priority, next_due AS "createdAt" FROM maintenance_schedules WHERE lower(coalesce(is_active, 'true')) = 'true' AND next_due < CURRENT_DATE ORDER BY next_due LIMIT 5` },
@@ -224,7 +286,7 @@ export async function getDashboardDomainData(
     { enabled: scope.risk, sql: `SELECT id, 'overdue_risk_review' AS type, 'Risk review overdue: ' || risk_number AS title, title AS description, '/risks' AS href, CASE WHEN risk_score >= 15 THEN 'critical' ELSE 'high' END AS priority, next_review_date AS "createdAt" FROM risk_register WHERE next_review_date < CURRENT_DATE AND lower(status) NOT IN ('closed', 'retired', 'resolved') ORDER BY next_review_date LIMIT 5` },
   ];
   const actions = includeOperationalData ? uniqueBy((await Promise.all(actionQueries.filter(item => item.enabled).map(async item => {
-    const result = await pool.query<DashboardAction>(item.sql, item.sql.includes("t.due_date < $1") ? [now] : []);
+    const result = await pool.query<DashboardAction>(item.sql, item.sql.includes("$1") ? [now] : []);
     return result.rows;
   }))).flat(), item => `${item.type}:${item.id}`) : [];
 
@@ -235,15 +297,15 @@ export async function getDashboardDomainData(
   let activity: DashboardActivity[] = [];
   if (includeOperationalData && uniqueTables.length) {
     const result = await pool.query<Omit<DashboardActivity, "href">>(`
-      SELECT a.id, a.action, a.table_name AS "tableName", coalesce(a.record_name, a.table_name) AS "recordName",
+      SELECT a.id, a.record_id AS "recordId", a.action, a.table_name AS "tableName",
+        coalesce(nullif(btrim(a.record_name), ''), nullif(btrim(a.record_id), ''), a.table_name) AS "recordName",
         nullif(concat_ws(' ', u.first_name, u.last_name), '') AS "actorName", a.timestamp
       FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
       WHERE a.table_name = ANY($1::text[])
       ORDER BY a.timestamp DESC
-      LIMIT 12
+      LIMIT 200
     `, [uniqueTables]);
-    activity = uniqueBy(result.rows, row => row.id)
-      .map(row => ({ ...row, href: activityRoutes[row.tableName] }));
+    activity = groupDashboardActivityRows(result.rows);
   }
   return { metrics, actions, activity };
 }

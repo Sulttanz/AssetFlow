@@ -27,7 +27,7 @@ interface Alert {
 
 interface HeaderProps {
   title: string;
-  description: string;
+  description?: string;
   onAddClick?: () => void;
   addButtonText?: string;
   showAddButton?: boolean;
@@ -73,7 +73,7 @@ const alertNav: Record<string, string> = {
 
 export default function Header({
   title,
-  description,
+  description = "",
   onAddClick,
   addButtonText = "Add Item",
   showAddButton = true,
@@ -124,9 +124,9 @@ export default function Header({
           <h1 className={`font-bold tracking-tight text-foreground leading-tight ${compactTitleActions ? "text-xl md:text-2xl" : "text-[1.35rem] md:text-2xl"}`} data-testid="page-title">
             {t(title)}
           </h1>
-          <p className={`mt-1 text-sm leading-relaxed text-muted-foreground ${compactTitleActions ? "text-start" : ""}`} data-testid="page-description">
+          {description && <p className={`mt-1 text-sm leading-relaxed text-muted-foreground ${compactTitleActions ? "text-start" : ""}`} data-testid="page-description">
             {t(description)}
-          </p>
+          </p>}
         </div>
 
         {/* Bell always stays in the top-right corner on mobile */}

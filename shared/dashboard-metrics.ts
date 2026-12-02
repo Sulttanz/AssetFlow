@@ -15,6 +15,10 @@ export interface ServiceRequestMetrics {
 }
 
 export interface DashboardDomainMetrics {
+  assets: {
+    total: number; inService: number; assigned: number; available: number;
+    inMaintenance: number; utilizationRate: number | null;
+  };
   employees: {
     total: number; active: number; pendingOffboarding: number;
     completedOffboarding: number; offboardingEligible: number; offboardingCompletionRate: number | null;
@@ -28,7 +32,7 @@ export interface DashboardDomainMetrics {
     currentCertifications: number; certificationCurrencyRate: number | null;
   };
   financial: {
-    budget: number; spend: number; budgetUtilizationRate: number | null;
+    budget: number; spend: number; budgetUtilizationRate: number | null; currencyCode: string;
     overdueInvoices: number; pendingPurchaseOrders: number;
   };
   operations: {
@@ -60,10 +64,12 @@ export interface DashboardAction {
 
 export interface DashboardActivity {
   id: string;
+  recordId: string;
   action: string;
   tableName: string;
   recordName: string;
   actorName: string | null;
   timestamp: string;
   href: string;
+  groupCount?: number;
 }

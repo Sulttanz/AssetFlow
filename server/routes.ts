@@ -90,7 +90,7 @@ import { registerSystemUpdateExecutionRoutes } from "./system-update-execution-r
 import { registerProfileRoutes } from "./profile-routes";
 import { registerChangeReportLayoutRoutes } from "./change-report-layout-routes";
 import { getServiceRequestMetrics } from "./dashboard-service-requests";
-import { getSignedInPresence } from "./dashboard-presence";
+import { getSignedInPresence, getSignedInPresenceDetails } from "./dashboard-presence";
 import { getIncidentMetrics } from "./dashboard-incidents";
 import { getDashboardDomainData } from "./dashboard-domain-metrics";
 import { registerStorageConfigurationRoutes } from "./storage-configuration";
@@ -5969,6 +5969,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.get("/api/dashboard/executive/active-users", requireAuth, requirePermission("user_view"), async (_req, res) => {
+    const result = await getSignedInPresenceDetails(new Date());
+    res.json(result);
+  });
+
   app.get("/api/dashboard/executive", requireAuth, async (req, res) => {
     try {
       const [userRoles, userPermissions] = await Promise.all([
@@ -5977,7 +5982,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       ]);
       const isAdmin = userPermissions.includes("system_admin") ||
         userRoles.some(role => getStandardRoleKey(role.name) === "system_admin");
-      const personaRoles = getPersonaRoleKeys(userRoles.map(role => role.name));
+      const roleNames = userRoles.map(role => role.name);
+      const personaRoles = getPersonaRoleKeys(roleNames);
+      const demoViewer = isDemoViewer(roleNames);
       if (!isAdmin && !isDemoViewer(userRoles.map(role => role.name)) && !personaRoles.some(role => role === "it_manager" || role === "cab_member")) {
         return res.status(403).json({ message: "Executive analytics are available to IT Managers, CAB Members, and administrators" });
       }
@@ -6003,6 +6010,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         isFeatureEnabled("asset_management"), isFeatureEnabled("cmdb"), isFeatureEnabled("itsm"),
         isFeatureEnabled("project_management"), isFeatureEnabled("risk_management"),
       ]);
+      const hasAny = (...permissions: string[]) => isAdmin || demoViewer || permissions.some(permission => userPermissions.includes(permission));
+      const domainAccess = {
+        users: hasAny("user_view"),
+        employees: assetEnabled && hasAny("employee_update", "offboarding_approve"),
+        assets: assetEnabled && hasAny("asset_view", "asset_update"),
+        vendors: assetEnabled && hasAny("vendor_view", "vendor_update"),
+        financial: assetEnabled && hasAny("finance_view", "budget_view", "purchase_order_update"),
+        operations: assetEnabled && hasAny("asset_view", "asset_update", "maintenance_view", "maintenance_update"),
+        cmdb: cmdbEnabled && hasAny("cmdb_view", "asset_view", "asset_update"),
+        incidents: itsmEnabled && hasAny("ticket_view_all"),
+        changes: itsmEnabled && hasAny("change_view_all", "change_view_own"),
+        projects: projectsEnabled && hasAny("project_view", "project_manage"),
+        risk: riskEnabled && hasAny("risk_manage", "change_manage", "compliance_view", "audit_view"),
+      };
 
       const [
         identityCounts,
@@ -6148,46 +6169,74 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const attentionQueue = uniqueAttentionQueue.sort((a, b) => {
         const priorityOrder: Record<string, number> = { critical: 0, high: 1, P1: 0, P2: 1, medium: 2, P3: 3, low: 4, P4: 4 };
         return (priorityOrder[a.priority] ?? 3) - (priorityOrder[b.priority] ?? 3);
+      }).filter(item => {
+        const permissionsByPath: Record<string, boolean> = {
+          "/employees": domainAccess.employees, "/access-governance": hasAny("access_governance_view"),
+          "/servers": domainAccess.cmdb, "/applications": domainAccess.cmdb,
+          "/vendors": domainAccess.vendors, "/finance/purchase-invoices": domainAccess.financial,
+          "/maintenance": domainAccess.operations, "/projects": domainAccess.projects,
+          "/risks": domainAccess.risk, "/changes": domainAccess.changes,
+          "/incidents/tracker": domainAccess.incidents, "/service-requests/tracker": domainAccess.incidents,
+        };
+        return permissionsByPath[item.href] === true;
       }).slice(0, 12);
+
+      const dashboardMetrics = { ...domainData.metrics };
+      if (!domainAccess.assets) dashboardMetrics.assets = { total: 0, inService: 0, assigned: 0, available: 0, inMaintenance: 0, utilizationRate: null };
+      if (!domainAccess.employees) dashboardMetrics.employees = { total: 0, active: 0, pendingOffboarding: 0, completedOffboarding: 0, offboardingEligible: 0, offboardingCompletionRate: null };
+      if (!domainAccess.vendors) dashboardMetrics.vendors = { total: 0, active: 0, reviewsDue: 0, certifications: 0, currentCertifications: 0, certificationCurrencyRate: null };
+      if (!domainAccess.financial) dashboardMetrics.financial = { budget: 0, spend: 0, budgetUtilizationRate: null, currencyCode: "SAR", overdueInvoices: 0, pendingPurchaseOrders: 0 };
+      if (!domainAccess.operations) dashboardMetrics.operations = { scheduledMaintenance: 0, dueMaintenance: 0, overdueMaintenance: 0, completedInPeriod: 0, completedPreviousPeriod: 0, onTimeInPeriod: 0, onTimeRate: null, scheduledCompletedInPeriod: 0 };
+      if (!domainAccess.cmdb) dashboardMetrics.cmdb = { servers: 0, onlineServers: 0, offlineServers: 0, availabilityRate: null, activeApplications: 0, criticalApplications: 0 };
+      if (!domainAccess.projects) dashboardMetrics.projects = { total: 0, active: 0, delayed: 0, tasks: 0, completedTasks: 0, overdueTasks: 0, taskCompletionRate: null, budget: 0, spend: 0, budgetUtilizationRate: null };
+      if (!domainAccess.risk) dashboardMetrics.risk = { total: 0, open: 0, highExposure: 0, overdueReviews: 0, mitigationActions: 0, completedMitigations: 0, mitigationCompletionRate: null, reviewsInPeriod: 0, reviewsPreviousPeriod: 0 };
+      const activityPermissions: Record<string, boolean> = {
+        "/assets": domainAccess.assets, "/employees": domainAccess.employees, "/vendors": domainAccess.vendors,
+        "/finance/budgets": domainAccess.financial, "/servers": domainAccess.cmdb, "/applications": domainAccess.cmdb,
+        "/incidents/tracker": domainAccess.incidents, "/service-requests/tracker": domainAccess.incidents,
+        "/changes": domainAccess.changes, "/projects": domainAccess.projects, "/risks": domainAccess.risk,
+      };
+      const recentActivity = domainData.activity.filter(item => activityPermissions[item.href] === true);
 
       res.json({
         reportingWindow: { days, from: reportingFrom?.toISOString() ?? null, through: now.toISOString() },
-        presence,
+        presence: domainAccess.users ? presence : { activeUsersNow: 0, available: false },
         projects: { totalProjects: projectCounts[0]?.total ?? 0 },
         identity: {
-          activeEmployees: identityCounts[0]?.activeEmployees ?? 0,
-          pendingOffboardingClearances: pendingOffboardingCount[0]?.total ?? 0,
-          expiringAccessGrants: accessExpiryCounts[0]?.expiring ?? 0,
-          expiredAccessGrants: accessExpiryCounts[0]?.expired ?? 0,
+          activeEmployees: domainAccess.employees ? identityCounts[0]?.activeEmployees ?? 0 : 0,
+          pendingOffboardingClearances: domainAccess.employees ? pendingOffboardingCount[0]?.total ?? 0 : 0,
+          expiringAccessGrants: hasAny("access_governance_view") ? accessExpiryCounts[0]?.expiring ?? 0 : 0,
+          expiredAccessGrants: hasAny("access_governance_view") ? accessExpiryCounts[0]?.expired ?? 0 : 0,
         },
         infrastructure: {
-          totalServers: serverCounts[0]?.total ?? 0,
-          serversOnline: serverCounts[0]?.online ?? 0,
-          serversMaintenance: serverCounts[0]?.maintenance ?? 0,
-          serversOffline: serverCounts[0]?.offline ?? 0,
-          activeApplications: activeApplications[0]?.total ?? 0,
-          configurationFiles: configurationFileCount[0]?.total ?? 0,
+          totalServers: domainAccess.cmdb ? serverCounts[0]?.total ?? 0 : 0,
+          serversOnline: domainAccess.cmdb ? serverCounts[0]?.online ?? 0 : 0,
+          serversMaintenance: domainAccess.cmdb ? serverCounts[0]?.maintenance ?? 0 : 0,
+          serversOffline: domainAccess.cmdb ? serverCounts[0]?.offline ?? 0 : 0,
+          activeApplications: domainAccess.cmdb ? activeApplications[0]?.total ?? 0 : 0,
+          configurationFiles: domainAccess.cmdb ? configurationFileCount[0]?.total ?? 0 : 0,
         },
         serviceDesk: {
-          openIncidentsByPriority: incidentsByPriority,
-          pendingCabApprovals: pendingApprovalCount[0]?.total ?? 0,
-          slaDueSoonCount: Number(incidentMetrics.dueSoon) || 0,
-          slaBreachedCount: Number(incidentMetrics.overdue) || 0,
-          resolutionSla: { withinSla: Number(incidentMetrics.slaWithin) || 0, breached: Number(incidentMetrics.slaBreached) || 0 },
+          openIncidentsByPriority: domainAccess.incidents ? incidentsByPriority : { P1: 0, P2: 0, P3: 0, P4: 0, Other: 0 },
+          pendingCabApprovals: domainAccess.changes ? pendingApprovalCount[0]?.total ?? 0 : 0,
+          slaDueSoonCount: domainAccess.incidents ? Number(incidentMetrics.dueSoon) || 0 : 0,
+          slaBreachedCount: domainAccess.incidents ? Number(incidentMetrics.overdue) || 0 : 0,
+          resolutionSla: domainAccess.incidents ? { withinSla: Number(incidentMetrics.slaWithin) || 0, breached: Number(incidentMetrics.slaBreached) || 0 } : { withinSla: 0, breached: 0 },
         },
-        serviceRequests: serviceRequestCounts,
-        domainMetrics: domainData.metrics,
-        recentActivity: domainData.activity,
+        serviceRequests: domainAccess.incidents ? serviceRequestCounts : null,
+        domainMetrics: dashboardMetrics,
+        recentActivity,
         itam: {
-          hardwareAssetValuation: seats.hardwareAssetValuation,
-          softwareSeatUtilization: seats.totalSeats > 0 ? Math.round((seats.usedSeats / seats.totalSeats) * 100) : null,
-          usedSeats: seats.usedSeats,
-          totalSeats: seats.totalSeats,
-          contractsExpiring30Days: contractCount?.total ?? 0,
+          hardwareAssetValuation: domainAccess.assets ? seats.hardwareAssetValuation : 0,
+          softwareSeatUtilization: domainAccess.assets && seats.totalSeats > 0 ? Math.round((seats.usedSeats / seats.totalSeats) * 100) : null,
+          usedSeats: domainAccess.assets ? seats.usedSeats : 0,
+          totalSeats: domainAccess.assets ? seats.totalSeats : 0,
+          contractsExpiring30Days: domainAccess.vendors ? contractCount?.total ?? 0 : 0,
         },
-        accessExpiry: accessExpiryCounts[0] ?? { valid: 0, expiring: 0, expired: 0 },
-        applicationCriticality: criticalityCounts[0] ?? { P1: 0, P2: 0, P3: 0, P4: 0 },
+        accessExpiry: hasAny("access_governance_view") ? accessExpiryCounts[0] ?? { valid: 0, expiring: 0, expired: 0 } : { valid: 0, expiring: 0, expired: 0 },
+        applicationCriticality: domainAccess.cmdb ? criticalityCounts[0] ?? { P1: 0, P2: 0, P3: 0, P4: 0 } : { P1: 0, P2: 0, P3: 0, P4: 0, Other: 0 },
         attentionQueue,
+        domains: domainAccess,
       });
     } catch (error) {
       console.error("Failed to build executive dashboard aggregates:", error);
