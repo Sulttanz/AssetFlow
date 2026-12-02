@@ -767,6 +767,55 @@ describe("change detail CAB approvals", () => {
     expect(screen.getByRole("option", { name: "Alice" })).toBeTruthy();
   });
 
+  it("refreshes CAB account eligibility while the Approvals tab is visible", async () => {
+    auth.isAdmin = true;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const users = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    await openApprovals([], [], [], [], users);
+    const userListRequests = vi.fn(async () => ({ ok: true, json: async () => users }));
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url === "/api/users") return userListRequests();
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }));
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+
+    expect(userListRequests).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops CAB account polling after leaving Approvals or closing change details", async () => {
+    auth.isAdmin = true;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const users = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    const { user } = await openApprovals([], [], [], [], users);
+    const userListRequests = vi.fn(async () => ({ ok: true, json: async () => users }));
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url === "/api/users") return userListRequests();
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }));
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(userListRequests).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("tab", { name: "Details" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(userListRequests).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("tab", { name: /Approvals \(/ }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(userListRequests).toHaveBeenCalledTimes(2);
+
+    await user.click(screen.getByLabelText("Close"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(userListRequests).toHaveBeenCalledTimes(2);
+  });
+
   it("hides cached CAB candidates after a failed refresh and restores them only after retry succeeds", async () => {
     auth.isAdmin = true;
     const cachedUsers = [
