@@ -345,6 +345,51 @@ describe("CAB route notifications across signed-in sessions", () => {
     expect(store.getDisabledCabAlertChanges).toHaveBeenCalledTimes(1);
   });
 
+  it("hides manager blockers after a change starts or closes without removing its pending approval history", async () => {
+    const manager = await login("manager");
+    const assignedApproval: Approval = {
+      id: "approval-disabled-alice",
+      changeId: change.id,
+      approverId: null,
+      originalApproverId: "alice",
+      decision: "pending",
+      removedAt: null,
+      removedById: null,
+      decidedAt: null,
+    };
+    approvals.push(assignedApproval);
+    store.getDisabledCabAlertChanges.mockImplementation(async () =>
+      change.status === "submitted" ? [{
+        id: change.id,
+        changeNumber: change.changeNumber,
+        title: change.title,
+        type: change.type,
+        approverLabel: "Former Reviewer",
+        approverAccountStatus: "deleted",
+      }] : []);
+
+    change.status = "submitted";
+    const submittedResponse = await request("/api/alerts", manager);
+    expect((await submittedResponse.json()).filter((alert: { title: string }) => alert.title.startsWith("Blocked CAB:")))
+      .toHaveLength(1);
+
+    for (const status of ["in_progress", "completed"]) {
+      change.status = status;
+      const response = await request("/api/alerts", manager);
+      expect(response.status).toBe(200);
+      expect((await response.json()).filter((alert: { title: string }) => alert.title.startsWith("Blocked CAB:")))
+        .toEqual([]);
+
+      const historyResponse = await request("/api/changes?page=1&pageSize=25", manager);
+      expect(historyResponse.status).toBe(200);
+      expect((await historyResponse.json()).changes[0].approvals).toMatchObject([{
+        id: assignedApproval.id,
+        decision: "pending",
+        removedAt: null,
+      }]);
+    }
+  });
+
   it("clears the manager blocker alert after an approver is re-enabled without changing assignments", async () => {
     const manager = await login("manager");
     let approverIsActive = false;

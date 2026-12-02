@@ -30,8 +30,10 @@ describe("CAB alert storage query", () => {
     { id: "change-2", changeNumber: "CHG-000002", title: "Legacy null decision", type: "emergency", createdAt: new Date("2026-10-03T10:00:00Z") },
   ];
   const disabledApproverRows = [
-    { id: "change-3", changeNumber: "CHG-000003", title: "Blocked change", type: "normal", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-02T10:00:00Z") },
-    { id: "change-4", changeNumber: "CHG-000004", title: "Deleted approver change", type: "normal", approverLabel: "Former Reviewer", approverId: null, approverIsActive: null, createdAt: new Date("2026-10-01T10:00:00Z") },
+    { id: "change-3", changeNumber: "CHG-000003", title: "Blocked change", type: "normal", status: "submitted", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-02T10:00:00Z") },
+    { id: "change-4", changeNumber: "CHG-000004", title: "Deleted approver change", type: "normal", status: "submitted", approverLabel: "Former Reviewer", approverId: null, approverIsActive: null, createdAt: new Date("2026-10-01T10:00:00Z") },
+    { id: "change-5", changeNumber: "CHG-000005", title: "Started change", type: "normal", status: "in_progress", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-03T10:00:00Z") },
+    { id: "change-6", changeNumber: "CHG-000006", title: "Closed change", type: "normal", status: "completed", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-04T10:00:00Z") },
   ];
   let query: {
     selection?: Record<string, unknown>;
@@ -85,7 +87,8 @@ describe("CAB alert storage query", () => {
         then(resolve: (value: typeof joinedRows) => unknown, reject?: (reason: unknown) => unknown) {
           // Model PostgreSQL SELECT DISTINCT over the projected change fields.
           const sourceRows = query.joins?.length === 2
-            ? disabledApproverRows.filter(row => row.approverId === null || row.approverIsActive === false)
+            ? disabledApproverRows.filter(row =>
+              row.status === "submitted" && (row.approverId === null || row.approverIsActive === false))
             : joinedRows;
           const uniqueRows = Array.from(new Map(
             sourceRows.map(row => [
@@ -143,7 +146,7 @@ describe("CAB alert storage query", () => {
     expect(query.orderBySql?.join(" ")).toContain('"changes"."id"');
   });
 
-  it("includes pending assignments for disabled and deleted accounts, but excludes removed or resolved rows", async () => {
+  it("includes pending disabled or deleted approvers only while changes remain submitted", async () => {
     const result = await new DatabaseStorage().getDisabledCabAlertChanges();
 
     expect(result).toEqual([
@@ -173,7 +176,8 @@ describe("CAB alert storage query", () => {
     expect(query.whereSql).toMatch(
       /"change_approvals"\."decision" = \$2 or "change_approvals"\."decision" is null/,
     );
-    expect(query.whereParams).toEqual([false, "pending"]);
+    expect(query.whereSql).toContain('"changes"."status" = $3');
+    expect(query.whereParams).toEqual([false, "pending", "submitted"]);
     expect(query.selection).toHaveProperty("approverLabel");
   });
 
@@ -186,7 +190,7 @@ describe("CAB alert storage query", () => {
     expect((await storage.getDisabledCabAlertChanges()).map(row => row.id)).toEqual(["change-4"]);
     expect(query.joins?.map(join => join.table)).toEqual([changeApprovals, users]);
     expect(query.whereSql).toContain('"users"."is_active" = $1');
-    expect(query.whereParams).toEqual([false, "pending"]);
+    expect(query.whereParams).toEqual([false, "pending", "submitted"]);
   });
 
   describe.skipIf(!databaseIntegrationEnabled)("PostgreSQL query plan", () => {

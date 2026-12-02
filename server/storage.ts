@@ -4845,7 +4845,8 @@ export class DatabaseStorage implements IStorage {
       .innerJoin(changeApprovals, eq(changeApprovals.changeId, changes.id))
       .leftJoin(users, eq(users.id, changeApprovals.approverId))
       .where(and(or(isNull(changeApprovals.approverId), eq(users.isActive, false)), isNull(changeApprovals.removedAt),
-        or(eq(changeApprovals.decision, "pending"), isNull(changeApprovals.decision))))
+        or(eq(changeApprovals.decision, "pending"), isNull(changeApprovals.decision)),
+        eq(changes.status, "submitted")))
       .orderBy(desc(changes.createdAt), desc(changes.id));
     return rows.map(({ id, changeNumber, title, type, approverLabel, approverId }) =>
       ({ id, changeNumber, title, type, approverLabel, approverAccountStatus: approverId === null ? "deleted" : "disabled" }));
