@@ -13,10 +13,12 @@ vi.mock("@/components/ui/scroll-area", () => ({
 }));
 
 const auth = vi.hoisted(() => ({ userId: "alice" as string | null, isAdmin: false }));
+const toastSpy = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({ user: auth.userId ? { id: auth.userId, permissions: auth.isAdmin ? ["system_admin"] : [] } : null }),
   useHasPermission: (permission: string) => permission === "system_admin" && auth.isAdmin,
 }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: toastSpy }) }));
 
 const assignedAt = "2026-06-01T10:15:00.000Z";
 const decidedAt = "2026-06-02T14:30:00.000Z";
@@ -78,6 +80,7 @@ async function openApprovals(
 beforeEach(() => {
   auth.userId = "alice";
   auth.isAdmin = false;
+  toastSpy.mockClear();
   HTMLElement.prototype.hasPointerCapture = () => false;
   HTMLElement.prototype.setPointerCapture = () => {};
   HTMLElement.prototype.releasePointerCapture = () => {};
@@ -899,6 +902,39 @@ describe("change detail CAB approvals", () => {
     expect(within(panel).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(within(panel).queryByRole("button", { name: "Reject" })).toBeNull();
     expect(within(panel).getByText("Pending")).toBeTruthy();
+  });
+
+  it("shows the retry message when a CAB removal fails because audit storage is unavailable", async () => {
+    auth.isAdmin = true;
+    auth.userId = "alice";
+    const { user, panel } = await openApprovals([approval("Bob", "pending", "bob")]);
+    const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (options?.method === "DELETE") {
+        return {
+          ok: false,
+          status: 503,
+          text: async () => JSON.stringify({
+            message: "CAB approver was not removed because the audit record could not be saved. Please try again later.",
+            code: "CAB_AUDIT_UNAVAILABLE",
+          }),
+        } as Response;
+      }
+      return normalFetch(url, options);
+    });
+
+    await user.click(within(panel).getByRole("button", { name: "Remove Bob Reviewer as CAB approver" }));
+    await user.click(screen.getByRole("button", { name: "Remove Approver" }));
+
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Unable to remove approver",
+      description: "CAB approver was not removed because the audit record could not be saved. Please try again later.",
+      variant: "destructive",
+    })));
+    expect(toastSpy).not.toHaveBeenCalledWith(expect.objectContaining({ title: "CAB approver removed" }));
+    expect(within(panel).getByText("Bob Reviewer")).toBeTruthy();
+    expect(within(panel).getByText("Pending")).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Remove Bob Reviewer as CAB approver" })).toBeTruthy();
   });
 
   it.each([

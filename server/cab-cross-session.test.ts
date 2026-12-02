@@ -523,6 +523,40 @@ describe("CAB route notifications across signed-in sessions", () => {
     }
   });
 
+  it("returns a safe retry message and keeps the CAB assignment active when audit storage fails", async () => {
+    const manager = await login("manager");
+    const assignment: Approval = {
+      id: "approval-audit-failure",
+      changeId: change.id,
+      approverId: "alice",
+      originalApproverId: "alice",
+      decision: "pending",
+      removedAt: null,
+      removedById: null,
+      decidedAt: null,
+    };
+    approvals.push(assignment);
+    store.removeChangeApproval.mockRejectedValueOnce(Object.assign(
+      new Error("CAB removal audit record could not be saved"),
+      { code: "CAB_AUDIT_UNAVAILABLE" },
+    ));
+
+    const response = await request(
+      `/api/changes/${change.id}/approvals/${assignment.id}`,
+      manager,
+      "DELETE",
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      message: "CAB approver was not removed because the audit record could not be saved. Please try again later.",
+      code: "CAB_AUDIT_UNAVAILABLE",
+    });
+    expect(approvals).toEqual([assignment]);
+    expect(store.removeChangeApproval).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls.some(([sql]) => String(sql).includes("pg_notify"))).toBe(false);
+  });
+
   it("returns one duplicate conflict when concurrent assignments hit the database uniqueness fallback", async () => {
     const manager = await login("manager");
     const secondManager = await login("bob");

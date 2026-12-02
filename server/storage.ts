@@ -5250,28 +5250,35 @@ export class DatabaseStorage implements IStorage {
 
       // Keep the compliance event in the same transaction as the soft removal.
       // If audit persistence fails, the assignment history must remain active.
-      await tx.insert(auditLogs).values({
-        userId: removedById,
-        action: "DELETE",
-        tableName: "change_approvals",
-        recordId: removed.id,
-        recordName: `CAB approver ${removed.originalApproverId} on change ${removed.changeId}`,
-        oldValues: JSON.stringify({
-          changeId: previous.changeId,
-          approverId: previous.originalApproverId,
-          decision: previous.decision,
-          removedAt: previous.removedAt,
-        }),
-        newValues: JSON.stringify({
-          changeId: removed.changeId,
-          approverId: removed.originalApproverId,
-          decision: removed.decision,
-          removedAt: removed.removedAt,
-          removedById: removed.removedById,
-        }),
-        ipAddress: auditContext.ipAddress ?? null,
-        userAgent: auditContext.userAgent ?? null,
-      });
+      try {
+        await tx.insert(auditLogs).values({
+          userId: removedById,
+          action: "DELETE",
+          tableName: "change_approvals",
+          recordId: removed.id,
+          recordName: `CAB approver ${removed.originalApproverId} on change ${removed.changeId}`,
+          oldValues: JSON.stringify({
+            changeId: previous.changeId,
+            approverId: previous.originalApproverId,
+            decision: previous.decision,
+            removedAt: previous.removedAt,
+          }),
+          newValues: JSON.stringify({
+            changeId: removed.changeId,
+            approverId: removed.originalApproverId,
+            decision: removed.decision,
+            removedAt: removed.removedAt,
+            removedById: removed.removedById,
+          }),
+          ipAddress: auditContext.ipAddress ?? null,
+          userAgent: auditContext.userAgent ?? null,
+        });
+      } catch (cause) {
+        throw Object.assign(new Error("CAB removal audit record could not be saved"), {
+          code: "CAB_AUDIT_UNAVAILABLE",
+          cause,
+        });
+      }
 
       const active = await tx.select({ decision: changeApprovals.decision })
         .from(changeApprovals)

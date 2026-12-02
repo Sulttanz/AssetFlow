@@ -12114,6 +12114,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({ success: true });
     } catch (error) {
       console.error("Failed to remove approval:", error);
+      if ((error as { code?: string })?.code === "CAB_AUDIT_UNAVAILABLE") {
+        return res.status(503).json({
+          message: "CAB approver was not removed because the audit record could not be saved. Please try again later.",
+          code: "CAB_AUDIT_UNAVAILABLE",
+        });
+      }
       respondWithApiError(res, error, "Failed to remove approval");
     }
   });

@@ -3988,7 +3988,11 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         method: "DELETE",
         headers: { "x-test-user": managerId },
       });
-      expect(response.status).toBe(500);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        message: "CAB approver was not removed because the audit record could not be saved. Please try again later.",
+        code: "CAB_AUDIT_UNAVAILABLE",
+      });
 
       const [stillAssigned] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
       expect(stillAssigned).toMatchObject({

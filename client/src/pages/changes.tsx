@@ -166,6 +166,19 @@ function userLabel(u?: { username: string; firstName: string | null; lastName: s
   if (!u) return "—";
   return `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() || u.username;
 }
+function getMutationErrorMessage(error: unknown, fallback: string) {
+  if (!(error instanceof Error)) return fallback;
+  const jsonStart = error.message.indexOf("{");
+  if (jsonStart >= 0) {
+    try {
+      const response = JSON.parse(error.message.slice(jsonStart));
+      if (typeof response.message === "string") return response.message;
+    } catch {
+      // Preserve the original message when the response body is not JSON.
+    }
+  }
+  return error.message || fallback;
+}
 function durationLabel(ms: number) {
   const mins = Math.floor(ms / 60000);
   if (mins < 60) return `${mins}m`;
@@ -813,7 +826,11 @@ export default function Changes() {
       queryClient.invalidateQueries({ queryKey: ["/api/alerts"] });
       toast({ title: "CAB approver removed" });
     },
-    onError: (error: any) => toast({ title: "Unable to remove approver", description: error?.message ?? "Failed to remove approver", variant: "destructive" }),
+    onError: (error: unknown) => toast({
+      title: "Unable to remove approver",
+      description: getMutationErrorMessage(error, "Failed to remove approver"),
+      variant: "destructive",
+    }),
   });
 
   const pirMutation = useMutation({
