@@ -390,7 +390,7 @@ describe("CAB route notifications across signed-in sessions", () => {
     }
   });
 
-  it("keeps the manager blocker alert for another inactive approver after reactivation", async () => {
+  it("restores a manager blocker when a reactivated reviewer is disabled again", async () => {
     const manager = await login("manager");
     const inactiveApproverIds = new Set(["alice", "bob"]);
     const assignedApprovals: Approval[] = [
@@ -475,7 +475,43 @@ describe("CAB route notifications across signed-in sessions", () => {
         link: "/changes?approval=change-1",
       },
     ]);
-    expect(store.getDisabledCabAlertChanges).toHaveBeenCalledTimes(2);
+
+    inactiveApproverIds.delete("bob");
+    const activeResponse = await request("/api/alerts", manager);
+    expect(activeResponse.status).toBe(200);
+    expect((await activeResponse.json()).filter((alert: { type: string }) => alert.type === "cab")).toEqual([
+      {
+        type: "cab",
+        severity: "high",
+        title: "CAB Vote Pending: CHG-000002",
+        message: "Other CAB review is waiting for your CAB decision",
+        changeId: "change-2",
+        link: "/changes?approval=change-2",
+      },
+    ]);
+
+    inactiveApproverIds.add("alice");
+    const disabledAgainResponse = await request("/api/alerts", manager);
+    expect(disabledAgainResponse.status).toBe(200);
+    expect((await disabledAgainResponse.json()).filter((alert: { type: string }) => alert.type === "cab")).toMatchObject([
+      {
+        type: "cab",
+        severity: "high",
+        title: "CAB Vote Pending: CHG-000002",
+        message: "Other CAB review is waiting for your CAB decision",
+        changeId: "change-2",
+        link: "/changes?approval=change-2",
+      },
+      {
+        type: "cab",
+        severity: "high",
+        title: "Blocked CAB: CHG-000001",
+        message: "CHG-000001 — Upgrade network is blocked by a pending assignment for disabled CAB approver Disabled Reviewer. Remove the assignment and add an active approver.",
+        changeId: "change-1",
+        link: "/changes?approval=change-1",
+      },
+    ]);
+    expect(store.getDisabledCabAlertChanges).toHaveBeenCalledTimes(4);
 
     const changesResponse = await request("/api/changes?page=1&pageSize=25", manager);
     expect(changesResponse.status).toBe(200);

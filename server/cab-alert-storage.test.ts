@@ -190,7 +190,7 @@ describe("CAB alert storage query", () => {
     expect(query.selection).toHaveProperty("approverLabel");
   });
 
-  it("keeps the remaining inactive approver after one assigned account is reactivated", async () => {
+  it("refreshes disabled approvers when an account is disabled again", async () => {
     const storage = new DatabaseStorage();
 
     expect((await storage.getDisabledCabAlertChanges())
@@ -201,6 +201,11 @@ describe("CAB alert storage query", () => {
     expect((await storage.getDisabledCabAlertChanges())
       .filter(row => row.id === "change-3").map(row => row.approverLabel))
       .toEqual(["Another Inactive Reviewer"]);
+
+    disabledApproverRows[0].approverIsActive = false;
+    expect((await storage.getDisabledCabAlertChanges())
+      .filter(row => row.id === "change-3").map(row => row.approverLabel))
+      .toEqual(["Inactive Reviewer", "Another Inactive Reviewer"]);
     expect(query.joins?.map(join => join.table)).toEqual([changeApprovals, users]);
     expect(query.whereSql).toContain('"users"."is_active" = $1');
     expect(query.whereParams).toEqual([false, "pending", "submitted"]);
