@@ -684,6 +684,7 @@ export default function Changes() {
   const [assignDialogOpen, setAssignDialogOpen] = useState(false);
   const [assignUserId, setAssignUserId] = useState("");
   const [assignDeptId, setAssignDeptId] = useState("");
+  const [assignmentUsersRefreshState, setAssignmentUsersRefreshState] = useState<"idle" | "refreshing" | "ready" | "error">("idle");
   const [pirForm, setPirForm] = useState({ outcome: "successful", summary: "", lessonsLearned: "", incidentsCaused: "", followUpActions: "" });
   const [pirData, setPirData] = useState<any>(null);
   const [pirLoading, setPirLoading] = useState(false);
@@ -763,6 +764,10 @@ export default function Changes() {
   const allUsers = approverUsersQuery.data ?? [];
   const activeUsers = allUsers.filter(account => account.isActive === true);
   const refetchUsers = approverUsersQuery.refetch;
+  const assignmentUsersAreVerified = assignmentUsersRefreshState === "ready"
+    && !approverUsersQuery.isError
+    && !approverUsersQuery.isFetching;
+  const assignmentCandidates = assignmentUsersAreVerified ? activeUsers : [];
   const { data: departments = [] } = useQuery<Department[]>({ queryKey: ["/api/departments"], enabled: canManageChange && isModuleEnabled("asset_management") });
 
   const form = useForm<FormData>({
@@ -901,8 +906,23 @@ export default function Changes() {
   });
 
   // ── Helpers ────────────────────────────────────────────────────────────────
+  async function refreshAssignmentUsers() {
+    setAssignmentUsersRefreshState("refreshing");
+    const result = await refetchUsers();
+    setAssignmentUsersRefreshState(result.isSuccess ? "ready" : "error");
+    return result.isSuccess;
+  }
+
+  async function openChangeAssignment(change: ChangeWithDetails) {
+    setAssignUserId(change.assignedToId ?? "");
+    setAssignDeptId(change.departmentId ?? "");
+    setAssignDialogOpen(true);
+    await refreshAssignmentUsers();
+  }
+
   async function openEdit(c: ChangeWithDetails, e?: React.MouseEvent) {
     e?.stopPropagation();
+    await refreshAssignmentUsers();
     let detailedChange = c;
     if (!c.impactAnalysis) {
       try {
@@ -1060,7 +1080,7 @@ export default function Changes() {
         )}
         {!["completed","cancelled"].includes(change.status) && (
           <Button size="sm" variant="outline" className="gap-1.5 text-gray-600 border-gray-300" disabled={isWorking}
-            onClick={() => { setAssignUserId(change.assignedToId ?? ""); setAssignDeptId(change.departmentId ?? ""); setAssignDialogOpen(true); }}>
+            onClick={() => void openChangeAssignment(change)}>
             <UserCog className="h-3.5 w-3.5" />{change.assignedToId ? "Reassign" : "Assign"}
           </Button>
         )}
@@ -1868,13 +1888,31 @@ export default function Changes() {
                 <SelectTrigger><SelectValue placeholder="Select user…" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__none__">Unassigned</SelectItem>
-                  {activeUsers.map(u => (
+                  {!assignmentUsersAreVerified && (
+                    <SelectItem value="__assignment-users-unavailable" disabled>
+                      {assignmentUsersRefreshState === "refreshing" || approverUsersQuery.isFetching
+                        ? "Checking account eligibility…"
+                        : "Account eligibility unavailable"}
+                    </SelectItem>
+                  )}
+                  {assignmentCandidates.map(u => (
                     <SelectItem key={u.id} value={u.id}>
                       {`${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() || u.username}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+              {(assignmentUsersRefreshState === "refreshing" || approverUsersQuery.isFetching) && (
+                <p role="status" className="mt-2 text-xs text-muted-foreground">Refreshing account eligibility…</p>
+              )}
+              {assignmentUsersRefreshState === "error" && (
+                <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-destructive">
+                  <span>Could not refresh account eligibility. No users are available until a refresh succeeds.</span>
+                  <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => void refreshAssignmentUsers()}>
+                    Retry
+                  </Button>
+                </div>
+              )}
             </div>
             <div>
               <label className="text-sm font-medium mb-1.5 block">Department</label>
@@ -1994,13 +2032,31 @@ export default function Changes() {
                       <FormControl><SelectTrigger><SelectValue placeholder="Select implementer…" /></SelectTrigger></FormControl>
                       <SelectContent>
                         <SelectItem value="__none__">Unassigned</SelectItem>
-                        {activeUsers.map(u => (
+                        {!assignmentUsersAreVerified && (
+                          <SelectItem value="__assignment-users-unavailable" disabled>
+                            {assignmentUsersRefreshState === "refreshing" || approverUsersQuery.isFetching
+                              ? "Checking account eligibility…"
+                              : "Account eligibility unavailable"}
+                          </SelectItem>
+                        )}
+                        {assignmentCandidates.map(u => (
                           <SelectItem key={u.id} value={u.id}>
                             {`${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() || u.username}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select><FormMessage />
+                    {(assignmentUsersRefreshState === "refreshing" || approverUsersQuery.isFetching) && (
+                      <p role="status" className="text-xs text-muted-foreground">Refreshing account eligibility…</p>
+                    )}
+                    {assignmentUsersRefreshState === "error" && (
+                      <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+                        <span>Could not refresh account eligibility. No users are available until a refresh succeeds.</span>
+                        <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => void refreshAssignmentUsers()}>
+                          Retry
+                        </Button>
+                      </div>
+                    )}
                   </FormItem>
                 )} />
                 <FormField control={form.control} name="departmentId" render={({ field }) => (
