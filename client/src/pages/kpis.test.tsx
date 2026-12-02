@@ -7,6 +7,10 @@ const state = vi.hoisted(() => ({
   data: undefined as any, options: {} as any, disabled: new Set<string>(),
   request: vi.fn(), refetch: vi.fn(), error: false,
 }));
+vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({
+  user: { id: "kpi-admin", roles: [{ name: "system_admin" }], permissions: ["system_admin"] },
+  isLoading: false,
+}) }));
 vi.mock("@/hooks/use-modules", () => ({ useModules: () => ({
   isModuleEnabled: (name: string) => !state.disabled.has(name),
 }) }));
@@ -43,6 +47,15 @@ beforeEach(() => {
     changes: { total: 4, successRate: 50, emergencyPct: 25, pendingApprovals: 1,
       thisMonth: 1, failed: 1, byStatus: { draft: 0, submitted: 1, approved: 0,
         rejected: 0, requested: 0, in_progress: 0, completed: 1, failed: 1, cancelled: 1 } },
+    domainMetrics: {
+      employees: { total: 12, active: 10, pendingOffboarding: 1, completedOffboarding: 3, offboardingEligible: 4, offboardingCompletionRate: 75 },
+      cmdb: { servers: 10, onlineServers: 9, offlineServers: 1, availabilityRate: 90, activeApplications: 5, criticalApplications: 2 },
+      vendors: { total: 8, active: 7, reviewsDue: 2, certifications: 10, currentCertifications: 9, certificationCurrencyRate: 90 },
+      financial: { budget: 1000, spend: 800, budgetUtilizationRate: 80, overdueInvoices: 1, pendingPurchaseOrders: 2 },
+      operations: { scheduledMaintenance: 8, dueMaintenance: 2, overdueMaintenance: 1, completedInPeriod: 5, completedPreviousPeriod: 4, onTimeInPeriod: 4, onTimeRate: 80 },
+      projects: { total: 5, active: 4, delayed: 1, tasks: 10, completedTasks: 8, overdueTasks: 1, taskCompletionRate: 80, budget: 2000, spend: 1500, budgetUtilizationRate: 75 },
+      risk: { total: 6, open: 4, highExposure: 1, overdueReviews: 2, mitigationActions: 10, completedMitigations: 9, mitigationCompletionRate: 90, reviewsInPeriod: 3, reviewsPreviousPeriod: 2 },
+    },
   };
   state.request.mockReset().mockResolvedValue({ json: async () => state.data });
 });
@@ -111,5 +124,25 @@ describe("KPI Dashboard metric scope and controls", () => {
     render(<KpiDashboard />);
     expect(screen.getByText("Showing the last loaded snapshot. Refresh failed; retrying automatically.")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Service Request KPIs" })).toBeTruthy();
+  });
+  it("covers the nine domains with separate scope controls and metric definitions", () => {
+    render(<KpiDashboard />);
+    for (const label of [
+      "Asset KPIs", "Employee KPIs", "CMDB & Infrastructure KPIs", "Vendor KPIs",
+      "Financial KPIs", "Incident KPIs", "Operations KPIs", "Project Management KPIs",
+      "Risk Management & Compliance KPIs",
+    ]) expect(screen.getByRole("region", { name: label })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Domain scope" })).toBeTruthy();
+    expect(screen.getByLabelText(/Metric formula and target/)).toBeTruthy();
+    fireEvent.change(screen.getByRole("combobox", { name: "Domain scope" }), { target: { value: "risk" } });
+    expect(screen.queryByRole("region", { name: "Asset KPIs" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Risk Management & Compliance KPIs" })).toBeTruthy();
+  });
+  it("shows translated all-domain scope and metric guidance in Arabic RTL", () => {
+    localStorage.setItem("assetflow-language", "ar");
+    render(<LanguageProvider><KpiDashboard /></LanguageProvider>);
+    expect(screen.getByRole("combobox", { name: "نطاق المجالات" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "مؤشرات إدارة المخاطر والامتثال" })).toBeTruthy();
+    expect(document.documentElement.dir).toBe("rtl");
   });
 });

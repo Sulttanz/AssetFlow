@@ -92,6 +92,7 @@ import { registerChangeReportLayoutRoutes } from "./change-report-layout-routes"
 import { getServiceRequestMetrics } from "./dashboard-service-requests";
 import { getSignedInPresence } from "./dashboard-presence";
 import { getIncidentMetrics } from "./dashboard-incidents";
+import { getDashboardDomainData } from "./dashboard-domain-metrics";
 import { registerStorageConfigurationRoutes } from "./storage-configuration";
 
 // Column order is part of the import format; both template and export use it.
@@ -5999,9 +6000,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const contractThrough = new Date(now);
       contractThrough.setDate(contractThrough.getDate() + 30);
       const contractThroughDate = toDateInputValue(contractThrough);
-      const [assetEnabled, cmdbEnabled, itsmEnabled, projectsEnabled] = await Promise.all([
+      const [assetEnabled, cmdbEnabled, itsmEnabled, projectsEnabled, riskEnabled] = await Promise.all([
         isFeatureEnabled("asset_management"), isFeatureEnabled("cmdb"), isFeatureEnabled("itsm"),
-        isFeatureEnabled("project_management"),
+        isFeatureEnabled("project_management"), isFeatureEnabled("risk_management"),
       ]);
 
       const [
@@ -6021,6 +6022,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         expiredAccessItems,
         projectCounts,
         presence,
+        domainData,
       ] = await Promise.all([
         assetEnabled ? db.select({
           activeEmployees: sql<number>`count(*) FILTER (WHERE lower(${employees.status}) = 'active')::int`,
@@ -6105,6 +6107,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         )).orderBy(asc(employeeAccessRights.expiresAt)).limit(8) : [],
         projectsEnabled ? db.select({ total: sql<number>`count(*)::int` }).from(projects) : [],
         getSignedInPresence(now),
+        getDashboardDomainData({
+          assets: assetEnabled, cmdb: cmdbEnabled, itsm: itsmEnabled,
+          projects: projectsEnabled, risk: riskEnabled,
+        }, now, reportingFrom, reportingFrom ? new Date(now.getTime() - 2 * days! * 24 * 60 * 60 * 1000) : null),
       ]);
 
       const [contractCount] = assetEnabled ? await db.select({ total: sql<number>`count(*)::int` })
@@ -6120,6 +6126,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
       const seats = financialCounts[0] ?? { hardwareAssetValuation: 0, usedSeats: 0, totalSeats: 0 };
       const attentionQueue = [
+        ...domainData.actions,
         ...pendingOffboardings.map(item => ({
           id: item.id, type: "offboarding", title: `Pending offboarding: ${item.title}`,
           description: "Required clearance records are incomplete.", href: "/employees",
@@ -6165,6 +6172,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           resolutionSla: { withinSla: Number(incidentMetrics.slaWithin) || 0, breached: Number(incidentMetrics.slaBreached) || 0 },
         },
         serviceRequests: serviceRequestCounts,
+        domainMetrics: domainData.metrics,
+        recentActivity: domainData.activity,
         itam: {
           hardwareAssetValuation: seats.hardwareAssetValuation,
           softwareSeatUtilization: seats.totalSeats > 0 ? Math.round((seats.usedSeats / seats.totalSeats) * 100) : null,
@@ -12742,6 +12751,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // ── KPI Dashboard ────────────────────────────────────────────────────────
   app.get("/api/kpis", requireAuth, async (req, res) => {
     try {
+      const [userRoles, userPermissions] = await Promise.all([
+        storage.getUserRoles(req.user!.id),
+        storage.getUserPermissions(req.user!.id),
+      ]);
+      const isAdmin = userPermissions.includes("system_admin") ||
+        userRoles.some(role => getStandardRoleKey(role.name) === "system_admin");
+      const roleKeys = getPersonaRoleKeys(userRoles.map(role => role.name));
+      if (!isAdmin && !isDemoViewer(userRoles.map(role => role.name)) &&
+          !roleKeys.some(role => role === "it_manager" || role === "cab_member")) {
+        return res.status(403).json({ message: "KPI analytics are available to IT Managers, CAB Members, and administrators" });
+      }
       const now = new Date();
       const timeframe = z.enum(["7", "30", "90"]).optional().safeParse(req.query.days);
       if (!timeframe.success) {
@@ -12754,25 +12774,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const reportingFrom = new Date(now.getTime() - days * 86_400_000);
       const previousFrom = new Date(now.getTime() - days * 2 * 86_400_000);
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      const [itsmEnabled, assetEnabled] = await Promise.all([
+      const [itsmEnabled, assetEnabled, cmdbEnabled, projectsEnabled, riskEnabled] = await Promise.all([
         isFeatureEnabled("itsm"),
         isFeatureEnabled("asset_management"),
+        isFeatureEnabled("cmdb"),
+        isFeatureEnabled("project_management"),
+        isFeatureEnabled("risk_management"),
       ]);
-      if (!itsmEnabled) return sendFeatureNotEnabled(res, "itsm");
 
-      const [incidentResult, serviceRequestResult, presence, assets, problems, changeSummary, pendingVotes] = await Promise.all([
-        getIncidentMetrics(now, reportingFrom, previousFrom),
-        getServiceRequestMetrics(now, reportingFrom, previousFrom),
+      const [incidentResult, serviceRequestResult, presence, assets, problems, changeSummary, pendingVotes, domainData] = await Promise.all([
+        itsmEnabled ? getIncidentMetrics(now, reportingFrom, previousFrom) : Promise.resolve({} as Awaited<ReturnType<typeof getIncidentMetrics>>),
+        itsmEnabled ? getServiceRequestMetrics(now, reportingFrom, previousFrom) : null,
         getSignedInPresence(now),
         assetEnabled ? storage.getAssets() : Promise.resolve([]),
-        storage.getProblems(),
-        storage.getChangeReportSummary(startOfMonth),
-        pool.query<{ total: number }>(`
+        itsmEnabled ? storage.getProblems() : Promise.resolve([]),
+        itsmEnabled ? storage.getChangeReportSummary(startOfMonth) : Promise.resolve({
+          total: 0, completed: 0, failed: 0, cancelled: 0, emergency: 0, pendingApprovals: 0, thisMonth: 0,
+          draft: 0, submitted: 0, approved: 0, rejected: 0, requested: 0, inProgress: 0,
+        }),
+        itsmEnabled ? pool.query<{ total: number }>(`
           SELECT count(*)::int AS total
           FROM change_approvals a INNER JOIN changes c ON c.id = a.change_id
           WHERE a.removed_at IS NULL AND (a.decision IS NULL OR a.decision = 'pending')
             AND lower(c.status) NOT IN ('completed', 'failed', 'cancelled', 'rejected', 'closed')
-        `),
+        `) : Promise.resolve({ rows: [{ total: 0 }] }),
+        getDashboardDomainData({
+          assets: assetEnabled, cmdb: cmdbEnabled, itsm: itsmEnabled,
+          projects: projectsEnabled, risk: riskEnabled,
+        }, now, reportingFrom, previousFrom, false),
       ]);
       const incidentMetrics = incidentResult;
       const countValue = (value: unknown) => {
@@ -12851,6 +12880,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           },
         },
         serviceRequests: serviceRequestResult,
+        domainMetrics: domainData.metrics,
         assets: {
           total: totalA,
           utilization,
@@ -12890,6 +12920,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
             failed: changeSummary.failed,
             cancelled: changeSummary.cancelled,
           },
+        },
+        domains: {
+          employees: assetEnabled, vendors: assetEnabled, financial: assetEnabled, operations: assetEnabled,
+          assets: assetEnabled, cmdb: cmdbEnabled, itsm: itsmEnabled, projects: projectsEnabled, risk: riskEnabled,
         },
         generatedAt: now.toISOString(),
       });

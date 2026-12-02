@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   isLoading: false,
   isError: false,
   isFetching: false,
+  dataUpdatedAt: 0,
   refetch: vi.fn(),
   request: vi.fn(),
 }));
@@ -26,6 +27,7 @@ vi.mock("@tanstack/react-query", () => ({ useQuery: (options: unknown) => {
     isLoading: state.isLoading,
     isError: state.isError,
     isFetching: state.isFetching,
+    dataUpdatedAt: state.dataUpdatedAt,
     refetch: state.refetch,
   };
 } }));
@@ -58,6 +60,19 @@ const fixture = () => ({
   accessExpiry: { valid: 1, expiring: 0, expired: 0 },
   applicationCriticality: { P1: 1, P2: 0, P3: 0, P4: 0 },
   attentionQueue: [],
+  domainMetrics: {
+    employees: { total: 12, active: 8, pendingOffboarding: 2, completedOffboarding: 3, offboardingEligible: 5, offboardingCompletionRate: 60 },
+    cmdb: { servers: 2, onlineServers: 1, offlineServers: 1, availabilityRate: 50, activeApplications: 3, criticalApplications: 1 },
+    vendors: { total: 4, active: 3, reviewsDue: 1, certifications: 2, currentCertifications: 1, certificationCurrencyRate: 50 },
+    financial: { budget: 10000, spend: 12000, budgetUtilizationRate: 120, overdueInvoices: 1, pendingPurchaseOrders: 2 },
+    operations: { scheduledMaintenance: 3, dueMaintenance: 1, overdueMaintenance: 1, completedInPeriod: 2, completedPreviousPeriod: 1, onTimeInPeriod: 1, onTimeRate: 50 },
+    projects: { total: 5, active: 2, delayed: 1, tasks: 4, completedTasks: 1, overdueTasks: 1, taskCompletionRate: 25, budget: 20000, spend: 10000, budgetUtilizationRate: 50 },
+    risk: { total: 3, open: 2, highExposure: 1, overdueReviews: 1, mitigationActions: 4, completedMitigations: 2, mitigationCompletionRate: 50, reviewsInPeriod: 2, reviewsPreviousPeriod: 1 },
+  },
+  recentActivity: [{
+    id: "activity-1", action: "CREATE", tableName: "assets", recordName: "Laptop A-1",
+    actorName: "Test Admin", timestamp: "2026-12-02T12:00:00.000Z", href: "/assets",
+  }],
 });
 beforeEach(() => {
   state.data = fixture();
@@ -74,8 +89,9 @@ describe("compact executive dashboard controls", () => {
   it("preserves every existing analytical section and adds a linked Total Projects card", () => {
     render(<Dashboard />);
     expect(screen.getByTestId("dashboard-header").getAttribute("data-compact")).toBe("true");
-    expect(screen.getByText("Operational posture across your enabled workspaces.")).toBeTruthy();
-    expect(screen.getByText("Timeframe applies to incident resolutions and request completions; live totals and open queues are current.")).toBeTruthy();
+    expect(screen.getByText("Live queues, alerts, exceptions and recent activity across enabled workspaces.")).toBeTruthy();
+    expect(screen.getByText("Live · refreshes every 15 seconds")).toBeTruthy();
+    expect(screen.getByText("Timeframe applies to incident/request resolutions, maintenance completion, and risk review events; live queues are current.")).toBeTruthy();
     for (const title of ["Identity exposure", "Infrastructure health", "Service desk pressure",
       "Access expiry posture", "Criticality mix", "Spend and commitments", "Attention queue"]) {
       expect(screen.getByRole("heading", { name: title })).toBeTruthy();
@@ -99,6 +115,12 @@ describe("compact executive dashboard controls", () => {
     expect(project.getAttribute("href")).toBe("/projects");
     expect(screen.getByRole("link", { name: /Hardware valuation/ }).getAttribute("href")).toBe("/assets");
     expect(screen.getByRole("link", { name: /Software seats/ }).getAttribute("href")).toBe("/assets");
+    for (const title of ["Employee governance", "Vendor posture", "Financial controls", "Maintenance operations",
+      "Project delivery", "Risk and review posture", "Recent activity"]) {
+      expect(screen.getByRole("heading", { name: title })).toBeTruthy();
+    }
+    expect(screen.getByText("Laptop A-1")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh dashboard now" })).toBeTruthy();
   });
   it("uses a separate query cache and a real API parameter for each timeframe", async () => {
     render(<Dashboard />);
@@ -113,7 +135,7 @@ describe("compact executive dashboard controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "90d" }));
     await state.options.queryFn();
     expect(state.request).toHaveBeenLastCalledWith("GET", "/api/dashboard/executive?days=90");
-    expect(screen.getByText("Timeframe applies to incident resolutions and request completions; live totals and open queues are current.")).toBeTruthy();
+    expect(screen.getByText("Timeframe applies to incident/request resolutions, maintenance completion, and risk review events; live queues are current.")).toBeTruthy();
   });
   it("hides zero breakdown rows and restores them without hiding KPI cards", () => {
     render(<Dashboard />);

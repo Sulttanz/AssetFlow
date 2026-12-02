@@ -11,6 +11,7 @@ vi.mock("./db", () => ({ pool: { query: (...args: unknown[]) => state.query(...a
 import { getServiceRequestMetrics } from "./dashboard-service-requests";
 import { getIncidentMetrics } from "./dashboard-incidents";
 import { getSignedInPresence } from "./dashboard-presence";
+import { getDashboardDomainData } from "./dashboard-domain-metrics";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" && process.env.VITEST_NATIVE_PG === "1";
 describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records", () => {
@@ -65,6 +66,80 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
       { requestNumber: "R9", fulfillmentStage: "Rejected" },
       { requestNumber: "R10", fulfillmentStatus: "Completed", fulfillmentStage: "Submitted" },
     ].map(row => ({ ...row, title: row.requestNumber, description: "Isolated request fixture", requesterId: "active" })));
+
+    const domainEmployees = await db.insert(schema.employees).values([
+      { employeeId: "DASH-ACTIVE", firstName: "Active", lastName: "Employee", position: "Engineer", status: "active" },
+      { employeeId: "DASH-PENDING", firstName: "Pending", lastName: "Clearance", position: "Engineer", status: "disabled", offboardedDate: "2026-11-01" },
+      { employeeId: "DASH-COMPLETE", firstName: "Complete", lastName: "Clearance", position: "Engineer", status: "disabled", offboardedDate: "2026-11-01" },
+    ]).returning();
+    const clearanceTypes = ["physical_asset_return", "credential_vpn_revocation", "license_reallocation"] as const;
+    await db.insert(schema.employeeOffboardingClearances).values([
+      { employeeId: domainEmployees[1].id, offboardingDate: "2026-11-01", clearanceType: clearanceTypes[0], status: "verified" },
+      ...clearanceTypes.map(clearanceType => ({
+        employeeId: domainEmployees[2].id, offboardingDate: "2026-11-01", clearanceType, status: "verified",
+      })),
+    ]);
+
+    const [domainVendor] = await db.insert(schema.vendors).values({
+      name: `Dashboard vendor ${randomUUID()}`, status: "active", isActive: "true",
+      nextReviewDate: "2026-12-10",
+    }).returning();
+    await db.insert(schema.vendorCertifications).values([
+      { vendorId: domainVendor.id, certificationName: "Expired certificate", issueDate: "2025-01-01", expiryDate: "2026-01-01" },
+      { vendorId: domainVendor.id, certificationName: "Current certificate", issueDate: "2026-01-01", expiryDate: "2027-01-01" },
+    ]);
+    await db.insert(schema.budgets).values({
+      name: "Dashboard fixture budget", fiscalYear: 2026, budgetAmount: "100.00", spentAmount: "50.00", category: "hardware",
+    });
+    await db.insert(schema.purchaseOrders).values({
+      poNumber: `DASH-PO-${randomUUID()}`, vendorId: domainVendor.id, orderDate: "2026-11-01", totalAmount: "1.00", status: "pending",
+    });
+
+    const [maintenanceAsset] = await db.insert(schema.assets).values({
+      name: "Dashboard maintenance fixture", assetTag: `DASH-${randomUUID()}`, type: "laptop",
+    }).returning();
+    await db.insert(schema.maintenanceSchedules).values([
+      { assetId: maintenanceAsset.id, maintenanceType: "inspection", frequency: "annual", nextDue: "2026-11-01", isActive: "true" },
+      { assetId: maintenanceAsset.id, maintenanceType: "inspection", frequency: "annual", nextDue: "2026-12-10", isActive: "true" },
+    ]);
+    await db.insert(schema.maintenanceRecords).values({
+      assetId: maintenanceAsset.id, maintenanceDate: "2026-11-29", scheduledDate: "2026-11-30",
+      maintenanceType: "inspection", performedBy: "Test technician",
+    });
+
+    const [domainProject] = await db.insert(schema.projects).values({
+      name: `Dashboard project ${randomUUID()}`, title: "Dashboard KPI fixture", status: "Active", isActive: true,
+      budget: "1000.00", actualSpend: "500.00",
+    }).returning();
+    await db.insert(schema.projectTasks).values([
+      { projectId: domainProject.id, title: "Finished task", status: "Done" },
+      { projectId: domainProject.id, title: "Overdue task", status: "To Do", dueDate: ago(1) },
+    ]);
+
+    const [domainRisk] = await db.insert(schema.risks).values({
+      title: "Dashboard risk fixture", likelihood: 4, impact: 4, riskScore: 16, status: "identified",
+      nextReviewDate: "2026-11-01",
+    }).returning();
+    await db.insert(schema.riskMitigationActions).values([
+      { riskId: domainRisk.id, title: "Completed action", status: "Completed" },
+      { riskId: domainRisk.id, title: "Open action", status: "Open" },
+    ]);
+    await db.insert(schema.riskReviewHistory).values([
+      { riskId: domainRisk.id, inherentScore: 16, status: "identified", createdAt: ago(5) },
+      { riskId: domainRisk.id, inherentScore: 16, status: "identified", createdAt: ago(40) },
+    ]);
+    await db.insert(schema.servers).values([
+      { hostname: "dashboard-online", osPlatform: "Linux", environment: "test", status: "online" },
+      { hostname: "dashboard-offline", osPlatform: "Linux", environment: "test", status: "offline" },
+    ]);
+    await db.insert(schema.cmdbApplications).values([
+      { name: "Dashboard P1 application", category: "business", hostingType: "on-prem", criticalityRating: "P1", status: "active" },
+      { name: "Dashboard P3 application", category: "business", hostingType: "on-prem", criticalityRating: "P3", status: "active" },
+    ]);
+    await db.insert(schema.auditLogs).values({
+      userId: "active", action: "CREATE", tableName: "assets", recordId: randomUUID(), recordName: "Dashboard fixture asset",
+      timestamp: now,
+    });
   }, 60_000);
   afterAll(async () => {
     await pool?.end();
@@ -99,5 +174,54 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
   it("counts unique valid logins, excluding expired, revoked, disabled and anonymous sessions", async () => {
     expect(await getSignedInPresence(now)).toEqual({ activeUsersNow: 1, available: true });
     expect(await getSignedInPresence(ago(-2))).toEqual({ activeUsersNow: 0, available: true });
+  });
+  it("aggregates current operational signals and period-based KPIs across every enabled domain", async () => {
+    const result = await getDashboardDomainData({
+      assets: true, cmdb: true, itsm: true, projects: true, risk: true,
+    }, now, ago(30), ago(60));
+    expect(result.metrics.employees).toMatchObject({
+      total: 3, active: 1, pendingOffboarding: 1, completedOffboarding: 1,
+      offboardingEligible: 2, offboardingCompletionRate: 50,
+    });
+    expect(result.metrics.cmdb).toMatchObject({
+      servers: 2, onlineServers: 1, offlineServers: 1, availabilityRate: 50,
+      activeApplications: 2, criticalApplications: 1,
+    });
+    expect(result.metrics.vendors).toMatchObject({
+      total: 1, active: 1, reviewsDue: 1, certifications: 2, currentCertifications: 1,
+      certificationCurrencyRate: 50,
+    });
+    expect(result.metrics.financial).toMatchObject({
+      budget: 100, spend: 50, budgetUtilizationRate: 50, overdueInvoices: 0, pendingPurchaseOrders: 1,
+    });
+    expect(result.metrics.operations).toMatchObject({
+      scheduledMaintenance: 2, dueMaintenance: 2, overdueMaintenance: 1,
+      completedInPeriod: 1, completedPreviousPeriod: 0, onTimeInPeriod: 1, onTimeRate: 100,
+    });
+    expect(result.metrics.projects).toMatchObject({
+      total: 1, active: 1, delayed: 0, tasks: 2, completedTasks: 1, overdueTasks: 1,
+      taskCompletionRate: 50, budget: 1000, spend: 500, budgetUtilizationRate: 50,
+    });
+    expect(result.metrics.risk).toMatchObject({
+      total: 1, open: 1, highExposure: 1, overdueReviews: 1, mitigationActions: 2,
+      completedMitigations: 1, mitigationCompletionRate: 50, reviewsInPeriod: 1, reviewsPreviousPeriod: 1,
+    });
+    expect(result.activity[0]).toMatchObject({
+      action: "CREATE", tableName: "assets", recordName: "Dashboard fixture asset", href: "/assets",
+    });
+    expect(result.actions.some(action => action.type === "overdue_risk_review")).toBe(true);
+    expect(result.actions.some(action => action.type === "overdue_maintenance")).toBe(true);
+  });
+  it("returns null for rate denominators with no records and avoids querying disabled domains", async () => {
+    const empty = await getDashboardDomainData({
+      assets: false, cmdb: false, itsm: false, projects: false, risk: false,
+    }, now, ago(7), ago(14), false);
+    expect(empty.metrics.cmdb.availabilityRate).toBeNull();
+    expect(empty.metrics.vendors.certificationCurrencyRate).toBeNull();
+    expect(empty.metrics.financial.budgetUtilizationRate).toBeNull();
+    expect(empty.metrics.projects.taskCompletionRate).toBeNull();
+    expect(empty.metrics.risk.mitigationCompletionRate).toBeNull();
+    expect(empty.actions).toEqual([]);
+    expect(empty.activity).toEqual([]);
   });
 });

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ComponentType, ReactNode } from "react";
-import { AlertTriangle, Boxes, BriefcaseBusiness, Check, ChevronRight, CircleHelp, Clock3, CloudCog, FileCode2, LockKeyhole, RefreshCw, Server, ShieldAlert, ShieldCheck, TicketCheck, Wallet, Wrench } from "lucide-react";
+import { Activity, AlertTriangle, Boxes, BriefcaseBusiness, Check, ChevronRight, CircleHelp, Clock3, CloudCog, FileCode2, LockKeyhole, RefreshCw, Server, ShieldAlert, ShieldCheck, TicketCheck, Wallet, Wrench } from "lucide-react";
 import { Link } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
 import { useModules } from "@/hooks/use-modules";
@@ -17,7 +17,7 @@ import { PersonaDashboard } from "@/components/dashboard/persona-dashboard";
 import { useLanguage } from "@/hooks/use-language";
 import { apiRequest } from "@/lib/queryClient";
 import { ServiceRequestMetricsPanel } from "@/components/dashboard/service-request-metrics";
-import type { ServiceRequestMetrics } from "@shared/dashboard-metrics";
+import type { DashboardActivity, DashboardDomainMetrics, ServiceRequestMetrics } from "@shared/dashboard-metrics";
 
 type PriorityCounts = { P1: number; P2: number; P3: number; P4: number; Other?: number };
 
@@ -65,6 +65,8 @@ interface ExecutiveDashboard {
     priority: string;
     createdAt: string | null;
   }>;
+  domainMetrics?: DashboardDomainMetrics;
+  recentActivity?: DashboardActivity[];
 }
 
 const PRIORITY_COLORS: Record<keyof PriorityCounts, string> = {
@@ -188,7 +190,7 @@ export default function Dashboard() {
   const personaRoles = getPersonaRoleKeys(roleNames);
   const isExecutiveViewer = isSystemAdministrator(user) || isDemoViewer(roleNames) ||
     personaRoles.includes("it_manager");
-  const { data, isLoading, isError, refetch, isFetching } = useQuery<ExecutiveDashboard>({
+  const { data, isLoading, isError, refetch, isFetching, dataUpdatedAt } = useQuery<ExecutiveDashboard>({
     queryKey: ["/api/dashboard/executive", { days: timeframe }],
     queryFn: () => apiRequest("GET", `/api/dashboard/executive?days=${timeframe}`).then((response) => response.json()),
     enabled: isExecutiveViewer && !isAuthLoading && !isModulesLoading,
@@ -224,6 +226,22 @@ export default function Dashboard() {
       "Hardware valuation": ["/assets", "asset_management", undefined],
       "Software seats": ["/assets", "asset_management", undefined],
       "Renewals due": ["/finance/contracts", "asset_management", undefined],
+      "Vendor reviews due": ["/vendors", "asset_management", "vendor_view"],
+      "Active vendors": ["/vendors", "asset_management", "vendor_view"],
+      "Overdue invoices": ["/finance/purchase-invoices", "asset_management", ["finance_view", "purchase_order_update", "system_admin"]],
+      "Pending purchase orders": ["/finance/purchase-orders", "asset_management", ["finance_view", "purchase_order_update", "system_admin"]],
+      "Budget utilization": ["/finance/budgets", "asset_management", ["finance_view", "budget_view", "system_admin"]],
+      "Overdue maintenance": ["/maintenance", "asset_management", undefined],
+      "Maintenance due soon": ["/maintenance", "asset_management", undefined],
+      "Maintenance on-time rate": ["/maintenance", "asset_management", undefined],
+      "Delayed projects": ["/projects", "project_management", ["project_view", "project_manage", "system_admin"]],
+      "Active projects": ["/projects", "project_management", ["project_view", "project_manage", "system_admin"]],
+      "Overdue project tasks": ["/projects", "project_management", ["project_view", "project_manage", "system_admin"]],
+      "Overdue risk reviews": ["/risks", "risk_management", "risk_view"],
+      "High exposure risks": ["/risks", "risk_management", "risk_view"],
+      "Open risks": ["/risks", "risk_management", "risk_view"],
+      "Mitigation completion": ["/risks", "risk_management", "risk_view"],
+      "Vendor certifications": ["/vendors", "asset_management", "vendor_view"],
     };
     const route = routes[label];
     return route && canNavigate(route[0], route[1], route[2]) ? route[0] : undefined;
@@ -244,6 +262,27 @@ export default function Dashboard() {
   const filteredAccessData = data ? accessData(data.accessExpiry, t).filter((item) => !hideZeroRows || item.value > 0) : [];
   const attentionQueue = Array.isArray(data?.attentionQueue) ? data.attentionQueue : [];
   const visibleCriticalities = data ? (["P1", "P2", "P3", "P4", "Other"] as const).filter((priority) => !hideZeroRows || safeNumber(data.applicationCriticality?.[priority]) > 0) : [];
+  const domain = data?.domainMetrics;
+  const hrefModule: Record<string, [string, string | string[] | undefined]> = {
+    "/employees": ["asset_management", ["employee_update", "offboarding_approve", "system_admin"]],
+    "/vendors": ["asset_management", ["vendor_view", "vendor_update", "finance_view", "system_admin"]],
+    "/finance/purchase-invoices": ["asset_management", ["finance_view", "purchase_order_update", "system_admin"]],
+    "/finance/purchase-orders": ["asset_management", ["finance_view", "purchase_order_update", "system_admin"]],
+    "/maintenance": ["asset_management", undefined],
+    "/projects": ["project_management", ["project_view", "project_manage", "system_admin"]],
+    "/risks": ["risk_management", ["risk_view", "risk_manage", "system_admin"]],
+    "/servers": ["cmdb", ["cmdb_view", "asset_update", "system_admin"]],
+    "/applications": ["cmdb", ["cmdb_view", "asset_update", "system_admin"]],
+    "/changes": ["itsm", ["change_view_all", "change_view_own", "system_admin"]],
+    "/incidents/tracker": ["itsm", ["ticket_view_all", "ticket_view_own", "system_admin"]],
+    "/service-requests/tracker": ["itsm", ["ticket_view_all", "ticket_view_own", "system_admin"]],
+  };
+  const canOpenHref = (href: string) => {
+    const [moduleKey, permissions] = hrefModule[href] ?? ["", undefined];
+    return !!moduleKey && canNavigate(href, moduleKey, permissions);
+  };
+  const visibleAttentionQueue = attentionQueue.filter(item => canOpenHref(item.href));
+  const visibleActivity = (data?.recentActivity ?? []).filter(item => canOpenHref(item.href));
 
   if (isAuthLoading || isModulesLoading) return <LoadingDashboard />;
   if (!isExecutiveViewer && user) return <PersonaDashboard user={user} />;
@@ -252,7 +291,7 @@ export default function Dashboard() {
     <div className="executive-dashboard min-h-[100dvh] flex-1 overflow-y-auto bg-background">
       <Header
         title="Executive dashboard"
-        description="Operational posture across your enabled workspaces."
+        description="Live queues, alerts, exceptions and recent activity across enabled workspaces."
         showAddButton={false}
         showSearch={false}
         compactTitleActions
@@ -265,8 +304,16 @@ export default function Dashboard() {
               <input type="checkbox" checked={hideZeroRows} onChange={(event) => setHideZeroRows(event.target.checked)} className="h-4 w-4 accent-primary" />
               {t("Hide zero rows")}
             </label>
+            <Button type="button" size="sm" variant="outline" className="min-h-11 gap-2" onClick={() => void refetch()} disabled={isFetching} aria-label={t("Refresh dashboard now")}>
+              <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} aria-hidden="true" />
+              {t("Refresh")}
+            </Button>
           </div>
-          <p className="text-start text-[11px] text-muted-foreground lg:text-end">{t("Timeframe applies to incident resolutions and request completions; live totals and open queues are current.")}</p>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground lg:justify-end">
+            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-500" />{t("Live · refreshes every 15 seconds")}</span>
+            {dataUpdatedAt > 0 && <span>{t("Last updated")}: {new Date(dataUpdatedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</span>}
+          </div>
+          <p className="text-start text-[11px] text-muted-foreground lg:text-end">{t("Timeframe applies to incident/request resolutions, maintenance completion, and risk review events; live queues are current.")}</p>
           <p className="text-start text-[11px] text-muted-foreground lg:text-end">{t("Hide zero rows affects breakdowns only, not totals or percentages.")}</p>
         </div>
       </Header>
@@ -323,6 +370,14 @@ export default function Dashboard() {
               {renderMetric({ label: "Offboarding clearance", value: numberFormat.format(safeNumber(data.identity?.pendingOffboardingClearances)), detail: "Pending removal checks", icon: ShieldCheck, tone: data.identity?.pendingOffboardingClearances ? "amber" : "blue" })}
               {renderMetric({ label: "Grants expiring", value: numberFormat.format(safeNumber(data.identity?.expiringAccessGrants)), detail: "Access due to expire", icon: Clock3, tone: data.identity?.expiringAccessGrants ? "amber" : "blue" })}
               {renderMetric({ label: "Expired grants", value: numberFormat.format(safeNumber(data.identity?.expiredAccessGrants)), detail: "Require review", icon: LockKeyhole, tone: data.identity?.expiredAccessGrants ? "red" : "blue" })}
+            </div>
+          </section>}
+
+          {assetEnabled && domain && <section>
+            <SectionTitle kicker="People" title="Employee governance" />
+            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+              {renderMetric({ label: "Active employees", value: numberFormat.format(domain.employees.active), detail: `${numberFormat.format(domain.employees.total)} employee records · current`, icon: BriefcaseBusiness, tone: "slate" })}
+              {renderMetric({ label: "Offboarding clearance", value: numberFormat.format(domain.employees.pendingOffboarding), detail: domain.employees.offboardingCompletionRate == null ? "No completed offboarding records to rate." : `${domain.employees.offboardingCompletionRate}% complete · ${domain.employees.completedOffboarding}/${domain.employees.offboardingEligible}`, icon: ShieldCheck, tone: domain.employees.pendingOffboarding ? "amber" : "blue" })}
             </div>
           </section>}
 
@@ -436,6 +491,52 @@ export default function Dashboard() {
           {itsmEnabled && <ServiceRequestMetricsPanel metrics={data.serviceRequests} hideZeroRows={hideZeroRows}
             href={canNavigate("/service-requests/tracker", "itsm") ? "/service-requests/tracker" : undefined} />}
 
+          {assetEnabled && domain && <section>
+            <SectionTitle kicker="Vendors" title="Vendor posture" />
+            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+              {renderMetric({ label: "Active vendors", value: numberFormat.format(domain.vendors.active), detail: `${numberFormat.format(domain.vendors.total)} total · current`, icon: BriefcaseBusiness, tone: "slate" })}
+              {renderMetric({ label: "Vendor reviews due", value: numberFormat.format(domain.vendors.reviewsDue), detail: "Active vendor reviews due within 30 days", icon: Clock3, tone: domain.vendors.reviewsDue ? "amber" : "blue" })}
+              {renderMetric({ label: "Vendor certifications", value: domain.vendors.certificationCurrencyRate == null ? "—" : `${domain.vendors.certificationCurrencyRate}%`, detail: `${domain.vendors.currentCertifications}/${domain.vendors.certifications} registered certifications current`, icon: ShieldCheck, tone: domain.vendors.certificationCurrencyRate != null && domain.vendors.certificationCurrencyRate < 100 ? "amber" : "blue" })}
+            </div>
+          </section>}
+
+          {assetEnabled && domain && <section>
+            <SectionTitle kicker="Financial" title="Financial controls" />
+            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+              {renderMetric({ label: "Budget utilization", value: domain.financial.budgetUtilizationRate == null ? "—" : `${domain.financial.budgetUtilizationRate}%`, detail: `${currencyFormat.format(domain.financial.spend)} spent of ${currencyFormat.format(domain.financial.budget)} · current fiscal year`, icon: Wallet, tone: domain.financial.budgetUtilizationRate != null && domain.financial.budgetUtilizationRate > 100 ? "red" : "blue" })}
+              {renderMetric({ label: "Overdue invoices", value: numberFormat.format(domain.financial.overdueInvoices), detail: "Unpaid invoices past due date", icon: AlertTriangle, tone: domain.financial.overdueInvoices ? "red" : "blue" })}
+              {renderMetric({ label: "Pending purchase orders", value: numberFormat.format(domain.financial.pendingPurchaseOrders), detail: "Purchase orders currently pending", icon: Clock3, tone: domain.financial.pendingPurchaseOrders ? "amber" : "blue" })}
+            </div>
+          </section>}
+
+          {assetEnabled && domain && <section>
+            <SectionTitle kicker="Operations" title="Maintenance operations" />
+            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+              {renderMetric({ label: "Maintenance due soon", value: numberFormat.format(domain.operations.dueMaintenance), detail: "Active schedules due within 30 days", icon: Wrench, tone: domain.operations.dueMaintenance ? "amber" : "blue" })}
+              {renderMetric({ label: "Overdue maintenance", value: numberFormat.format(domain.operations.overdueMaintenance), detail: "Active schedules past due date", icon: AlertTriangle, tone: domain.operations.overdueMaintenance ? "red" : "blue" })}
+              {renderMetric({ label: "Maintenance on-time rate", value: domain.operations.onTimeRate == null ? "—" : `${domain.operations.onTimeRate}%`, detail: `${domain.operations.onTimeInPeriod}/${domain.operations.completedInPeriod} completed in the selected period`, icon: Check, tone: domain.operations.onTimeRate != null && domain.operations.onTimeRate >= 90 ? "blue" : "amber" })}
+            </div>
+          </section>}
+
+          {isModuleEnabled("project_management") && domain && <section>
+            <SectionTitle kicker="Project Management" title="Project delivery" />
+            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+              {renderMetric({ label: "Active projects", value: numberFormat.format(domain.projects.active), detail: `${numberFormat.format(domain.projects.total)} project records · current`, icon: BriefcaseBusiness, tone: "slate" })}
+              {renderMetric({ label: "Delayed projects", value: numberFormat.format(domain.projects.delayed), detail: "Delayed health or active target date passed", icon: AlertTriangle, tone: domain.projects.delayed ? "amber" : "blue" })}
+              {renderMetric({ label: "Overdue project tasks", value: numberFormat.format(domain.projects.overdueTasks), detail: "Open tasks past due date", icon: Clock3, tone: domain.projects.overdueTasks ? "red" : "blue" })}
+            </div>
+          </section>}
+
+          {isModuleEnabled("risk_management") && domain && <section>
+            <SectionTitle kicker="Risk Management & Compliance" title="Risk and review posture" />
+            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+              {renderMetric({ label: "Open risks", value: numberFormat.format(domain.risk.open), detail: `${numberFormat.format(domain.risk.total)} risk records · current`, icon: ShieldAlert, tone: "slate" })}
+              {renderMetric({ label: "High exposure risks", value: numberFormat.format(domain.risk.highExposure), detail: "Open risks with inherent score 15 or higher", icon: AlertTriangle, tone: domain.risk.highExposure ? "red" : "blue" })}
+              {renderMetric({ label: "Overdue risk reviews", value: numberFormat.format(domain.risk.overdueReviews), detail: "Open risks past next review date", icon: Clock3, tone: domain.risk.overdueReviews ? "amber" : "blue" })}
+              {renderMetric({ label: "Mitigation completion", value: domain.risk.mitigationCompletionRate == null ? "—" : `${domain.risk.mitigationCompletionRate}%`, detail: `${domain.risk.completedMitigations}/${domain.risk.mitigationActions} actions completed · all time`, icon: ShieldCheck, tone: domain.risk.mitigationCompletionRate != null && domain.risk.mitigationCompletionRate >= 90 ? "blue" : "amber" })}
+            </div>
+          </section>}
+
           {(cmdbEnabled || assetEnabled) && <section className={`grid gap-3 xl:gap-3.5 ${cmdbEnabled && assetEnabled ? "xl:grid-cols-[0.9fr_1.1fr]" : ""}`}>
             {cmdbEnabled && <Card className="border-border bg-card shadow-sm">
               <CardContent className="p-3 md:p-4">
@@ -484,14 +585,14 @@ export default function Dashboard() {
             </Card>}
           </section>}
 
-          {(assetEnabled || itsmEnabled) && <section>
+          {(assetEnabled || itsmEnabled || cmdbEnabled || isModuleEnabled("project_management") || isModuleEnabled("risk_management")) && <section>
             <SectionTitle
               kicker="07 / Prioritized action"
               title="Attention queue"
-              aside={<Badge variant="outline" className="border-border bg-card text-muted-foreground">{attentionQueue.length} {t(attentionQueue.length === 1 ? "item" : "items")}</Badge>}
+              aside={<Badge variant="outline" className="border-border bg-card text-muted-foreground">{visibleAttentionQueue.length} {t(visibleAttentionQueue.length === 1 ? "item" : "items")}</Badge>}
             />
             <Card className="overflow-hidden border-border bg-card shadow-sm">
-              {attentionQueue.length === 0 ? (
+              {visibleAttentionQueue.length === 0 ? (
                 <CardContent className="flex flex-col items-center px-6 py-10 text-center">
                   <span className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50 text-emerald-700"><Check className="h-5 w-5" /></span>
                   <p className="mt-3 text-sm font-semibold text-emerald-900">{t("No items need attention")}</p>
@@ -499,7 +600,7 @@ export default function Dashboard() {
                 </CardContent>
               ) : (
                 <div className="divide-y divide-border">
-                  {attentionQueue.map((item) => (
+                  {visibleAttentionQueue.map((item) => (
                     <Link key={item.id} href={item.href} className="group flex items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-accent/60 md:px-5">
                       <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${priorityTone(item.priority)}`}>
                         {isHighPriority(item.priority) ? <ShieldAlert className="h-4 w-4" /> : <CircleHelp className="h-4 w-4" />}
@@ -522,6 +623,25 @@ export default function Dashboard() {
               )}
             </Card>
           </section>}
+
+          <section aria-label={t("Recent activity")}>
+            <SectionTitle kicker="Activity" title="Recent activity" aside={<Activity className="h-4 w-4 text-primary" />} />
+            <Card className="overflow-hidden border-border bg-card shadow-sm">
+              {visibleActivity.length === 0 ? (
+                <CardContent className="py-7 text-center text-sm text-muted-foreground">{t("No recent activity is available for your enabled workspaces.")}</CardContent>
+              ) : <div className="divide-y divide-border">
+                {visibleActivity.map(item => (
+                  <Link key={item.id} href={item.href} className="flex min-h-12 items-center gap-3 px-4 py-2.5 hover:bg-accent/60">
+                    <span className="rounded-md bg-primary/10 px-2 py-1 text-[10px] font-bold uppercase text-primary">{t(item.action)}</span>
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium">{item.recordName}</span>
+                    <span className="hidden text-xs text-muted-foreground sm:inline">{t(item.tableName.replaceAll("_", " "))}</span>
+                    {item.actorName && <span className="hidden max-w-32 truncate text-xs text-muted-foreground md:inline">{item.actorName}</span>}
+                    <time className="shrink-0 text-[11px] text-muted-foreground" dateTime={item.timestamp}>{formatRelative(item.timestamp)}</time>
+                  </Link>
+                ))}
+              </div>}
+            </Card>
+          </section>
         </main>
       )}
     </div>

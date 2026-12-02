@@ -13,3 +13,57 @@ export interface ServiceRequestMetrics {
   slaCompliance: number | null;
   byStatus: Record<string, number>;
 }
+
+export interface DashboardDomainMetrics {
+  employees: {
+    total: number; active: number; pendingOffboarding: number;
+    completedOffboarding: number; offboardingEligible: number; offboardingCompletionRate: number | null;
+  };
+  cmdb: {
+    servers: number; onlineServers: number; offlineServers: number; availabilityRate: number | null;
+    activeApplications: number; criticalApplications: number;
+  };
+  vendors: {
+    total: number; active: number; reviewsDue: number; certifications: number;
+    currentCertifications: number; certificationCurrencyRate: number | null;
+  };
+  financial: {
+    budget: number; spend: number; budgetUtilizationRate: number | null;
+    overdueInvoices: number; pendingPurchaseOrders: number;
+  };
+  operations: {
+    scheduledMaintenance: number; dueMaintenance: number; overdueMaintenance: number;
+    completedInPeriod: number; completedPreviousPeriod: number; onTimeInPeriod: number;
+    onTimeRate: number | null;
+  };
+  projects: {
+    total: number; active: number; delayed: number; tasks: number;
+    completedTasks: number; overdueTasks: number; taskCompletionRate: number | null;
+    budget: number; spend: number; budgetUtilizationRate: number | null;
+  };
+  risk: {
+    total: number; open: number; highExposure: number; overdueReviews: number;
+    mitigationActions: number; completedMitigations: number; mitigationCompletionRate: number | null;
+    reviewsInPeriod: number; reviewsPreviousPeriod: number;
+  };
+}
+
+export interface DashboardAction {
+  id: string;
+  type: string;
+  title: string;
+  description: string;
+  href: string;
+  priority: string;
+  createdAt: string | null;
+}
+
+export interface DashboardActivity {
+  id: string;
+  action: string;
+  tableName: string;
+  recordName: string;
+  actorName: string | null;
+  timestamp: string;
+  href: string;
+}

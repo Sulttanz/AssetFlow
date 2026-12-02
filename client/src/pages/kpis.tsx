@@ -5,10 +5,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import Header from "@/components/layout/header";
 import { useModules } from "@/hooks/use-modules";
 import {
-  Ticket, Server, AlertTriangle, GitMerge,
+  Ticket, Server, AlertTriangle, GitMerge, BriefcaseBusiness,
   Clock, CheckCircle2, TrendingUp, TrendingDown,
   Minus, ShieldCheck, RefreshCw, Zap, Calendar,
-  AlertCircle, PackageCheck, Wrench, BarChart3,
+  AlertCircle, PackageCheck, Wrench, BarChart3, Info,
   Activity, Target, ArrowUp, ArrowDown,
 } from "lucide-react";
 import { format } from "date-fns";
@@ -19,10 +19,15 @@ import { apiRequest } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
 import { ServiceRequestMetricsPanel } from "@/components/dashboard/service-request-metrics";
 import type { ServiceRequestMetrics } from "@shared/dashboard-metrics";
+import type { DashboardDomainMetrics } from "@shared/dashboard-metrics";
+import { useAuth } from "@/hooks/use-auth";
+import { isDemoViewer } from "@shared/demo-viewer";
+import { getPersonaRoleKeys, isSystemAdministrator } from "@shared/personas";
+import { PersonaDashboard } from "@/components/dashboard/persona-dashboard";
 
 interface KpiData {
   presence: { activeUsersNow: number; available?: boolean };
-  serviceRequests: ServiceRequestMetrics;
+  serviceRequests: ServiceRequestMetrics | null;
   incidents: {
     open: number;
     overdue: number;
@@ -66,8 +71,66 @@ interface KpiData {
     failed: number;
     byStatus: Record<string, number>;
   };
+  domainMetrics?: DashboardDomainMetrics;
+  domains?: {
+    employees: boolean; vendors: boolean; financial: boolean; operations: boolean;
+    assets: boolean; cmdb: boolean; itsm: boolean; projects: boolean; risk: boolean;
+  };
   generatedAt: string;
 }
+
+const KPI_DEFINITIONS: Record<string, string> = {
+  "Users active now": "Formula: unique active accounts with a valid, unexpired session. Target: informational live count; not employee headcount.",
+  "Open incidents": "Formula: incidents not resolved, closed, or cancelled. Target: zero overdue open incidents.",
+  "Overdue": "Formula: open incidents whose resolution due time has passed. Target: 0.",
+  "Avg. Resolution Time": "Formula: mean elapsed hours from creation to resolution for incidents resolved in the selected period. Target: organization-set; no fixed target configured.",
+  "SLA due soon": "Formula: open incidents due within four hours. Target: 0 past-due items.",
+  "SLA Compliance": "Formula: resolved within SLA ÷ resolved incidents with an SLA due time in the selected period. Target: ≥90%.",
+  "Asset Utilization": "Formula: assigned in-service assets ÷ all in-service assets. Target: ≥60%; retired, disposed, and lost assets excluded.",
+  "Total Assets": "Formula: all registered assets, including retired and disposed records. Benchmark: inventory baseline; no fixed target configured.",
+  "Utilization Rate": "Formula: assigned in-service assets ÷ all in-service assets. Target: ≥60%.",
+  "In Maintenance": "Formula: assets currently in maintenance status. Target: operational baseline; review rising counts.",
+  "Warranty Exp. 30d": "Formula: in-service assets with warranty expiry in the next 30 days. Target: 0 unplanned warranty expiries.",
+  "Available": "Formula: assets in available or in-store status. Target: set by inventory policy.",
+  "Unresolved problems": "Formula: problems not resolved or closed. Target: 0 overdue problems.",
+  "Open Problems": "Formula: problems with current status open. Target: 0 overdue problems.",
+  "Under Investigation": "Formula: problems with current status investigating. Benchmark: current work queue.",
+  "Known Errors": "Formula: known-error flag or status; all dates and statuses. Benchmark: current documented error register.",
+  "Avg. Age (Unresolved)": "Formula: mean age in days of unresolved problems. Target: ≤7 days; warn above 14 days.",
+  "Multiple linked records": "Formula: problems linked to more than one incident or ticket. Benchmark: review duplicate/repeat patterns.",
+  "Resolved This Month": "Formula: problems resolved since the first calendar day of this month. Benchmark: period count.",
+  "Change Success Rate": "Formula: completed ÷ (completed + failed), all time. Target: ≥90%; warn below 75%.",
+  "Success Rate": "Formula: completed ÷ (completed + failed), all time. Target: ≥90%; warn below 75%.",
+  "Emergency Changes": "Formula: emergency changes ÷ all changes, all time. Target: ≤5%; warn above 15%.",
+  "Pending CAB votes": "Formula: outstanding votes on non-terminal changes. Target: 0 stale votes.",
+  "Failed Changes": "Formula: failed change records, all time. Target: 0.",
+  "Total Changes": "Formula: all recorded changes. Benchmark: volume baseline; calendar-month count shown separately.",
+  "Warranty Expiring (90d)": "Formula: in-service assets with warranty expiry in the next 90 days. Target: planned renewals for all affected assets.",
+  "Active employees": "Formula: employee records with active status. Benchmark: current workforce snapshot.",
+  "Offboarding completion": "Formula: disabled/offboarded employees with all three required clearance types ÷ offboarded employees. Target: 100%.",
+  "Pending offboarding": "Formula: disabled/offboarded employees missing at least one required clearance. Target: 0.",
+  "Server availability": "Formula: online servers ÷ all registered servers. Target: ≥99.5%; no-data state shown as —.",
+  "Critical applications": "Formula: active applications rated P1 or P2. Benchmark: current critical application inventory.",
+  "Active vendors": "Formula: vendor status active and legacy active flag not false. Benchmark: current supplier population.",
+  "Vendor certification currency": "Formula: unexpired recorded certifications ÷ all recorded certifications. Target: ≥95%; no recorded certifications shown as —.",
+  "Vendor reviews due": "Formula: active vendors with a review date within the next 30 days. Target: 0 overdue reviews.",
+  "Budget utilization": "Formula: current-fiscal-year budget spent ÷ current-fiscal-year budget amount. Target: ≤100%.",
+  "Overdue invoices": "Formula: unpaid, non-void invoices past due date. Target: 0.",
+  "Pending purchase orders": "Formula: purchase orders in pending status. Target: clear the queue within procurement policy.",
+  "Maintenance on-time rate": "Formula: completed scheduled maintenance on or before scheduled date ÷ completed maintenance with a scheduled date, selected period. Target: ≥90%.",
+  "Maintenance completed": "Formula: maintenance records dated in the selected period. Previous equal period is shown for comparison.",
+  "Active projects": "Formula: active project records marked active. Benchmark: current portfolio snapshot.",
+  "Task completion rate": "Formula: Done tasks ÷ tasks on active projects. Target: ≥80%.",
+  "Delayed projects": "Formula: active projects marked delayed or past target date without terminal status. Target: 0.",
+  "Overdue project tasks": "Formula: tasks on active projects past due and not Done. Target: 0.",
+  "Project budget utilization": "Formula: actual spend ÷ approved budget for active projects. Target: ≤100%; zero budget shown as —.",
+  "Open risks": "Formula: risks not closed, retired, or resolved. Benchmark: current risk register.",
+  "High exposure risks": "Formula: open risks with inherent score ≥15 on a 1–25 scale. Target: treatment plan required for each.",
+  "Overdue risk reviews": "Formula: open risks whose next review date has passed. Target: 0.",
+  "Mitigation completion": "Formula: completed mitigation actions ÷ all mitigation actions. Target: ≥90%; no actions shown as —.",
+  "Risk reviews in period": "Formula: risk review history events created in the selected period. Compare with the previous equal period.",
+};
+const numberFormat = new Intl.NumberFormat();
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 function trend(current: number, previous: number) {
@@ -105,6 +168,7 @@ function KpiCard({
   valueClass = "",
   accent = "bg-blue-50 text-blue-600",
   loading = false,
+  formula,
 }: {
   icon: React.ElementType;
   label: string;
@@ -113,14 +177,20 @@ function KpiCard({
   valueClass?: string;
   accent?: string;
   loading?: boolean;
+  formula?: string;
 }) {
   const { t } = useLanguage();
   return (
     <div className="rounded-xl border bg-card p-4 flex flex-col gap-2">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-medium text-muted-foreground">{t(label)}</p>
-        <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${accent}`}>
-          <Icon className="w-4 h-4" />
+        <div className="flex shrink-0 items-center gap-2">
+          <span title={t(formula ?? KPI_DEFINITIONS[label] ?? "Formula and benchmark are not configured for this metric.")}
+            aria-label={`${t("Metric formula and target")}: ${t(formula ?? KPI_DEFINITIONS[label] ?? "Formula and benchmark are not configured for this metric.")}`}
+            className="cursor-help text-muted-foreground"><Info className="h-4 w-4" aria-hidden="true" /></span>
+          <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${accent}`}>
+            <Icon className="w-4 h-4" />
+          </div>
         </div>
       </div>
       {loading ? (
@@ -158,23 +228,43 @@ export default function KpiDashboard() {
   const { isModuleEnabled } = useModules();
   const itsmEnabled = isModuleEnabled("itsm");
   const assetEnabled = isModuleEnabled("asset_management");
+  const cmdbEnabled = isModuleEnabled("cmdb");
+  const projectsEnabled = isModuleEnabled("project_management");
+  const riskEnabled = isModuleEnabled("risk_management");
+  const { user, isLoading: isAuthLoading } = useAuth();
+  const roles = user?.roles?.map(role => role.name) ?? [];
+  const roleKeys = getPersonaRoleKeys(roles);
+  const canViewKpis = isSystemAdministrator(user) || isDemoViewer(roles) ||
+    roleKeys.includes("it_manager") || roleKeys.includes("cab_member");
   const [timeframe, setTimeframe] = useState<7 | 30 | 90>(30);
   const [hideZeroRows, setHideZeroRows] = useState(false);
+  const [domainScope, setDomainScope] = useState("all");
 
   const { data: kpi, isLoading, isError, dataUpdatedAt, refetch, isFetching } = useQuery<KpiData>({
     queryKey: ["/api/kpis", { days: timeframe }],
     queryFn: () => apiRequest("GET", `/api/kpis?days=${timeframe}`).then(response => response.json()),
     refetchInterval: 60000,
-    enabled: itsmEnabled,
+    enabled: canViewKpis && !isAuthLoading,
   });
 
   const periodTrend = kpi ? trend(kpi.incidents.createdInPeriod, kpi.incidents.createdPreviousPeriod) : null;
+  const showDomain = (domain: string) => domainScope === "all" || domainScope === domain;
+  const domainOptions = [
+    ["assets", "Assets", assetEnabled], ["employees", "Employees", assetEnabled],
+    ["cmdb", "CMDB & Infrastructure", cmdbEnabled], ["vendors", "Vendors", assetEnabled],
+    ["financial", "Financial", assetEnabled], ["itsm", "ITSM", itsmEnabled],
+    ["operations", "Operations", assetEnabled], ["projects", "Project Management", projectsEnabled],
+    ["risk", "Risk Management & Compliance", riskEnabled],
+  ] as const;
+
+  if (isAuthLoading) return <main className="p-4 sm:p-6"><Skeleton className="h-24 w-full" /></main>;
+  if (!canViewKpis && user) return <PersonaDashboard user={user} />;
 
   return (
     <div className="flex-1 overflow-y-auto bg-background">
       <Header
         title={t("KPI Dashboard")}
-        description={t("Operational performance at a glance")}
+        description={t("Performance, targets and period comparisons across enabled domains.")}
         showAddButton={false}
       >
         <div className="flex min-w-0 flex-col gap-2 text-start">
@@ -187,16 +277,26 @@ export default function KpiDashboard() {
             <input type="checkbox" checked={hideZeroRows} onChange={event => setHideZeroRows(event.target.checked)} />
             {t("Hide zero rows")}
           </label>
+          <label className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground">
+            {t("Domain scope")}
+            <select aria-label={t("Domain scope")} value={domainScope} onChange={event => setDomainScope(event.target.value)}
+              className="min-h-11 max-w-[240px] rounded-md border border-input bg-background px-2 text-foreground">
+              <option value="all">{t("All enabled domains")}</option>
+              {domainOptions.filter(([, , enabled]) => enabled).map(([key, label]) =>
+                <option key={key} value={key}>{t(label)}</option>)}
+            </select>
+          </label>
         <button
           onClick={() => refetch()}
           disabled={isFetching}
-          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
+          className="flex min-h-11 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? "animate-spin" : ""}`} />
           {dataUpdatedAt ? `${t("Updated")} ${format(new Date(dataUpdatedAt), "h:mm a")}` : t("Refresh")}
         </button>
         </div>
-        <p className="text-xs text-muted-foreground">{t("Timeframe applies to incident resolutions and request completions; live totals and open queues are current.")}</p>
+        <p className="text-xs text-muted-foreground">{t("KPI snapshot refreshes automatically every 60 seconds; use Refresh for an immediate update.")}</p>
+        <p className="text-xs text-muted-foreground">{t("Timeframe applies to incident/request resolutions, maintenance completion, and risk review events; inventory, financial, and open-queue KPIs are current snapshots.")}</p>
         <p className="text-xs text-muted-foreground">{t("Hide zero rows affects breakdowns only, not totals or percentages.")}</p>
         </div>
       </Header>
@@ -208,18 +308,18 @@ export default function KpiDashboard() {
 
         {/* ── Headline row ───────────────────────────────────────────────── */}
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4">
-          <KpiCard
+          {showDomain("itsm") && itsmEnabled && <KpiCard
             icon={Ticket}
              label="Open incidents"
              value={kpi?.incidents.open ?? null}
             accent="bg-blue-50 text-blue-600"
             loading={isLoading}
              sub="Current backlog · all creation dates"
-          />
+          />}
            <KpiCard icon={Activity} label="Users active now" value={kpi?.presence?.activeUsersNow ?? null}
              loading={isLoading} sub={kpi?.presence?.available === false ? "Session count temporarily unavailable."
                : "Unique signed-in users with an unexpired session; separate from Active employees."} />
-           {assetEnabled && <KpiCard
+            {showDomain("assets") && assetEnabled && <KpiCard
             icon={Server}
             label="Asset Utilization"
             value={kpi ? `${kpi.assets.utilization}%` : null}
@@ -228,7 +328,7 @@ export default function KpiDashboard() {
             valueClass={statusColor(kpi?.assets.utilization ?? null, { good: 60, warn: 40 })}
              sub={kpi ? `${kpi.assets.byStatus.assigned} / ${kpi.assets.utilizationDenominator} · ${t("In-service assets assigned")}` : undefined}
            />}
-          {itsmEnabled && (
+          {showDomain("itsm") && itsmEnabled && (
             <KpiCard
               icon={AlertTriangle}
               label="Unresolved problems"
@@ -239,7 +339,7 @@ export default function KpiDashboard() {
                sub="Current total · all dates"
             />
           )}
-          {itsmEnabled && (
+          {showDomain("itsm") && itsmEnabled && (
             <KpiCard
               icon={GitMerge}
               label="Change Success Rate"
@@ -250,7 +350,7 @@ export default function KpiDashboard() {
                sub="Completed / completed plus failed · all time"
             />
           )}
-           {!itsmEnabled && assetEnabled && (
+           {showDomain("operations") && !itsmEnabled && assetEnabled && (
             <KpiCard
               icon={Wrench}
               label="In Maintenance"
@@ -260,7 +360,7 @@ export default function KpiDashboard() {
               sub="Assets currently in maintenance"
             />
           )}
-           {!itsmEnabled && assetEnabled && (
+           {showDomain("assets") && !itsmEnabled && assetEnabled && (
             <KpiCard
               icon={AlertCircle}
               label="Warranty Expiring (90d)"
@@ -274,8 +374,8 @@ export default function KpiDashboard() {
         </div>
 
         {/* ── Tickets section ────────────────────────────────────────────── */}
-        {itsmEnabled && (
-          <div className="rounded-xl border overflow-hidden">
+        {itsmEnabled && showDomain("itsm") && (
+          <div role="region" aria-label={t("Incident KPIs")} className="rounded-xl border overflow-hidden">
              <SectionHeader icon={Ticket} title="Incident KPIs" color="bg-blue-50 text-blue-800 border-b" href="/incidents/tracker" />
             <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
               <KpiCard
@@ -355,16 +455,23 @@ export default function KpiDashboard() {
             </div>
           </div>
         )}
-        {itsmEnabled && <p className="text-xs text-muted-foreground">
+        {itsmEnabled && showDomain("itsm") && <p className="text-xs text-muted-foreground">
           {t("Incidents created in period")}: {kpi?.incidents.createdInPeriod ?? "—"}
           {" · "}{t("Previous equal period")}: {kpi?.incidents.createdPreviousPeriod ?? "—"}
           {" · "}{periodTrend == null ? "—" : `${periodTrend > 0 ? "+" : ""}${periodTrend}%`}
         </p>}
-        {itsmEnabled && <ServiceRequestMetricsPanel metrics={kpi?.serviceRequests} hideZeroRows={hideZeroRows}
-          href="/service-requests/tracker" loading={isLoading || !kpi} />}
+        {itsmEnabled && showDomain("itsm") && <>
+          <ServiceRequestMetricsPanel metrics={kpi?.serviceRequests ?? undefined} hideZeroRows={hideZeroRows}
+            href="/service-requests/tracker" loading={isLoading || !kpi} />
+          <p className="text-xs text-muted-foreground">
+            {t("Service requests created in period")}: {kpi?.serviceRequests?.createdInPeriod ?? "—"}
+            {" · "}{t("Previous equal period")}: {kpi?.serviceRequests?.createdPreviousPeriod ?? "—"}
+            {" · "}{t("Completed in period")}: {kpi?.serviceRequests?.completedInPeriod ?? "—"}
+          </p>
+        </>}
 
         {/* ── Assets section ─────────────────────────────────────────────── */}
-         {assetEnabled && <div className="rounded-xl border overflow-hidden">
+          {assetEnabled && showDomain("assets") && <div role="region" aria-label={t("Asset KPIs")} className="rounded-xl border overflow-hidden">
           <SectionHeader icon={Server} title="Asset KPIs" color="bg-green-50 text-green-800 border-b" href="/assets" />
           <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
             <KpiCard
@@ -454,8 +561,8 @@ export default function KpiDashboard() {
           </div>
         </div>}
         {/* ── Problems section ────────────────────────────────────────────── */}
-        {itsmEnabled && (
-          <div className="rounded-xl border overflow-hidden">
+        {itsmEnabled && showDomain("itsm") && (
+          <div role="region" aria-label={t("Problem KPIs")} className="rounded-xl border overflow-hidden">
             <SectionHeader icon={AlertTriangle} title="Problem KPIs" color="bg-orange-50 text-orange-800 border-b" href="/problems" />
             <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
               <KpiCard
@@ -514,9 +621,120 @@ export default function KpiDashboard() {
           </div>
         )}
 
+        {assetEnabled && showDomain("employees") && <section role="region" aria-label={t("Employee KPIs")} className="rounded-xl border overflow-hidden">
+          <SectionHeader icon={Activity} title="Employee KPIs" color="bg-cyan-50 text-cyan-900 border-b" href="/employees" />
+          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
+            <KpiCard icon={Activity} label="Active employees" value={kpi?.domainMetrics?.employees.active ?? null}
+              loading={isLoading} sub={`${kpi?.domainMetrics?.employees.total ?? 0} employee records · current`} />
+            <KpiCard icon={CheckCircle2} label="Offboarding completion"
+              value={kpi?.domainMetrics?.employees.offboardingCompletionRate == null ? null : `${kpi.domainMetrics.employees.offboardingCompletionRate}%`}
+              valueClass={statusColor(kpi?.domainMetrics?.employees.offboardingCompletionRate ?? null, { good: 100, warn: 90 })}
+              loading={isLoading} sub={`${kpi?.domainMetrics?.employees.completedOffboarding ?? 0} / ${kpi?.domainMetrics?.employees.offboardingEligible ?? 0} completed`} />
+            <KpiCard icon={AlertCircle} label="Pending offboarding" value={kpi?.domainMetrics?.employees.pendingOffboarding ?? null}
+              valueClass={kpi?.domainMetrics?.employees.pendingOffboarding ? "text-amber-600" : "text-green-600"}
+              loading={isLoading} sub="Required clearance types still missing" />
+          </div>
+        </section>}
+
+        {cmdbEnabled && showDomain("cmdb") && <section role="region" aria-label={t("CMDB & Infrastructure KPIs")} className="rounded-xl border overflow-hidden">
+          <SectionHeader icon={Server} title="CMDB & Infrastructure KPIs" color="bg-indigo-50 text-indigo-900 border-b" href="/servers" />
+          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
+            <KpiCard icon={Activity} label="Server availability"
+              value={kpi?.domainMetrics?.cmdb.availabilityRate == null ? null : `${kpi.domainMetrics.cmdb.availabilityRate}%`}
+              valueClass={statusColor(kpi?.domainMetrics?.cmdb.availabilityRate ?? null, { good: 99.5, warn: 97 })}
+              loading={isLoading} sub={`${kpi?.domainMetrics?.cmdb.onlineServers ?? 0} / ${kpi?.domainMetrics?.cmdb.servers ?? 0} online`} />
+            <KpiCard icon={Server} label="Offline servers" value={kpi?.domainMetrics?.cmdb.offlineServers ?? null}
+              valueClass={kpi?.domainMetrics?.cmdb.offlineServers ? "text-red-600" : "text-green-600"} loading={isLoading} />
+            <KpiCard icon={AlertTriangle} label="Critical applications"
+              value={kpi?.domainMetrics?.cmdb.criticalApplications ?? null} loading={isLoading}
+              sub={`${kpi?.domainMetrics?.cmdb.activeApplications ?? 0} active applications`} />
+          </div>
+        </section>}
+
+        {assetEnabled && showDomain("vendors") && <section role="region" aria-label={t("Vendor KPIs")} className="rounded-xl border overflow-hidden">
+          <SectionHeader icon={BriefcaseBusiness} title="Vendor KPIs" color="bg-amber-50 text-amber-900 border-b" href="/vendors" />
+          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
+            <KpiCard icon={BriefcaseBusiness} label="Active vendors" value={kpi?.domainMetrics?.vendors.active ?? null}
+              loading={isLoading} sub={`${kpi?.domainMetrics?.vendors.total ?? 0} vendors · current`} />
+            <KpiCard icon={ShieldCheck} label="Vendor certification currency"
+              value={kpi?.domainMetrics?.vendors.certificationCurrencyRate == null ? null : `${kpi.domainMetrics.vendors.certificationCurrencyRate}%`}
+              valueClass={statusColor(kpi?.domainMetrics?.vendors.certificationCurrencyRate ?? null, { good: 95, warn: 85 })}
+              loading={isLoading} sub={`${kpi?.domainMetrics?.vendors.currentCertifications ?? 0} / ${kpi?.domainMetrics?.vendors.certifications ?? 0} current`} />
+            <KpiCard icon={Clock} label="Vendor reviews due" value={kpi?.domainMetrics?.vendors.reviewsDue ?? null}
+              valueClass={kpi?.domainMetrics?.vendors.reviewsDue ? "text-amber-600" : "text-green-600"} loading={isLoading} sub="Active vendor reviews due within 30 days" />
+          </div>
+        </section>}
+
+        {assetEnabled && showDomain("financial") && <section role="region" aria-label={t("Financial KPIs")} className="rounded-xl border overflow-hidden">
+          <SectionHeader icon={Target} title="Financial KPIs" color="bg-emerald-50 text-emerald-900 border-b" href="/finance/budgets" />
+          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
+            <KpiCard icon={Target} label="Budget utilization"
+              value={kpi?.domainMetrics?.financial.budgetUtilizationRate == null ? null : `${kpi.domainMetrics.financial.budgetUtilizationRate}%`}
+              valueClass={statusColor(kpi?.domainMetrics?.financial.budgetUtilizationRate ?? null, { good: 90, warn: 100 }, false)}
+              loading={isLoading} sub={`Current fiscal year · ${numberFormat.format(kpi?.domainMetrics?.financial.spend ?? 0)} / ${numberFormat.format(kpi?.domainMetrics?.financial.budget ?? 0)}`} />
+            <KpiCard icon={AlertTriangle} label="Overdue invoices" value={kpi?.domainMetrics?.financial.overdueInvoices ?? null}
+              valueClass={kpi?.domainMetrics?.financial.overdueInvoices ? "text-red-600" : "text-green-600"} loading={isLoading} sub="Unpaid invoices past due date" />
+            <KpiCard icon={Clock} label="Pending purchase orders" value={kpi?.domainMetrics?.financial.pendingPurchaseOrders ?? null}
+              loading={isLoading} sub="Current orders in pending status" />
+          </div>
+        </section>}
+
+        {assetEnabled && showDomain("operations") && <section role="region" aria-label={t("Operations KPIs")} className="rounded-xl border overflow-hidden">
+          <SectionHeader icon={Wrench} title="Operations KPIs" color="bg-orange-50 text-orange-900 border-b" href="/maintenance" />
+          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
+            <KpiCard icon={Wrench} label="Maintenance on-time rate"
+              value={kpi?.domainMetrics?.operations.onTimeRate == null ? null : `${kpi.domainMetrics.operations.onTimeRate}%`}
+              valueClass={statusColor(kpi?.domainMetrics?.operations.onTimeRate ?? null, { good: 90, warn: 80 })}
+              loading={isLoading} sub={`${kpi?.domainMetrics?.operations.onTimeInPeriod ?? 0} / ${kpi?.domainMetrics?.operations.completedInPeriod ?? 0} completed on time`} />
+            <KpiCard icon={CheckCircle2} label="Maintenance completed" value={kpi?.domainMetrics?.operations.completedInPeriod ?? null}
+              loading={isLoading} sub={`${t("Previous equal period")}: ${kpi?.domainMetrics?.operations.completedPreviousPeriod ?? 0}`} />
+            <KpiCard icon={AlertCircle} label="Overdue maintenance" value={kpi?.domainMetrics?.operations.overdueMaintenance ?? null}
+              valueClass={kpi?.domainMetrics?.operations.overdueMaintenance ? "text-red-600" : "text-green-600"}
+              loading={isLoading} sub={`${kpi?.domainMetrics?.operations.dueMaintenance ?? 0} scheduled within 30 days`} />
+          </div>
+        </section>}
+
+        {projectsEnabled && showDomain("projects") && <section role="region" aria-label={t("Project Management KPIs")} className="rounded-xl border overflow-hidden">
+          <SectionHeader icon={PackageCheck} title="Project Management KPIs" color="bg-violet-50 text-violet-900 border-b" href="/projects" />
+          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-4">
+            <KpiCard icon={Activity} label="Active projects" value={kpi?.domainMetrics?.projects.active ?? null}
+              loading={isLoading} sub={`${kpi?.domainMetrics?.projects.total ?? 0} total projects`} />
+            <KpiCard icon={CheckCircle2} label="Task completion rate"
+              value={kpi?.domainMetrics?.projects.taskCompletionRate == null ? null : `${kpi.domainMetrics.projects.taskCompletionRate}%`}
+              valueClass={statusColor(kpi?.domainMetrics?.projects.taskCompletionRate ?? null, { good: 80, warn: 65 })}
+              loading={isLoading} sub={`${kpi?.domainMetrics?.projects.completedTasks ?? 0} / ${kpi?.domainMetrics?.projects.tasks ?? 0} tasks done`} />
+            <KpiCard icon={AlertTriangle} label="Delayed projects" value={kpi?.domainMetrics?.projects.delayed ?? null}
+              valueClass={kpi?.domainMetrics?.projects.delayed ? "text-amber-600" : "text-green-600"} loading={isLoading} />
+            <KpiCard icon={Clock} label="Overdue project tasks" value={kpi?.domainMetrics?.projects.overdueTasks ?? null}
+              valueClass={kpi?.domainMetrics?.projects.overdueTasks ? "text-red-600" : "text-green-600"} loading={isLoading} />
+            <KpiCard icon={Target} label="Project budget utilization"
+              value={kpi?.domainMetrics?.projects.budgetUtilizationRate == null ? null : `${kpi.domainMetrics.projects.budgetUtilizationRate}%`}
+              valueClass={statusColor(kpi?.domainMetrics?.projects.budgetUtilizationRate ?? null, { good: 90, warn: 100 }, false)}
+              loading={isLoading} sub={`${numberFormat.format(kpi?.domainMetrics?.projects.spend ?? 0)} / ${numberFormat.format(kpi?.domainMetrics?.projects.budget ?? 0)}`} />
+          </div>
+        </section>}
+
+        {riskEnabled && showDomain("risk") && <section role="region" aria-label={t("Risk Management & Compliance KPIs")} className="rounded-xl border overflow-hidden">
+          <SectionHeader icon={ShieldCheck} title="Risk Management & Compliance KPIs" color="bg-rose-50 text-rose-900 border-b" href="/risks" />
+          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-4">
+            <KpiCard icon={Activity} label="Open risks" value={kpi?.domainMetrics?.risk.open ?? null}
+              loading={isLoading} sub={`${kpi?.domainMetrics?.risk.total ?? 0} total risk records`} />
+            <KpiCard icon={AlertTriangle} label="High exposure risks" value={kpi?.domainMetrics?.risk.highExposure ?? null}
+              valueClass={kpi?.domainMetrics?.risk.highExposure ? "text-red-600" : "text-green-600"} loading={isLoading} />
+            <KpiCard icon={Clock} label="Overdue risk reviews" value={kpi?.domainMetrics?.risk.overdueReviews ?? null}
+              valueClass={kpi?.domainMetrics?.risk.overdueReviews ? "text-amber-600" : "text-green-600"} loading={isLoading} />
+            <KpiCard icon={ShieldCheck} label="Mitigation completion"
+              value={kpi?.domainMetrics?.risk.mitigationCompletionRate == null ? null : `${kpi.domainMetrics.risk.mitigationCompletionRate}%`}
+              valueClass={statusColor(kpi?.domainMetrics?.risk.mitigationCompletionRate ?? null, { good: 90, warn: 75 })}
+              loading={isLoading} sub={`${kpi?.domainMetrics?.risk.completedMitigations ?? 0} / ${kpi?.domainMetrics?.risk.mitigationActions ?? 0} actions completed`} />
+            <KpiCard icon={Calendar} label="Risk reviews in period" value={kpi?.domainMetrics?.risk.reviewsInPeriod ?? null}
+              loading={isLoading} sub={`${t("Previous equal period")}: ${kpi?.domainMetrics?.risk.reviewsPreviousPeriod ?? 0}`} />
+          </div>
+        </section>}
+
         {/* ── Changes section ─────────────────────────────────────────────── */}
-        {itsmEnabled && (
-          <div className="rounded-xl border overflow-hidden">
+        {itsmEnabled && showDomain("itsm") && (
+          <div role="region" aria-label={t("Change KPIs")} className="rounded-xl border overflow-hidden">
             <SectionHeader icon={GitMerge} title="Change KPIs" color="bg-purple-50 text-purple-800 border-b" href="/changes" />
             <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
               <KpiCard
