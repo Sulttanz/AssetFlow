@@ -229,4 +229,19 @@ describe("compact executive dashboard controls", () => {
     expect(screen.getByRole("link", { name: /Overdue maintenance 1/ }).getAttribute("href")).toBe("/maintenance?overdue=true");
     expect(screen.getByRole("link", { name: /Active projects 2/ }).getAttribute("href")).toBe("/projects?status=Active");
   });
+  it("replaces activity rows on refresh instead of appending the prior snapshot", () => {
+    const view = render(<Dashboard />);
+    expect(screen.getByText("Laptop A-1")).toBeTruthy();
+    state.data = {
+      ...fixture(),
+      recentActivity: [{
+        id: "activity-2", action: "UPDATE", tableName: "assets", recordName: "Monitor B-2",
+        actorName: "Test Admin", timestamp: "2026-12-02T12:01:00.000Z", href: "/assets",
+      }],
+    };
+    view.rerender(<Dashboard />);
+    expect(screen.queryByText("Laptop A-1")).toBeNull();
+    expect(screen.getByText("Monitor B-2")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: /Monitor B-2/ })).toHaveLength(1);
+  });
 });

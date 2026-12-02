@@ -50,10 +50,10 @@ beforeEach(() => {
     domainMetrics: {
       employees: { total: 12, active: 10, pendingOffboarding: 1, completedOffboarding: 3, offboardingEligible: 4, offboardingCompletionRate: 75 },
       cmdb: { servers: 10, onlineServers: 9, offlineServers: 1, availabilityRate: 90, activeApplications: 5, criticalApplications: 2 },
-      vendors: { total: 8, active: 7, reviewsDue: 2, certifications: 10, currentCertifications: 9, certificationCurrencyRate: 90 },
-      financial: { budget: 1000, spend: 800, budgetUtilizationRate: 80, overdueInvoices: 1, pendingPurchaseOrders: 2 },
-      operations: { scheduledMaintenance: 8, dueMaintenance: 2, overdueMaintenance: 1, completedInPeriod: 5, completedPreviousPeriod: 4, onTimeInPeriod: 4, onTimeRate: 80 },
-      projects: { total: 5, active: 4, delayed: 1, tasks: 10, completedTasks: 8, overdueTasks: 1, taskCompletionRate: 80, budget: 2000, spend: 1500, budgetUtilizationRate: 75 },
+      vendors: { total: 8, active: 7, reviewsDue: 2, certifications: 10, currentCertifications: 7, certificationCurrencyRate: 70 },
+      financial: { budget: 1000, spend: 730, budgetUtilizationRate: 73, overdueInvoices: 1, pendingPurchaseOrders: 2 },
+      operations: { scheduledMaintenance: 8, dueMaintenance: 2, overdueMaintenance: 1, completedInPeriod: 5, completedPreviousPeriod: 4, onTimeInPeriod: 4, onTimeRate: 80, scheduledCompletedInPeriod: 5 },
+      projects: { total: 5, active: 4, delayed: 1, tasks: 10, completedTasks: 7, overdueTasks: 1, taskCompletionRate: 70, budget: 2000, spend: 1500, budgetUtilizationRate: 75 },
       risk: { total: 6, open: 4, highExposure: 1, overdueReviews: 2, mitigationActions: 10, completedMitigations: 9, mitigationCompletionRate: 90, reviewsInPeriod: 3, reviewsPreviousPeriod: 2 },
     },
   };
@@ -137,6 +137,21 @@ describe("KPI Dashboard metric scope and controls", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Domain scope" }), { target: { value: "risk" } });
     expect(screen.queryByRole("region", { name: "Asset KPIs" })).toBeNull();
     expect(screen.getByRole("region", { name: "Risk Management & Compliance KPIs" })).toBeTruthy();
+  });
+  it("renders each domain's independent aggregate instead of cloning a neighboring metric", () => {
+    render(<KpiDashboard />);
+    const expectedByDomain = new Map([
+      ["Employee KPIs", "75%"],
+      ["CMDB & Infrastructure KPIs", "90%"],
+      ["Vendor KPIs", "70%"],
+      ["Financial KPIs", "73%"],
+      ["Operations KPIs", "80%"],
+      ["Project Management KPIs", "70%"],
+      ["Risk Management & Compliance KPIs", "90%"],
+    ]);
+    for (const [label, expected] of Array.from(expectedByDomain.entries())) {
+      expect(within(screen.getByRole("region", { name: label })).getByText(expected)).toBeTruthy();
+    }
   });
   it("shows translated all-domain scope and metric guidance in Arabic RTL", async () => {
     localStorage.setItem("assetflow-language", "ar");

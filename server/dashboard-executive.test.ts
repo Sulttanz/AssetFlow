@@ -182,6 +182,40 @@ describe("executive dashboard reporting controls", () => {
     expect(log).toHaveBeenCalledWith("Failed to calculate active dashboard user count:", expect.any(Error));
     log.mockRestore();
   });
+  it("returns unique operational queue and activity IDs when source rows repeat", async () => {
+    state.pool.query.mockImplementation(async (query: string) => {
+      if (query.includes("'offline_server'")) return { rows: [
+        { id: "same-record", type: "offline_server", title: "Offline 1", description: "Offline", href: "/servers", priority: "critical", createdAt: new Date() },
+        { id: "same-record", type: "offline_server", title: "Offline 1 duplicate", description: "Offline", href: "/servers", priority: "critical", createdAt: new Date() },
+      ] };
+      if (query.includes("'overdue_maintenance'")) return { rows: [
+        { id: "same-record", type: "overdue_maintenance", title: "Maintenance overdue", description: "Due", href: "/maintenance", priority: "high", createdAt: new Date() },
+      ] };
+      if (query.includes("FROM audit_logs a")) return { rows: [
+        { id: "audit-1", action: "UPDATE", tableName: "assets", recordName: "Asset 1", actorName: "Admin", timestamp: new Date().toISOString() },
+        { id: "audit-1", action: "UPDATE", tableName: "assets", recordName: "Asset 1", actorName: "Admin", timestamp: new Date().toISOString() },
+      ] };
+      return { rows: [] };
+    });
+    const response = await get();
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    const attentionIds = body.attentionQueue.map((item: { id: string }) => item.id);
+    expect(new Set(attentionIds).size).toBe(attentionIds.length);
+    expect(body.attentionQueue.filter((item: { id: string }) => item.id.includes("same-record"))).toHaveLength(2);
+    expect(body.recentActivity).toHaveLength(1);
+    expect(new Set(body.recentActivity.map((item: { id: string }) => item.id)).size).toBe(1);
+  });
+  it("counts a problem as repeat-linked only when it has multiple distinct tickets", async () => {
+    state.storage.getProblems.mockResolvedValue([
+      { status: "open", linkedTickets: [{ ticketId: "ticket-a" }, { ticketId: "ticket-a" }] },
+      { status: "open", linkedTickets: [{ ticketId: "ticket-b" }, { ticketId: "ticket-c" }] },
+    ] as any);
+    const response = await fetch(`${base}/api/kpis`, { headers: { "x-test-user": "admin" } });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.problems.repeatProblems).toBe(1);
+  });
   it("skips both incident and request reads when ITSM is disabled", async () => {
     state.disabled.add("itsm");
     const response = await get("?days=30");

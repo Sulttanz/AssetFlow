@@ -620,7 +620,7 @@ export default function Dashboard() {
               ) : (
                 <div className="divide-y divide-border">
                   {visibleAttentionQueue.map((item) => (
-                    <Link key={item.id} href={attentionHref(item)} className="group flex items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-accent/60 md:px-5">
+                    <Link key={`${item.type}:${item.id}`} href={attentionHref(item)} className="group flex items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-accent/60 md:px-5">
                       <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${priorityTone(item.priority)}`}>
                         {isHighPriority(item.priority) ? <ShieldAlert className="h-4 w-4" /> : <CircleHelp className="h-4 w-4" />}
                       </span>
@@ -650,7 +650,7 @@ export default function Dashboard() {
                 <CardContent className="py-7 text-center text-sm text-muted-foreground">{t("No recent activity is available for your enabled workspaces.")}</CardContent>
               ) : <div className="divide-y divide-border">
                 {visibleActivity.map(item => (
-                  <Link key={item.id} href={item.href} className="flex min-h-12 items-center gap-3 px-4 py-2.5 hover:bg-accent/60">
+                  <Link key={`${item.tableName}:${item.id}`} href={item.href} className="flex min-h-12 items-center gap-3 px-4 py-2.5 hover:bg-accent/60">
                     <span className="rounded-md bg-primary/10 px-2 py-1 text-[10px] font-bold uppercase text-primary">{t(item.action)}</span>
                     <span className="min-w-0 flex-1 truncate text-sm font-medium">{item.recordName}</span>
                     <span className="hidden text-xs text-muted-foreground sm:inline">{t(item.tableName.replaceAll("_", " "))}</span>

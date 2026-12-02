@@ -20,6 +20,16 @@ function rate(numerator: number, denominator: number): number | null {
   return denominator > 0 ? Math.round((numerator / denominator) * 1000) / 10 : null;
 }
 
+function uniqueBy<T>(items: T[], keyOf: (item: T) => string): T[] {
+  const seen = new Set<string>();
+  return items.filter(item => {
+    const key = keyOf(item);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 const emptyMetrics: DashboardDomainMetrics = {
   employees: { total: 0, active: 0, pendingOffboarding: 0, completedOffboarding: 0, offboardingEligible: 0, offboardingCompletionRate: null },
   cmdb: { servers: 0, onlineServers: 0, offlineServers: 0, availabilityRate: null, activeApplications: 0, criticalApplications: 0 },
@@ -213,10 +223,10 @@ export async function getDashboardDomainData(
     { enabled: scope.projects, sql: `SELECT t.id, 'overdue_project_task' AS type, t.title, p.title AS description, '/projects' AS href, CASE WHEN lower(t.priority) = 'critical' THEN 'critical' ELSE 'high' END AS priority, t.due_date AS "createdAt" FROM project_tasks t INNER JOIN projects p ON p.id = t.project_id WHERE p.is_active = true AND t.due_date < $1 AND lower(t.status) <> 'done' ORDER BY t.due_date LIMIT 5` },
     { enabled: scope.risk, sql: `SELECT id, 'overdue_risk_review' AS type, 'Risk review overdue: ' || risk_number AS title, title AS description, '/risks' AS href, CASE WHEN risk_score >= 15 THEN 'critical' ELSE 'high' END AS priority, next_review_date AS "createdAt" FROM risk_register WHERE next_review_date < CURRENT_DATE AND lower(status) NOT IN ('closed', 'retired', 'resolved') ORDER BY next_review_date LIMIT 5` },
   ];
-  const actions = includeOperationalData ? (await Promise.all(actionQueries.filter(item => item.enabled).map(async item => {
+  const actions = includeOperationalData ? uniqueBy((await Promise.all(actionQueries.filter(item => item.enabled).map(async item => {
     const result = await pool.query<DashboardAction>(item.sql, item.sql.includes("t.due_date < $1") ? [now] : []);
     return result.rows;
-  }))).flat() : [];
+  }))).flat(), item => `${item.type}:${item.id}`) : [];
 
   const tables = (Object.keys(scope) as Array<keyof DashboardModuleScope>)
     .filter(key => scope[key])
@@ -232,7 +242,8 @@ export async function getDashboardDomainData(
       ORDER BY a.timestamp DESC
       LIMIT 12
     `, [uniqueTables]);
-    activity = result.rows.map(row => ({ ...row, href: activityRoutes[row.tableName] }));
+    activity = uniqueBy(result.rows, row => row.id)
+      .map(row => ({ ...row, href: activityRoutes[row.tableName] }));
   }
   return { metrics, actions, activity };
 }

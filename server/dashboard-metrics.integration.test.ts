@@ -78,6 +78,7 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
       ...clearanceTypes.map(clearanceType => ({
         employeeId: domainEmployees[2].id, offboardingDate: "2026-11-01", clearanceType, status: "verified",
       })),
+      { employeeId: domainEmployees[2].id, offboardingDate: "2026-11-01", clearanceType: clearanceTypes[0], status: "verified" },
     ]);
 
     const [domainVendor] = await db.insert(schema.vendors).values({
@@ -214,6 +215,8 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
     });
     expect(result.actions.some(action => action.type === "overdue_risk_review")).toBe(true);
     expect(result.actions.some(action => action.type === "overdue_maintenance")).toBe(true);
+    expect(new Set(result.actions.map(action => `${action.type}:${action.id}`)).size).toBe(result.actions.length);
+    expect(new Set(result.activity.map(activity => activity.id)).size).toBe(result.activity.length);
   });
   it("returns null for rate denominators with no records and avoids querying disabled domains", async () => {
     state.query.mockClear();

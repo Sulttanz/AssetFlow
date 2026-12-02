@@ -6124,7 +6124,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         Other: Number(incidentMetrics.priorityOther) || 0,
       };
       const seats = financialCounts[0] ?? { hardwareAssetValuation: 0, usedSeats: 0, totalSeats: 0 };
-      const attentionQueue = [
+      const attentionCandidates = [
         ...domainData.actions,
         ...pendingOffboardings.map(item => ({
           id: item.id, type: "offboarding", title: `Pending offboarding: ${item.title}`,
@@ -6140,7 +6140,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
           description: `${item.employeeName} · expiry ${item.expiresAt ?? "expired"}`,
           href: "/access-governance", priority: "critical", createdAt: item.expiresAt,
         })),
-      ].sort((a, b) => {
+      ];
+      const uniqueAttentionQueue = Array.from(new Map(attentionCandidates.map(item => [
+        `${item.type}:${item.id}`,
+        { ...item, id: `${item.type}:${item.id}` },
+      ])).values());
+      const attentionQueue = uniqueAttentionQueue.sort((a, b) => {
         const priorityOrder: Record<string, number> = { critical: 0, high: 1, P1: 0, P2: 1, medium: 2, P3: 3, low: 4, P4: 4 };
         return (priorityOrder[a.priority] ?? 3) - (priorityOrder[b.priority] ?? 3);
       }).slice(0, 12);
@@ -12845,7 +12850,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const avgAgeOpenDays = unresolvedProblems.length > 0
         ? Math.round(unresolvedProblems.reduce((sum, problem) => sum + Math.max(0, (now.getTime() - new Date(problem.createdAt as any).getTime()) / 86400000), 0) / unresolvedProblems.length)
         : null;
-      const repeatProblems = problems.filter(p => ((p as any).linkedTickets?.length ?? 0) > 1).length;
+      const repeatProblems = problems.filter(problem => {
+        const linkedTicketIds = new Set(
+          (problem.linkedTickets ?? [])
+            .map(link => String(link.ticketId ?? link.ticketNumber ?? "").trim())
+            .filter(Boolean),
+        );
+        return linkedTicketIds.size > 1;
+      }).length;
       const resolvedProbThisMonth = problems.filter(p => p.resolvedAt && new Date(p.resolvedAt) >= startOfMonth && new Date(p.resolvedAt) <= now).length;
 
       // ── Changes ──────────────────────────────────────────────────
