@@ -964,6 +964,20 @@ export default function Changes() {
       setApproverPickerOpen(false);
     }
   }, [approverUsersQuery.isError]);
+  useEffect(() => {
+    if (
+      approverUsersRefreshState === "error"
+      && approverUsersQuery.isSuccess
+      && !approverUsersQuery.isFetching
+    ) {
+      setApproverUsersRefreshState("ready");
+    }
+  }, [
+    approverUsersRefreshState,
+    approverUsersQuery.dataUpdatedAt,
+    approverUsersQuery.isFetching,
+    approverUsersQuery.isSuccess,
+  ]);
   const myApproval = currentChange?.approvals?.find(a => a.approverId === (user as any)?.id);
   const unavailableApproverIds = new Set([
     ...(currentChange?.approvals?.map(a => a.originalApproverId) ?? []),

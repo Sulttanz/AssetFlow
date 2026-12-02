@@ -786,6 +786,62 @@ describe("change detail CAB approvals", () => {
     expect(userListRequests).toHaveBeenCalledTimes(1);
   });
 
+  it("fails closed after a scheduled CAB user refresh fails and recovers from a later poll", async () => {
+    auth.isAdmin = true;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const cachedUsers = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    const currentUsers = [
+      cachedUsers[0],
+      { id: "fresh-reviewer", username: "fresh", firstName: "Fresh", lastName: "Reviewer", isActive: true },
+      { id: "disabled-reviewer", username: "disabled", firstName: "Disabled", lastName: "Reviewer", isActive: false },
+    ];
+    const { user } = await openApprovals([], [], [], [], cachedUsers);
+    let userListRequests = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/users") {
+        userListRequests++;
+        if (userListRequests === 2) {
+          return { ok: false, status: 503, text: async () => "Temporary user-list failure" };
+        }
+        return { ok: true, json: async () => userListRequests === 1 ? cachedUsers : currentUsers };
+      }
+      if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) };
+      if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] };
+      if (url === "/api/changes/change-1") return { ok: true, json: async () => queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(["/api/changes", 1, "", "all", "all"])?.changes[0] };
+      return { ok: true, json: async () => [] };
+    }));
+
+    const panel = within(screen.getByRole("tabpanel", { name: /Approvals \(/ }));
+    await user.click(panel.getByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "Riley Reviewer" }));
+    const addButton = panel.getByRole("button", { name: "Add Approver" }) as HTMLButtonElement;
+    expect(addButton.disabled).toBe(false);
+    expect(userListRequests).toBe(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(await panel.findByText("Could not refresh account eligibility. No users are available until a refresh succeeds.")).toBeTruthy();
+    expect(userListRequests).toBe(2);
+    expect(addButton.disabled).toBe(true);
+    expect(panel.getByText("Select a user…")).toBeTruthy();
+    expect(queryClient.getQueryData<UserSummaryFixture[]>(["/api/users"])?.some(account => account.id === "reviewer" && account.isActive)).toBe(true);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    await waitFor(() => {
+      expect(userListRequests).toBe(3);
+      expect(queryClient.getQueryData<UserSummaryFixture[]>(["/api/users"])).toEqual(currentUsers);
+      expect(panel.queryByText("Could not refresh account eligibility. No users are available until a refresh succeeds.")).toBeNull();
+    });
+
+    await user.click(panel.getByRole("combobox"));
+    expect(await screen.findByRole("option", { name: "Fresh Reviewer" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Disabled Reviewer" })).toBeNull();
+    expect(addButton.disabled).toBe(true);
+  });
+
   it("stops CAB account polling after leaving Approvals or closing change details", async () => {
     auth.isAdmin = true;
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
