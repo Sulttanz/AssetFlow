@@ -1268,7 +1268,7 @@ export const systemSettings = pgTable("system_settings", {
 // Audit Log Table - tracks all system changes
 export const auditLogs = pgTable("audit_logs", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id), // Who performed the action
+  userId: varchar("user_id").references(() => users.id, { onDelete: "set null" }), // Who performed the action
   action: text("action").notNull(), // CREATE, UPDATE, DELETE, VIEW
   tableName: text("table_name").notNull(), // Which table was affected
   recordId: text("record_id").notNull(), // ID of the affected record

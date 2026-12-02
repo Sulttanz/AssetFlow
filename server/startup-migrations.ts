@@ -185,6 +185,13 @@ export function assertAdditiveMigration(sql: string, name: string): void {
     // This data-preserving relaxation is intentionally narrower than permitting
     // arbitrary ALTER COLUMN, DROP, or UPDATE statements in startup migrations.
     if (
+      name === "20261226_audit_log_actor_on_delete_set_null.sql" &&
+      (
+        /^ALTER\s+TABLE\s+IF\s+EXISTS\s+audit_logs\s+DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+audit_logs_user_id_users_id_fk$/i.test(statement) ||
+        /^ALTER\s+TABLE\s+IF\s+EXISTS\s+audit_logs\s+ADD\s+CONSTRAINT\s+audit_logs_user_id_users_id_fk\s+FOREIGN\s+KEY\s*\(user_id\)\s+REFERENCES\s+users\s*\(id\)\s+ON\s+DELETE\s+SET\s+NULL$/i.test(statement)
+      )
+    ) continue;
+    if (
       /^ALTER TABLE employees ALTER COLUMN email DROP NOT NULL$/i.test(statement) ||
       /^UPDATE employees SET email = NULL WHERE email IS NOT NULL AND email ~ '\^\[\[:space:\]\]\*\$'$/i.test(statement)
     ) continue;

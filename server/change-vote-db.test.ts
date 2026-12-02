@@ -621,6 +621,8 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       removedById: managerId,
       removedByLabel: "Original Manager",
     });
+    expect(removed.removedAt).toBeInstanceOf(Date);
+    const removedAt = removed.removedAt!;
 
     await storage.updateUser(approverId, { firstName: "Updated", lastName: "Approver" });
     await storage.updateUser(managerId, { firstName: "Updated", lastName: "Manager" });
@@ -634,15 +636,31 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       lastName: "Manager",
     });
 
+    expect(await storage.deleteUser(managerId)).toBe(true);
+
+    const [removalAudit] = await db.select().from(auditLogs).where(eq(auditLogs.recordId, removedApproval.id));
+    expect(removalAudit).toMatchObject({
+      userId: null,
+      action: "DELETE",
+      tableName: "change_approvals",
+    });
+
     const history = await storage.getAllChangeApprovalRecords(changeId);
     expect(history).toHaveLength(2);
     expect(history.find(record => record.id === removedApproval.id)).toMatchObject({
       approverId,
       originalApproverId: approverId,
       approverLabel: "Original Approver",
-      removedById: managerId,
+      removedById: null,
       removedByLabel: "Original Manager",
+      removedAt,
     });
+    expect((await storage.getChange(changeId))?.removedApprovals).toMatchObject([{
+      id: removedApproval.id,
+      removedById: null,
+      removedByLabel: "Original Manager",
+      removedAt,
+    }]);
     expect(history.find(record => record.id === activeApproval.id)).toMatchObject({
       approverId: activeApproverId,
       approverLabel: "Active Approver",
