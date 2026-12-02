@@ -147,6 +147,25 @@ describe.skipIf(!databaseIntegrationEnabled)("CAB approvals after an approver ac
         id: pending.id, originalApproverId: approverId, approverLabel: "Casey Reviewer",
         removedById: removerId, removedByLabel: "Test Manager", removedAt: removed!.removedAt,
       }]);
+
+      expect(await storage.deleteUser(removerId)).toBe(true);
+      expect(await db.select().from(users).where(eq(users.id, removerId))).toEqual([]);
+
+      const historyAfterRemoverDeletion = await storage.getAllChangeApprovalRecords(changeId);
+      expect(historyAfterRemoverDeletion).toHaveLength(2);
+      expect(historyAfterRemoverDeletion.find(approval => approval.id === pending.id)).toMatchObject({
+        removedById: null,
+        removedByLabel: "Test Manager",
+        removedAt: removed!.removedAt,
+      });
+
+      const detailsAfterRemoverDeletion = await storage.getChange(changeId);
+      expect(detailsAfterRemoverDeletion?.removedApprovals).toMatchObject([{
+        id: pending.id,
+        removedById: null,
+        removedByLabel: "Test Manager",
+        removedAt: removed!.removedAt,
+      }]);
     } finally {
       // Only delete fixtures identified by their generated IDs; never touch existing changes or users.
       try {
