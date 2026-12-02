@@ -12,11 +12,16 @@ vi.mock("@/components/ui/scroll-area", () => ({
   ScrollArea: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 
-const auth = vi.hoisted(() => ({ userId: "alice" as string | null, isAdmin: false }));
+const auth = vi.hoisted(() => ({ userId: "alice" as string | null, isAdmin: false, isChangeManager: false }));
 const toastSpy = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/use-auth", () => ({
-  useAuth: () => ({ user: auth.userId ? { id: auth.userId, permissions: auth.isAdmin ? ["system_admin"] : [] } : null }),
-  useHasPermission: (permission: string) => permission === "system_admin" && auth.isAdmin,
+  useAuth: () => ({ user: auth.userId ? {
+    id: auth.userId,
+    permissions: auth.isAdmin ? ["system_admin"] : auth.isChangeManager ? ["change_manage"] : [],
+  } : null }),
+  useHasPermission: (permission: string) =>
+    (permission === "system_admin" && auth.isAdmin) ||
+    (permission === "change_manage" && auth.isChangeManager),
 }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: toastSpy }) }));
 
@@ -40,7 +45,7 @@ type UserSummaryFixture = {
   isActive?: boolean | null;
 };
 
-function approval(id: string, decision: string | null, approverId = id, comments: string | null = null) {
+function approval(id: string, decision: string | null, approverId: string | null = id, comments: string | null = null) {
   return {
     id, changeId: "change-1", approverId: approverId as string | null, originalApproverId: approverId, approverLabel: `${id} Reviewer`, decision, comments,
     createdAt: assignedAt, decidedAt: decision === "approved" || decision === "rejected" ? decidedAt : null,
@@ -80,6 +85,7 @@ async function openApprovals(
 beforeEach(() => {
   auth.userId = "alice";
   auth.isAdmin = false;
+  auth.isChangeManager = false;
   toastSpy.mockClear();
   HTMLElement.prototype.hasPointerCapture = () => false;
   HTMLElement.prototype.setPointerCapture = () => {};
@@ -104,6 +110,62 @@ afterEach(() => {
 });
 
 describe("change list pages", () => {
+  it("links managers to approvals for pending deleted CAB assignments only", async () => {
+    auth.isChangeManager = true;
+    const deletedPending = {
+      ...approval("deleted-pending", "pending", null),
+      originalApproverId: "deleted-user",
+      approverLabel: "Former reviewer",
+    };
+    const rows = [
+      change([deletedPending]),
+      {
+        ...change([{
+          ...approval("deleted-removed", "pending", null),
+          originalApproverId: "removed-user",
+          removedAt: "2026-06-03T10:00:00.000Z",
+      } as ReturnType<typeof approval> & { removedAt: string }]),
+        id: "removed-change", changeNumber: "CHG-2",
+      },
+      {
+        ...change([{
+          ...approval("deleted-decided", "approved", null),
+          originalApproverId: "decided-user",
+        }]),
+        id: "decided-change", changeNumber: "CHG-3",
+      },
+      {
+        ...change([{
+          ...approval("deleted-started", "pending", null),
+          originalApproverId: "started-user",
+        }]),
+        id: "started-change", changeNumber: "CHG-4", status: "in_progress",
+      },
+    ];
+    queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], { changes: rows, total: rows.length });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
+
+    const blockerLink = await screen.findByRole("link", { name: "Review deleted CAB blocker for CHG-1" });
+    expect(blockerLink.getAttribute("href")).toBe("/changes?approval=change-1");
+    expect(screen.getAllByText("Deleted CAB blocker")).toHaveLength(1);
+
+    await user.click(blockerLink);
+    expect(await screen.findByRole("tabpanel", { name: /Approvals \(/ })).toBeTruthy();
+  });
+
+  it("does not show deleted CAB blocker details to non-managers", async () => {
+    const row = change([{
+      ...approval("deleted-pending", "pending", null),
+      originalApproverId: "deleted-user",
+    }]);
+    queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], { changes: [row], total: 1 });
+    render(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
+
+    await screen.findByText("CHG-1");
+    expect(screen.queryByText("Deleted CAB blocker")).toBeNull();
+  });
+
   it("shows direct and relationship-derived targets to a reviewer without edit access", async () => {
     const { user } = await openApprovals([], [], [], [], undefined, 1, { impactAnalysis });
     await user.click(screen.getByRole("tab", { name: "Impact & Blast Radius" }));

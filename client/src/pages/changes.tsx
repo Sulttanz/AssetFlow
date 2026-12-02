@@ -126,6 +126,14 @@ function isPendingCAB(c: ChangeWithDetails) {
   return c.approvals.some(a => a.decision === "pending" || a.decision === null);
 }
 
+function hasDeletedPendingCABBlocker(c: ChangeWithDetails) {
+  return c.status === "submitted" && (c.approvals ?? []).some(a =>
+    !a.removedAt &&
+    a.approverId === null &&
+    (a.decision === "pending" || a.decision === null),
+  );
+}
+
 // ── Constants ─────────────────────────────────────────────────────────────────
 const TYPE_COLORS: Record<string, string> = {
   standard: "bg-green-100 text-green-800",
@@ -1306,6 +1314,18 @@ export default function Changes() {
                               <Badge className="bg-amber-100 text-amber-800 gap-1 text-[10px] px-1.5">
                                 <UserCheck className="h-2.5 w-2.5" />Pending CAB
                               </Badge>
+                            )}
+                            {canManageChange && hasDeletedPendingCABBlocker(c) && (
+                              <Link
+                                href={`/changes?approval=${encodeURIComponent(c.id)}`}
+                                aria-label={`Review deleted CAB blocker for ${c.changeNumber}`}
+                                className="inline-flex rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                onClick={event => event.stopPropagation()}
+                              >
+                                <Badge className="bg-red-100 text-red-800 gap-1 text-[10px] px-1.5">
+                                  <AlertTriangle className="h-2.5 w-2.5" />Deleted CAB blocker
+                                </Badge>
+                              </Link>
                             )}
                           </div>
                         </TableCell>
