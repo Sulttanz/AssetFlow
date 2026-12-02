@@ -503,24 +503,36 @@ describe("change detail CAB approvals", () => {
     ]);
   });
 
-  it("orders active and removed CAB assignment events with milestones using saved labels, without voting controls", async () => {
+  it("uses captured CAB labels in assignment and removal history while keeping active membership current", async () => {
     const removed = {
       ...approval("Former", "pending", "carol"),
-      approverId: null, approver: undefined,
-      removedAt: decidedAt, removedById: null, removedByLabel: "Morgan Manager",
+      approverId: null, approver: undefined, approverLabel: "Former CAB Snapshot",
+      removedAt: decidedAt, removedById: "manager", removedByLabel: "Manager Snapshot",
+      removedBy: { id: "manager", username: "manager", firstName: "Updated", lastName: "Manager Profile" },
     };
-    const active = { ...approval("Current", "pending", "bob"), createdAt: "2026-06-03T09:00:00.000Z" };
+    const active = {
+      ...approval("Current", "pending", "bob"),
+      approverLabel: "Current CAB Snapshot",
+      approver: { id: "bob", username: "bob", firstName: "Updated", lastName: "Active Profile" },
+      createdAt: "2026-06-03T09:00:00.000Z",
+    };
     const { user } = await openApprovals([active], ["carol"], [removed]);
+    const approvalsPanel = screen.getByRole("tabpanel", { name: "Approvals (1)" });
+    expect(within(approvalsPanel).getByText("Updated Active Profile")).toBeTruthy();
+    expect(within(approvalsPanel).getByRole("region", { name: "Removed CAB assignments" }).textContent).toContain("Former CAB Snapshot");
+
     await user.click(screen.getByRole("tab", { name: "Timeline" }));
     const panel = screen.getByRole("tabpanel", { name: "Timeline" });
     const labels = within(panel).getAllByText(/^(Created|CAB approver assigned:|CAB approver removed:)/).map(el => el.textContent);
     expect(labels).toEqual([
       "Created",
-      "CAB approver assigned: Former Reviewer",
-      "CAB approver removed: Former Reviewer by Morgan Manager",
-      "CAB approver assigned: Current Reviewer",
+      "CAB approver assigned: Former CAB Snapshot",
+      "CAB approver removed: Former CAB Snapshot by Manager Snapshot",
+      "CAB approver assigned: Current CAB Snapshot",
     ]);
-    const removal = within(panel).getByText("CAB approver removed: Former Reviewer by Morgan Manager").parentElement!;
+    expect(within(panel).queryByText("Updated Active Profile")).toBeNull();
+    expect(within(panel).queryByText("Updated Manager Profile")).toBeNull();
+    const removal = within(panel).getByText("CAB approver removed: Former CAB Snapshot by Manager Snapshot").parentElement!;
     expect(within(removal).getByText(new RegExp(appFormatDateTime(decidedAt)))).toBeTruthy();
     expect(within(panel).queryByRole("button")).toBeNull();
     expect(screen.getByRole("tab", { name: "Approvals (1)" })).toBeTruthy();
