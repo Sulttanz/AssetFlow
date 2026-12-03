@@ -38,6 +38,7 @@
 - [Procurement settlement boundaries](procurement-settlement-boundary.md) — invoice confirmation must not duplicate stock; supplier debit notes reduce payables without counting as cash paid.
 - [Bulk import governance](bulk-import-governance.md) — migrating records must not bypass publication, approvals, or access authorization.
 - [System data reset boundary](system-data-reset-boundary.md) — selectable users/employees and inventory-only mode; always keep the acting admin, catalogs and protected settings; test resets only in isolation.
+- [Outbound email data safety](outbound-email-data-safety.md) — add email settings and delivery tables only through additive migrations; preserve existing records and avoid database resets.
 - [Persona landing pages](dashboard-landing-policy.md) — End Users start in the portal; other roles use Dashboard; executive data remains independently authorized.
 - [Dashboard reporting windows](dashboard-reporting-windows.md) — separate incident/request period outcomes from current inventory and open queues; hide-zero never changes denominators.
 - [Login visual direction](login-visual-direction.md) — preserve the original navy, white and blue enterprise styling; avoid serif typography and technical badge clutter.

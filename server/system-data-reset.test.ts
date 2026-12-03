@@ -26,6 +26,8 @@ describe("System data reset policy", () => {
     const business = new Set<string>(RESET_BUSINESS_TABLES);
     const safeCatalogDetaches = new Map([
       ["users->employees", "set null"],
+      ["outbound_email_settings->users", "set null"],
+      ["outbound_email_deliveries->users", "set null"],
       ["catalog_items->consumables", "set null"],
       ["service_catalog_items->projects", "set null"],
       ["incident_catalog_items->projects", "restrict"],
@@ -399,6 +401,15 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
       runtimeEnvironment: "self_hosted",
       status: "failed",
       message: "Fixture update status.",
+    });
+    await seed(s.outboundEmailSettings, {
+      id: "primary", enabled: false, host: "", port: 587, securityMode: "starttls",
+      username: "", passwordCiphertext: null, fromName: "", fromEmail: "", replyToEmail: "",
+      applicationBaseUrl: "", alertCategories: {}, updatedByUserId: adminId,
+    });
+    await seed(s.outboundEmailDeliveries, {
+      dedupeKey: "system-reset-protection-fixture", category: "incidentSla",
+      recipientUserId: adminId, status: "sent", attemptCount: 1, sentAt: new Date(),
     });
     expect(Object.values(await snapshot(RESET_BUSINESS_TABLES)).every(rows => rows.length > 0)).toBe(true);
     protectedSnapshot = await snapshot(RESET_PROTECTED_TABLES);

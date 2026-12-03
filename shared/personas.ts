@@ -207,6 +207,9 @@ export function isPersonaApiAllowed(
 
   if (apiPath === "/profile") return ["GET", "PATCH"].includes(upperMethod);
   if (apiPath === "/profile/preferences") return ["GET", "PATCH"].includes(upperMethod);
+  if (apiPath === "/profile/email-verification" || apiPath === "/profile/email-verification/confirm") {
+    return upperMethod === "POST";
+  }
   if (apiPath === "/profile/password") return upperMethod === "POST";
 
   if (COMMON_API_PREFIXES.some(prefix => matchesPath(apiPath, prefix))) return isReadMethod(upperMethod);

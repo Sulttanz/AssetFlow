@@ -1146,6 +1146,9 @@ export const users = pgTable("users", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   username: text("username").notNull().unique(),
   email: text("email").unique(),
+  pendingEmail: text("pending_email"),
+  emailVerificationTokenHash: text("email_verification_token_hash"),
+  emailVerificationExpiresAt: timestamp("email_verification_expires_at"),
   phone: text("phone"),
   jobTitle: text("job_title"),
   employeeId: varchar("employee_id").references(() => employees.id, { onDelete: "set null" }),
@@ -1160,7 +1163,11 @@ export const users = pgTable("users", {
   twoFactorSecret: text("two_factor_secret"),
   themePreference: text("theme_preference"),
   changeReportPageSize: integer("change_report_page_size"),
-});
+}, table => [
+  uniqueIndex("users_email_normalized_uidx")
+    .on(sql`lower(btrim(${table.email}))`)
+    .where(sql`${table.email} IS NOT NULL`),
+]);
 
 export const changeReportLayouts = pgTable("change_report_layouts", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -1282,6 +1289,49 @@ export const systemSettings = pgTable("system_settings", {
   updatedAt: timestamp("updated_at").default(sql`now()`),
   updatedBy: varchar("updated_by"), // ID of admin who updated this setting
 });
+
+export type OutboundEmailAlertCategories = {
+  incidentSla: boolean;
+  serviceRequests: boolean;
+  criticalOverdue: boolean;
+  offboarding: boolean;
+};
+
+export const outboundEmailSettings = pgTable("outbound_email_settings", {
+  id: varchar("id").primaryKey().default("primary"),
+  enabled: boolean("enabled").notNull().default(false),
+  host: text("host").notNull().default(""),
+  port: integer("port").notNull().default(587),
+  securityMode: text("security_mode").notNull().default("starttls"),
+  username: text("username").notNull().default(""),
+  passwordCiphertext: text("password_ciphertext"),
+  fromName: text("from_name").notNull().default(""),
+  fromEmail: text("from_email").notNull().default(""),
+  replyToEmail: text("reply_to_email").notNull().default(""),
+  applicationBaseUrl: text("application_base_url").notNull().default(""),
+  alertCategories: jsonb("alert_categories").$type<OutboundEmailAlertCategories>().notNull().default(sql`'{"incidentSla":false,"serviceRequests":false,"criticalOverdue":false,"offboarding":false}'::jsonb`),
+  lastTestAt: timestamp("last_test_at", { withTimezone: true }),
+  lastTestStatus: text("last_test_status").notNull().default("never"),
+  lastTestMessage: text("last_test_message"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().default(sql`now()`),
+  updatedByUserId: varchar("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+});
+
+export const outboundEmailDeliveries = pgTable("outbound_email_deliveries", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  dedupeKey: text("dedupe_key").notNull().unique(),
+  category: text("category").notNull(),
+  recipientUserId: varchar("recipient_user_id").references(() => users.id, { onDelete: "set null" }),
+  status: text("status").notNull().default("sending"),
+  attemptCount: integer("attempt_count").notNull().default(1),
+  lastError: text("last_error"),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().default(sql`now()`),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().default(sql`now()`),
+}, table => [
+  index("outbound_email_deliveries_status_updated_idx").on(table.status, table.updatedAt),
+  index("outbound_email_deliveries_recipient_created_idx").on(table.recipientUserId, table.createdAt),
+]);
 
 // Audit Log Table - tracks all system changes
 export const auditLogs = pgTable("audit_logs", {

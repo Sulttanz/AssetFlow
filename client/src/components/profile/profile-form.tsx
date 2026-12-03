@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { LockKeyhole, Mail, ShieldCheck, UserRound, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useLanguage } from "@/hooks/use-language";
 
 export type ProfilePersonalFields = {
   firstName: string;
@@ -29,6 +30,7 @@ export type ProfilePasswordFields = {
 export type ProfileAccount = {
   username: string;
   email: string;
+  pendingEmail?: string | null;
   firstName: string;
   lastName: string;
   roleLabels: string[];
@@ -46,6 +48,8 @@ export type ProfileFormProps = {
   onSavePersonalFields: (
     fields: ProfilePersonalFields,
   ) => void | Promise<void>;
+  onResendEmailVerification: () => void | Promise<void>;
+  onCancelEmailChange: () => void | Promise<void>;
   onChangePassword: (
     fields: ProfilePasswordFields,
   ) => void | Promise<void>;
@@ -79,10 +83,11 @@ function Field({
   note?: string;
   autoComplete?: string;
 }) {
+  const { t } = useLanguage();
   return (
     <div className="space-y-2">
       <Label htmlFor={id} className="text-sm font-medium text-foreground">
-        {label}
+        {t(label)}
       </Label>
       <Input
         id={id}
@@ -92,7 +97,7 @@ function Field({
         onChange={onChange ? (event) => onChange(event.target.value) : undefined}
         disabled={disabled || readOnly}
         readOnly={readOnly}
-        placeholder={placeholder}
+        placeholder={placeholder ? t(placeholder) : undefined}
         autoComplete={autoComplete}
         aria-describedby={note ? `${id}-note` : undefined}
         className={
@@ -103,7 +108,7 @@ function Field({
       />
       {note ? (
         <p id={`${id}-note`} className="text-xs leading-5 text-muted-foreground">
-          {note}
+          {t(note)}
         </p>
       ) : null}
     </div>
@@ -116,12 +121,15 @@ export function ProfileForm({
   isBusy = false,
   error,
   onSavePersonalFields,
+  onResendEmailVerification,
+  onCancelEmailChange,
   onChangePassword,
 }: ProfileFormProps) {
+  const { t, language } = useLanguage();
   const [personal, setPersonal] = useState<ProfilePersonalFields>({
     firstName: account.firstName,
     lastName: account.lastName,
-    email: account.email,
+    email: account.pendingEmail || account.email,
     phone: account.phone ?? "",
     jobTitle: account.jobTitle ?? "",
   });
@@ -133,6 +141,13 @@ export function ProfileForm({
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [personalError, setPersonalError] = useState<string | null>(null);
   const [passwordSaved, setPasswordSaved] = useState(false);
+
+  useEffect(() => {
+    setPersonal(current => ({
+      ...current,
+      email: account.pendingEmail || account.email,
+    }));
+  }, [account.email, account.pendingEmail]);
 
   const setPersonalField = (key: keyof ProfilePersonalFields, value: string) => {
     setPersonal((current) => ({ ...current, [key]: value }));
@@ -149,7 +164,7 @@ export function ProfileForm({
     try {
       await onSavePersonalFields(personal);
     } catch (failure) {
-      setPersonalError(failure instanceof Error ? failure.message : "Your personal details could not be saved. Try again.");
+      setPersonalError(failure instanceof Error ? failure.message : t("Your personal details could not be saved. Try again."));
     }
   };
 
@@ -163,11 +178,11 @@ export function ProfileForm({
       !passwords.newPassword ||
       !passwords.confirmPassword
     ) {
-      setPasswordError("Complete all three password fields to continue.");
+      setPasswordError(t("Complete all three password fields to continue."));
       return;
     }
     if (passwords.newPassword !== passwords.confirmPassword) {
-      setPasswordError("The new password entries do not match.");
+      setPasswordError(t("The new password entries do not match."));
       return;
     }
 
@@ -180,7 +195,7 @@ export function ProfileForm({
       });
       setPasswordSaved(true);
     } catch (failure) {
-      setPasswordError(failure instanceof Error ? failure.message : "Password could not be changed. Check your current password and try again.");
+      setPasswordError(failure instanceof Error ? failure.message : t("Password could not be changed. Check your current password and try again."));
     }
   };
 
@@ -190,10 +205,10 @@ export function ProfileForm({
   const accountStatus = account.status.trim();
 
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-6 pb-8">
+    <div className="mx-auto w-full max-w-5xl space-y-6 pb-8" dir={language === "ar" ? "rtl" : "ltr"}>
       {readOnly ? (
         <div className="rounded-lg border border-primary/20 bg-primary/5 px-4 py-3 text-sm text-foreground">
-          This demonstration account is view-only. Profile changes and password updates are disabled.
+          {t("This demonstration account is view-only. Profile changes and password updates are disabled.")}
         </div>
       ) : null}
       {error || personalError ? (
@@ -214,9 +229,9 @@ export function ProfileForm({
                   <UserRound aria-hidden="true" className="size-5" />
                 </span>
                 <div>
-                  <CardTitle className="text-base">Personal details</CardTitle>
+                  <CardTitle className="text-base">{t("Personal details")}</CardTitle>
                   <CardDescription className="mt-1">
-                    These details appear in your workspace profile.
+                    {t("These details appear in your workspace profile.")}
                   </CardDescription>
                 </div>
               </div>
@@ -249,6 +264,9 @@ export function ProfileForm({
                     placeholder="name@organization.com"
                     type="email"
                     autoComplete="email"
+                    note={account.pendingEmail
+                      ? t("Your current email remains active until the new address is verified.")
+                      : t("A new email address becomes active only after you verify it.")}
                   />
                   <Field
                     id="profile-phone"
@@ -270,12 +288,40 @@ export function ProfileForm({
                     autoComplete="organization-title"
                   />
                 </div>
+                {account.pendingEmail ? (
+                  <section className="rounded-xl border border-amber-300/70 bg-amber-50/70 p-4 dark:border-amber-800 dark:bg-amber-950/25" aria-label={t("Email verification pending")}>
+                    <div className="flex items-start gap-3">
+                      <Mail className="mt-0.5 size-4 shrink-0 text-amber-800 dark:text-amber-300" aria-hidden="true" />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <h3 className="text-sm font-semibold text-amber-950 dark:text-amber-100">{t("Email verification pending")}</h3>
+                        <p className="break-all text-sm text-amber-900 dark:text-amber-200">{account.pendingEmail}</p>
+                        <p className="text-xs text-amber-900 dark:text-amber-200">
+                          <span>{t("Current active email")}: </span>
+                          <strong>{account.email}</strong>
+                        </p>
+                        <p className="text-xs leading-5 text-amber-900/80 dark:text-amber-200/80">
+                          {t("Your current email remains active until the new address is verified.")}
+                        </p>
+                      </div>
+                    </div>
+                    <div className={`mt-4 flex flex-wrap gap-2 ${language === "ar" ? "justify-start" : ""}`}>
+                      <Button type="button" size="sm" variant="outline" disabled={isBusy || readOnly} onClick={() => void onResendEmailVerification()}>
+                        <Mail className="size-4" aria-hidden="true" />
+                        {t("Resend verification email")}
+                      </Button>
+                      <Button type="button" size="sm" variant="ghost" disabled={isBusy || readOnly} onClick={() => void onCancelEmailChange()}>
+                        <X className="size-4" aria-hidden="true" />
+                        {t("Cancel email change")}
+                      </Button>
+                    </div>
+                  </section>
+                ) : null}
                 <div className="flex flex-col-reverse gap-3 border-t border-border/70 pt-5 sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-xs leading-5 text-muted-foreground">
-                    {readOnly ? "This account cannot change personal details." : "Only the fields in this section can be changed here."}
+                    {readOnly ? t("This account cannot change personal details.") : t("Only the fields in this section can be changed here.")}
                   </p>
                   <Button type="submit" disabled={isBusy || readOnly}>
-                    {isBusy ? "Saving…" : "Save personal details"}
+                    {isBusy ? t("Saving…") : t("Save personal details")}
                   </Button>
                 </div>
               </form>
@@ -289,9 +335,9 @@ export function ProfileForm({
                   <LockKeyhole aria-hidden="true" className="size-5" />
                 </span>
                 <div>
-                  <CardTitle className="text-base">Change password</CardTitle>
+                  <CardTitle className="text-base">{t("Change password")}</CardTitle>
                   <CardDescription className="mt-1">
-                    Confirm your current password before choosing a new one.
+                    {t("Confirm your current password before choosing a new one.")}
                   </CardDescription>
                 </div>
               </div>
@@ -340,12 +386,12 @@ export function ProfileForm({
                 ) : null}
                 {passwordSaved ? (
                   <p role="status" className="text-sm text-emerald-700">
-                    Password change submitted.
+                    {t("Password change submitted.")}
                   </p>
                 ) : null}
                 <div className="flex justify-end border-t border-border/70 pt-5">
                   <Button type="submit" variant="outline" disabled={isBusy || readOnly}>
-                    {isBusy ? "Updating…" : "Update password"}
+                    {isBusy ? t("Updating…") : t("Update password")}
                   </Button>
                 </div>
               </form>
@@ -376,7 +422,7 @@ export function ProfileForm({
 
               <div className="mt-5 flex items-center justify-between gap-3 border-t border-border/70 pt-4">
                 <span className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">
-                  Account status
+                   {t("Account status")}
                 </span>
                 <span className="inline-flex items-center gap-2 rounded-full border border-border bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground">
                   <span
@@ -387,17 +433,17 @@ export function ProfileForm({
                         : "bg-muted-foreground"
                     }`}
                   />
-                  {accountStatus || "Not specified"}
+                  {t(accountStatus || "Not specified")}
                 </span>
               </div>
               {account.roleLabels.length > 0 ? (
-                <div className="mt-4 flex flex-wrap gap-2" aria-label="Roles">
+                <div className="mt-4 flex flex-wrap gap-2" aria-label={t("Roles")}>
                   {account.roleLabels.map((role) => (
                     <span
                       key={role}
                       className="rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground"
                     >
-                      {role}
+                        {t(role)}
                     </span>
                   ))}
                 </div>
@@ -412,10 +458,10 @@ export function ProfileForm({
                   aria-hidden="true"
                   className="size-4 text-primary"
                 />
-                <CardTitle className="text-sm">Protected account details</CardTitle>
+                  <CardTitle className="text-sm">{t("Protected account details")}</CardTitle>
               </div>
               <CardDescription className="pt-1">
-                Identity and access are set by your organization.
+                {t("Identity and access are set by your organization.")}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 px-5 pb-5 sm:px-6">
@@ -429,22 +475,21 @@ export function ProfileForm({
               <Field
                 id="profile-department"
                 label="Department"
-                value={account.department || "Not assigned"}
+                value={t(account.department || "Not assigned")}
                 readOnly
               />
               <div className="space-y-2">
                 <Label className="text-sm font-medium text-foreground">
-                  Access roles
+                  {t("Access roles")}
                 </Label>
                 <div className="min-h-10 rounded-lg border border-dashed border-input bg-muted/60 px-3 py-2 text-sm text-muted-foreground">
                   {account.roleLabels.length
                     ? account.roleLabels.join(", ")
-                    : "No roles assigned"}
+                    : t("No roles assigned")}
                 </div>
               </div>
               <p className="border-t border-border/70 pt-4 text-xs leading-5 text-muted-foreground">
-                Role and department changes require an authorized workspace
-                administrator.
+                {t("Role and department changes require an authorized workspace administrator.")}
               </p>
             </CardContent>
           </Card>

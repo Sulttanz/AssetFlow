@@ -94,6 +94,12 @@ import { getSignedInPresence, getSignedInPresenceDetails } from "./dashboard-pre
 import { getIncidentMetrics } from "./dashboard-incidents";
 import { getDashboardDomainData } from "./dashboard-domain-metrics";
 import { registerStorageConfigurationRoutes } from "./storage-configuration";
+import { registerOutboundEmailRoutes } from "./outbound-email-routes";
+import {
+  getProfileEmailDeliveryBaseUrl,
+  sendOffboardingClearanceAlert,
+  sendProfileEmailVerification,
+} from "./outbound-email";
 import { canonicalServerPurpose, normalizeServerPurpose, STANDARD_SERVER_PURPOSES } from "@shared/server-purpose";
 
 // Column order is part of the import format; both template and export use it.
@@ -871,6 +877,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         id: user.id,
         username: user.username,
         email: user.email ?? "",
+        pendingEmail: user.pendingEmail ?? null,
         firstName: user.firstName,
         lastName: user.lastName,
         phone: user.phone ?? null,
@@ -899,6 +906,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         id: updated.id,
         username: updated.username,
         email: updated.email ?? "",
+        pendingEmail: updated.pendingEmail ?? null,
         firstName: updated.firstName,
         lastName: updated.lastName,
         phone: updated.phone ?? null,
@@ -917,6 +925,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         id: updated.id,
         username: updated.username,
         email: updated.email ?? "",
+        pendingEmail: updated.pendingEmail ?? null,
         firstName: updated.firstName,
         lastName: updated.lastName,
         phone: updated.phone ?? null,
@@ -935,6 +944,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         id: updated.id,
         username: updated.username,
         email: updated.email ?? "",
+        pendingEmail: updated.pendingEmail ?? null,
         firstName: updated.firstName,
         lastName: updated.lastName,
         phone: updated.phone ?? null,
@@ -964,6 +974,68 @@ export async function registerRoutes(app: Express): Promise<Server> {
         await invalidateOtherUserSessions(userId, currentSessionId);
         return "changed";
       }),
+    setPendingEmailVerification: async (userId, email, tokenHash, expiresAt) => {
+      const [updated] = await db.update(users).set({
+        pendingEmail: email,
+        emailVerificationTokenHash: tokenHash,
+        emailVerificationExpiresAt: expiresAt,
+      }).where(eq(users.id, userId)).returning({ id: users.id });
+      return Boolean(updated);
+    },
+    cancelPendingEmailVerification: async (userId) => {
+      const [updated] = await db.update(users).set({
+        pendingEmail: null,
+        emailVerificationTokenHash: null,
+        emailVerificationExpiresAt: null,
+      }).where(eq(users.id, userId)).returning({ id: users.id });
+      return Boolean(updated);
+    },
+    clearPendingEmailVerification: async (userId, tokenHash) => {
+      await db.update(users).set({
+        pendingEmail: null,
+        emailVerificationTokenHash: null,
+        emailVerificationExpiresAt: null,
+      }).where(and(eq(users.id, userId), eq(users.emailVerificationTokenHash, tokenHash)));
+    },
+    confirmPendingEmailVerification: async (tokenHash, now) => db.transaction(async tx => {
+      const [pending] = await tx.select({
+        id: users.id,
+        email: users.pendingEmail,
+        expiresAt: users.emailVerificationExpiresAt,
+      }).from(users)
+        .where(eq(users.emailVerificationTokenHash, tokenHash))
+        .for("update")
+        .limit(1);
+      if (!pending?.email || !pending.expiresAt) return "invalid" as const;
+      if (pending.expiresAt <= now) {
+        await tx.update(users).set({
+          pendingEmail: null,
+          emailVerificationTokenHash: null,
+          emailVerificationExpiresAt: null,
+        }).where(and(eq(users.id, pending.id), eq(users.emailVerificationTokenHash, tokenHash)));
+        return "expired" as const;
+      }
+
+      const normalizedEmail = pending.email.trim().toLowerCase();
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`profile-email:${normalizedEmail}`}, 0))`);
+      const [owner] = await tx.select({ id: users.id }).from(users)
+        .where(and(
+          sql`lower(btrim(${users.email})) = ${normalizedEmail}`,
+          sql`${users.id} <> ${pending.id}`,
+        ))
+        .limit(1);
+      if (owner) return "email_taken" as const;
+
+      await tx.update(users).set({
+        email: normalizedEmail,
+        pendingEmail: null,
+        emailVerificationTokenHash: null,
+        emailVerificationExpiresAt: null,
+      }).where(and(eq(users.id, pending.id), eq(users.emailVerificationTokenHash, tokenHash)));
+      return "verified" as const;
+    }),
+    getProfileEmailDeliveryBaseUrl,
+    sendProfileEmailVerification,
     auditProfileUpdate: async (req, before, after) => {
       const fields = (profile: typeof before) => ({
         firstName: profile.firstName,
@@ -3688,6 +3760,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   registerStorageConfigurationRoutes(app, requireAuth, requirePermission("system_admin"));
+  registerOutboundEmailRoutes(app, requireAuth, requirePermission("system_admin"));
 
   app.get("/api/system/version", async (_req, res) => {
     try {
@@ -5341,6 +5414,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return { previous: employee, employee: updated };
       });
       await logAudit(req.user?.id, "UPDATE", "employees", result.employee.id, `${result.employee.firstName} ${result.employee.lastName} offboarded`, result.previous, result.employee, req);
+      void sendOffboardingClearanceAlert({
+        employeeId: result.employee.id,
+        employeeName: `${result.employee.firstName} ${result.employee.lastName}`,
+        offboardingDate: input.offboardedDate,
+        clearances: input.clearances,
+      }).catch(() => console.error("Failed to queue an offboarding email alert."));
       res.json(result.employee);
     } catch (error: any) {
       if (error instanceof z.ZodError) return res.status(400).json({ message: "Complete each clearance and enter a note for every waiver", errors: error.issues });

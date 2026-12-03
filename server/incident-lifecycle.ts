@@ -3,6 +3,7 @@ import type { Incident } from "@shared/schema";
 import { assignmentGroupMembers, assignmentGroups, incidentActivities, incidents, slaPolicies, systemNotifications, users } from "@shared/schema";
 import { db } from "./db";
 import { inArray, sql } from "drizzle-orm";
+import { sendOperationalAlertEmail } from "./outbound-email";
 
 export const INCIDENT_STATUSES = ["New", "In Progress", "Pending", "Resolved", "Closed"] as const;
 export type IncidentStatus = typeof INCIDENT_STATUSES[number];
@@ -154,7 +155,8 @@ export async function transitionIncident(input: {
   resolutionNotes?: string | null;
   updates?: Partial<Incident>;
 }) {
-  return db.transaction(async tx => {
+  const emailJobs: Array<Parameters<typeof sendOperationalAlertEmail>[0]> = [];
+  const updated = await db.transaction(async tx => {
     const [incident] = await tx.select().from(incidents)
       .where(eq(incidents.id, input.incidentId))
       .for("update");
@@ -204,6 +206,7 @@ export async function transitionIncident(input: {
             username: users.username,
             firstName: users.firstName,
             lastName: users.lastName,
+            email: users.email,
           }).from(users).where(and(inArray(users.id, recipientIds), eq(users.isActive, true)))
           : [];
         const activeRecipientIds = recipientRows.map(row => row.id);
@@ -218,17 +221,37 @@ export async function transitionIncident(input: {
         ];
         if (activeRecipientIds.length) {
           const severity = incident.priority === "P1" ? "critical" : incident.priority === "P2" ? "high" : "medium";
+          const dueAt = target === "response" ? incident.responseDueAt : incident.resolveDueAt;
+          const targetLabel = target === "response" ? "Response" : "Resolution";
+          const title = `${targetLabel} SLA breached: ${incident.incidentNumber}`;
+          const titleAr = `${target === "response" ? "تم تجاوز مهلة الاستجابة" : "تم تجاوز مهلة الحل"}: ${incident.incidentNumber}`;
+          const message = `${incident.title} breached its ${targetLabel.toLowerCase()} SLA. Review the incident and its assignment.`;
+          const messageAr = `تم تجاوز اتفاقية مستوى الخدمة لـ ${incident.title}. يرجى مراجعة الحادث والمسؤول عن معالجته.`;
           await tx.insert(systemNotifications).values(activeRecipientIds.map(userId => ({
             userId,
             type: "incident_sla",
             severity,
-            title: `${targetLabel} SLA breached: ${incident.incidentNumber}`,
-            message: `${incident.title} breached its ${targetLabel.toLowerCase()} SLA. Review the incident and its assignment.`,
+            title,
+            message,
             link: "/incidents/tracker",
             relatedType: "incident",
             relatedId: incident.id,
-            dedupeKey: `incident:${incident.id}:sla:${target}:${(target === "response" ? incident.responseDueAt : incident.resolveDueAt)?.toISOString() ?? "no-due-date"}`,
+            dedupeKey: `incident:${incident.id}:sla:${target}:${dueAt?.toISOString() ?? "no-due-date"}`,
           }))).onConflictDoNothing();
+          for (const recipient of recipientRows) {
+            if (!recipient.email) continue;
+            emailJobs.push({
+              category: "incidentSla",
+              recipientUserId: recipient.id,
+              recipientEmail: recipient.email,
+              dedupeKey: `incident:${incident.id}:sla:${target}:${dueAt?.toISOString() ?? "no-due-date"}:${recipient.id}`,
+              title,
+              titleAr,
+              message,
+              messageAr,
+              link: "/incidents/tracker",
+            });
+          }
         }
         const notifiedNames = recipientRows.map(row =>
           [row.firstName, row.lastName].filter(Boolean).join(" ") || row.username,
@@ -247,4 +270,12 @@ export async function transitionIncident(input: {
     }
     return updated;
   });
+  await Promise.all(emailJobs.map(async job => {
+    try {
+      await sendOperationalAlertEmail(job);
+    } catch {
+      console.error("Failed to queue an incident SLA email alert.");
+    }
+  }));
+  return updated;
 }

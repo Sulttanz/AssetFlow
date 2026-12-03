@@ -20,6 +20,9 @@ import { AppearanceProvider } from "@/hooks/use-appearance";
 import { LanguageProvider } from "@/hooks/use-language";
 
 const Dashboard = lazy(() => import("@/pages/dashboard"));
+const ProfileEmailVerificationPage = lazy(() =>
+  import("@/pages/profile").then(module => ({ default: module.ProfileEmailVerificationPage })),
+);
 const Projects = lazy(() => import("@/pages/projects"));
 const ProjectWorkspace = lazy(() => import("@/pages/project-workspace"));
 const ProjectAllocationsReport = lazy(() => import("@/pages/project-allocations-report"));
@@ -124,6 +127,11 @@ function Router() {
       {/* Public routes */}
       <Route path="/auth" component={AuthPage} />
       <Route path="/initialize" component={SystemInitialization} />
+      <Route path="/profile/email-verification">
+        <Suspense fallback={<div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground" role="status">Checking verification link…</div>}>
+          <ProfileEmailVerificationPage />
+        </Suspense>
+      </Route>
       
       {/* Protected routes with layout */}
       <Route>

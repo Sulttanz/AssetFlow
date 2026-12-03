@@ -25,6 +25,8 @@ describe("My Profile form", () => {
       <ProfileForm
         account={account}
         onSavePersonalFields={onSavePersonalFields}
+        onResendEmailVerification={vi.fn()}
+        onCancelEmailChange={vi.fn()}
         onChangePassword={onChangePassword}
       />,
     );
@@ -53,6 +55,8 @@ describe("My Profile form", () => {
       <ProfileForm
         account={account}
         onSavePersonalFields={vi.fn()}
+        onResendEmailVerification={vi.fn()}
+        onCancelEmailChange={vi.fn()}
         onChangePassword={onChangePassword}
       />,
     );
@@ -74,6 +78,8 @@ describe("My Profile form", () => {
       <ProfileForm
         account={account}
         onSavePersonalFields={vi.fn().mockRejectedValue(new Error("That email address is already used."))}
+        onResendEmailVerification={vi.fn()}
+        onCancelEmailChange={vi.fn()}
         onChangePassword={vi.fn()}
       />,
     );
@@ -83,9 +89,30 @@ describe("My Profile form", () => {
     expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("another@example.test");
   });
 
+  it("shows a pending address while keeping the active email visible as unchanged", () => {
+    const onResendEmailVerification = vi.fn();
+    const onCancelEmailChange = vi.fn();
+    render(
+      <ProfileForm
+        account={{ ...account, pendingEmail: "next@example.test" }}
+        onSavePersonalFields={vi.fn()}
+        onResendEmailVerification={onResendEmailVerification}
+        onCancelEmailChange={onCancelEmailChange}
+        onChangePassword={vi.fn()}
+      />,
+    );
+    expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("next@example.test");
+    expect(screen.getAllByText(/Your current email remains active until the new address is verified/)).toHaveLength(2);
+    expect(screen.getByLabelText("Email verification pending").textContent).toContain("Current active email: alex@example.test");
+    fireEvent.click(screen.getByRole("button", { name: "Resend verification email" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel email change" }));
+    expect(onResendEmailVerification).toHaveBeenCalledOnce();
+    expect(onCancelEmailChange).toHaveBeenCalledOnce();
+  });
+
   it("keeps a demonstration account view-only instead of offering actions that the API denies", () => {
     render(
-      <ProfileForm account={account} readOnly onSavePersonalFields={vi.fn()} onChangePassword={vi.fn()} />,
+      <ProfileForm account={account} readOnly onSavePersonalFields={vi.fn()} onResendEmailVerification={vi.fn()} onCancelEmailChange={vi.fn()} onChangePassword={vi.fn()} />,
     );
     expect(screen.getByText(/This demonstration account is view-only/)).toBeTruthy();
     expect((screen.getByLabelText("First name") as HTMLInputElement).disabled).toBe(true);

@@ -1,10 +1,10 @@
 import type { Express, RequestHandler } from "express";
+import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 
 export type SelfProfileFields = {
   firstName: string;
   lastName: string;
-  email: string | null;
   phone: string | null;
   jobTitle: string | null;
 };
@@ -12,7 +12,9 @@ export type SelfProfileFields = {
 export type SelfProfileView = SelfProfileFields & {
   id: string;
   username: string;
+  email: string | null;
   department: string;
+  pendingEmail: string | null;
   status: string;
   roleLabels: string[];
   themePreference: string | null;
@@ -27,10 +29,6 @@ const optionalContact = (maxLength: number) => z.preprocess(
 export const selfProfileUpdateSchema = z.object({
   firstName: z.string().trim().min(1).max(100),
   lastName: z.string().trim().min(1).max(100),
-  email: z.preprocess(
-    value => typeof value === "string" && value.trim() === "" ? null : value,
-    z.string().trim().email("Enter a valid email address").max(254).nullable(),
-  ).transform(value => typeof value === "string" ? value.toLowerCase() : value),
   phone: optionalContact(40),
   jobTitle: optionalContact(120),
 }).strict().transform(fields => ({
@@ -38,6 +36,15 @@ export const selfProfileUpdateSchema = z.object({
   phone: fields.phone ?? null,
   jobTitle: fields.jobTitle ?? null,
 }));
+
+const emailChangeSchema = z.object({
+  email: z.string().trim().email("Enter a valid email address").max(254)
+    .transform(value => value.toLowerCase()),
+}).strict();
+
+const emailConfirmationSchema = z.object({
+  token: z.string().min(32).max(256),
+}).strict();
 
 export const selfPasswordChangeSchema = z.object({
   currentPassword: z.string().min(1).max(256),
@@ -51,6 +58,7 @@ export const selfPasswordChangeSchema = z.object({
 }).strict();
 
 export type ProfilePasswordChangeResult = "changed" | "invalid_current_password" | "not_found";
+export type EmailVerificationResult = "verified" | "expired" | "invalid" | "email_taken";
 
 export type ProfileRouteServices = {
   getProfile: (userId: string) => Promise<SelfProfileView | null>;
@@ -63,6 +71,17 @@ export type ProfileRouteServices = {
     userId: string,
     pageSize: number,
   ) => Promise<SelfProfileView | null>;
+  setPendingEmailVerification?: (
+    userId: string,
+    email: string,
+    tokenHash: string,
+    expiresAt: Date,
+  ) => Promise<boolean>;
+  cancelPendingEmailVerification?: (userId: string) => Promise<boolean>;
+  clearPendingEmailVerification?: (userId: string, tokenHash: string) => Promise<void>;
+  confirmPendingEmailVerification?: (tokenHash: string, now: Date) => Promise<EmailVerificationResult>;
+  getProfileEmailDeliveryBaseUrl?: () => Promise<string | null>;
+  sendProfileEmailVerification?: (email: string, confirmationUrl: string) => Promise<void>;
   changePassword: (
     userId: string,
     currentPassword: string,
@@ -204,6 +223,139 @@ export function registerProfileRoutes(
       }
       console.error("Failed to update signed-in user profile:", error);
       return res.status(500).json({ message: "Unable to save your profile right now." });
+    }
+  });
+
+  app.post("/api/profile/email-verification", requireAuth, async (req: any, res) => {
+    try {
+      const userId = authenticatedUserId(req);
+      if (!userId) return res.status(401).json({ message: "Authentication required" });
+      const parsed = emailChangeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: "Enter a valid email address.",
+          errors: parsed.error.issues,
+        });
+      }
+
+      const profile = await services.getProfile(userId);
+      if (!profile) return res.status(404).json({ message: "Account not found" });
+
+      if (parsed.data.email === profile.email?.trim().toLowerCase()) {
+        const cancelled = await services.cancelPendingEmailVerification?.(userId);
+        return res.json({
+          pendingEmail: null,
+          status: cancelled ? "cancelled" : "unchanged",
+        });
+      }
+      if (
+        !services.setPendingEmailVerification ||
+        !services.clearPendingEmailVerification ||
+        !services.getProfileEmailDeliveryBaseUrl ||
+        !services.sendProfileEmailVerification
+      ) {
+        return res.status(503).json({
+          code: "email_delivery_not_configured",
+          message: "Email verification delivery is not configured. Your active email address has not changed.",
+        });
+      }
+
+      const configuredBaseUrl = await services.getProfileEmailDeliveryBaseUrl();
+      if (!configuredBaseUrl) {
+        return res.status(503).json({
+          code: "email_delivery_not_configured",
+          message: "Email verification delivery is not configured. Your active email address has not changed.",
+        });
+      }
+      let baseUrl: URL;
+      try {
+        baseUrl = new URL(configuredBaseUrl);
+      } catch {
+        return res.status(503).json({
+          code: "email_delivery_not_configured",
+          message: "Email verification delivery is not configured. Your active email address has not changed.",
+        });
+      }
+      if (baseUrl.protocol !== "https:" && baseUrl.hostname !== "localhost" && baseUrl.hostname !== "127.0.0.1") {
+        return res.status(503).json({
+          code: "email_delivery_not_configured",
+          message: "Email verification delivery is not configured. Your active email address has not changed.",
+        });
+      }
+
+      const token = randomBytes(32).toString("base64url");
+      const tokenHash = createHash("sha256").update(token).digest("hex");
+      const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+      const saved = await services.setPendingEmailVerification(
+        userId,
+        parsed.data.email,
+        tokenHash,
+        expiresAt,
+      );
+      if (!saved) return res.status(404).json({ message: "Account not found" });
+
+      const confirmationUrl = new URL("/profile/email-verification", baseUrl);
+      confirmationUrl.searchParams.set("emailVerificationToken", token);
+      try {
+        await services.sendProfileEmailVerification(parsed.data.email, confirmationUrl.toString());
+      } catch {
+        await services.clearPendingEmailVerification(userId, tokenHash);
+        console.error("Failed to send profile email verification message.");
+        return res.status(503).json({
+          code: "email_delivery_failed",
+          message: "We could not send the verification email. Your active email address has not changed.",
+        });
+      }
+      return res.json({ pendingEmail: parsed.data.email, status: "sent" });
+    } catch (error) {
+      console.error("Failed to request profile email verification:", error);
+      return res.status(500).json({ message: "Unable to request email verification right now." });
+    }
+  });
+
+  app.post("/api/profile/email-verification/cancel", requireAuth, async (req: any, res) => {
+    try {
+      const userId = authenticatedUserId(req);
+      if (!userId) return res.status(401).json({ message: "Authentication required" });
+      if (!services.cancelPendingEmailVerification) {
+        return res.status(503).json({ message: "Email verification is not configured." });
+      }
+      const cancelled = await services.cancelPendingEmailVerification(userId);
+      if (!cancelled) return res.status(404).json({ message: "Account not found" });
+      return res.json({ pendingEmail: null, status: "cancelled" });
+    } catch {
+      return res.status(500).json({ message: "Unable to cancel the pending email change right now." });
+    }
+  });
+
+  app.post("/api/profile/email-verification/confirm", async (req: any, res) => {
+    try {
+      const parsed = emailConfirmationSchema.safeParse(req.body);
+      if (!parsed.success || !services.confirmPendingEmailVerification) {
+        return res.status(parsed.success ? 503 : 400).json({
+          message: parsed.success
+            ? "Email verification is not configured."
+            : "This verification link is invalid or has already been used.",
+        });
+      }
+      const tokenHash = createHash("sha256").update(parsed.data.token).digest("hex");
+      const result = await services.confirmPendingEmailVerification(tokenHash, new Date());
+      if (result === "invalid") {
+        return res.status(400).json({ message: "This verification link is invalid or has already been used." });
+      }
+      if (result === "expired") {
+        return res.status(410).json({ message: "This verification link has expired. Request a new one from your profile." });
+      }
+      if (result === "email_taken") {
+        return res.status(409).json({ message: "That email address is already used by another account." });
+      }
+      return res.json({ success: true, status: "verified" });
+    } catch (error) {
+      if (postgresErrorCode(error) === "23505") {
+        return res.status(409).json({ message: "That email address is already used by another account." });
+      }
+      console.error("Failed to confirm profile email:", error);
+      return res.status(500).json({ message: "Unable to verify your email address right now." });
     }
   });
 

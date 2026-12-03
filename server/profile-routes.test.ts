@@ -11,6 +11,7 @@ const baseProfile: SelfProfileView = {
   id: "user-1",
   username: "alex",
   email: "alex@example.test",
+  pendingEmail: null,
   firstName: "Alex",
   lastName: "Morgan",
   phone: null,
@@ -24,8 +25,12 @@ const baseProfile: SelfProfileView = {
 
 describe("self profile routes", () => {
   let server: Server | undefined;
+  let originalPublicAppUrl: string | undefined;
 
   afterEach(async () => {
+    if (originalPublicAppUrl === undefined) delete process.env.PUBLIC_APP_URL;
+    else process.env.PUBLIC_APP_URL = originalPublicAppUrl;
+    originalPublicAppUrl = undefined;
     if (server) {
       await new Promise<void>((resolve, reject) => {
         server!.close((error) => error ? reject(error) : resolve());
@@ -34,8 +39,12 @@ describe("self profile routes", () => {
     }
   });
 
-  async function startApi() {
+  async function startApi(options: { otherEmails?: string[] } = {}) {
     let profile = { ...baseProfile };
+    let pendingTokenHash: string | null = null;
+    let pendingExpiresAt: Date | null = null;
+    const otherEmails = new Set((options.otherEmails ?? []).map(email => email.toLowerCase()));
+    const sentVerificationUrls: string[] = [];
     const changedPasswords: string[] = [];
     const auditProfileUpdate = vi.fn();
     const auditPasswordChange = vi.fn();
@@ -55,6 +64,44 @@ describe("self profile routes", () => {
         if (userId !== profile.id) return null;
         profile = { ...profile, ...fields };
         return profile;
+      },
+      setPendingEmailVerification: async (userId, email, tokenHash, expiresAt) => {
+        if (userId !== profile.id) return false;
+        profile = { ...profile, pendingEmail: email };
+        pendingTokenHash = tokenHash;
+        pendingExpiresAt = expiresAt;
+        return true;
+      },
+      cancelPendingEmailVerification: async (userId) => {
+        if (userId !== profile.id) return false;
+        profile = { ...profile, pendingEmail: null };
+        pendingTokenHash = null;
+        pendingExpiresAt = null;
+        return true;
+      },
+      clearPendingEmailVerification: async (userId, tokenHash) => {
+        if (userId !== profile.id || tokenHash !== pendingTokenHash) return;
+        profile = { ...profile, pendingEmail: null };
+        pendingTokenHash = null;
+        pendingExpiresAt = null;
+      },
+      confirmPendingEmailVerification: async (tokenHash, now) => {
+        if (tokenHash !== pendingTokenHash || !profile.pendingEmail || !pendingExpiresAt) return "invalid";
+        if (pendingExpiresAt <= now) {
+          profile = { ...profile, pendingEmail: null };
+          pendingTokenHash = null;
+          pendingExpiresAt = null;
+          return "expired";
+        }
+        if (otherEmails.has(profile.pendingEmail.toLowerCase())) return "email_taken";
+        profile = { ...profile, email: profile.pendingEmail, pendingEmail: null };
+        pendingTokenHash = null;
+        pendingExpiresAt = null;
+        return "verified";
+      },
+      getProfileEmailDeliveryBaseUrl: async () => process.env.PUBLIC_APP_URL ?? null,
+      sendProfileEmailVerification: async (_email, url) => {
+        sentVerificationUrls.push(url);
       },
       updateThemePreference: async (userId, themePreference) => {
         if (userId !== profile.id) return null;
@@ -89,7 +136,18 @@ describe("self profile routes", () => {
         ...(init.headers ?? {}),
       },
     });
-    return { request, auditProfileUpdate, auditPasswordChange, auditThemePreference, auditChangeReportPageSize, changedPasswords };
+    return {
+      request,
+      auditProfileUpdate,
+      auditPasswordChange,
+      auditThemePreference,
+      auditChangeReportPageSize,
+      changedPasswords,
+      sentVerificationUrls,
+      expirePendingToken: () => {
+        if (pendingExpiresAt) pendingExpiresAt = new Date(0);
+      },
+    };
   }
 
   it("requires authentication and serves only the current account profile", async () => {
@@ -111,7 +169,6 @@ describe("self profile routes", () => {
       body: JSON.stringify({
         firstName: "  Alex  ",
         lastName: "Morgan",
-        email: "  ALEX@EXAMPLE.TEST ",
         phone: " 555-0190 ",
         jobTitle: "Service Owner",
       }),
@@ -132,11 +189,150 @@ describe("self profile routes", () => {
       body: JSON.stringify({
         firstName: "Alex",
         lastName: "Morgan",
-        email: "alex@example.test",
         roleLabels: ["System Administrator"],
       }),
     });
     expect(forbiddenField.status).toBe(400);
+
+    const emailCannotBeChangedWithoutVerification = await request("/api/profile", {
+      method: "PATCH",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({
+        firstName: "Alex",
+        lastName: "Morgan",
+        email: "new@example.test",
+      }),
+    });
+    expect(emailCannotBeChangedWithoutVerification.status).toBe(400);
+    expect(auditProfileUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the active address until a one-time email verification succeeds", async () => {
+    originalPublicAppUrl = process.env.PUBLIC_APP_URL;
+    process.env.PUBLIC_APP_URL = "https://workspace.example.test";
+    const { request, sentVerificationUrls } = await startApi();
+    const requested = await request("/api/profile/email-verification", {
+      method: "POST",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({ email: "  NEW@EXAMPLE.TEST " }),
+    });
+    expect(requested.status).toBe(200);
+    expect(await requested.json()).toEqual({ pendingEmail: "new@example.test", status: "sent" });
+    expect(sentVerificationUrls).toHaveLength(1);
+    expect(new URL(sentVerificationUrls[0]).origin).toBe("https://workspace.example.test");
+
+    const resent = await request("/api/profile/email-verification", {
+      method: "POST",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({ email: "new@example.test" }),
+    });
+    expect(resent.status).toBe(200);
+    expect(sentVerificationUrls).toHaveLength(2);
+
+    const stillActive = await request("/api/profile", { headers: { "x-user-id": "user-1" } });
+    expect(await stillActive.json()).toMatchObject({
+      email: "alex@example.test",
+      pendingEmail: "new@example.test",
+      username: "alex",
+    });
+    const oldToken = new URL(sentVerificationUrls[0]).searchParams.get("emailVerificationToken");
+    const token = new URL(sentVerificationUrls[1]).searchParams.get("emailVerificationToken");
+    expect(token).toBeTruthy();
+    expect(token).not.toBe(oldToken);
+
+    const confirmed = await request("/api/profile/email-verification/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+    expect(confirmed.status).toBe(200);
+    expect(await confirmed.json()).toEqual({ success: true, status: "verified" });
+
+    const replayed = await request("/api/profile/email-verification/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token: oldToken }),
+    });
+    expect(replayed.status).toBe(400);
+  });
+
+  it("cancels a pending change and invalidates its verification token", async () => {
+    originalPublicAppUrl = process.env.PUBLIC_APP_URL;
+    process.env.PUBLIC_APP_URL = "https://workspace.example.test";
+    const { request, sentVerificationUrls } = await startApi();
+    await request("/api/profile/email-verification", {
+      method: "POST",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({ email: "new@example.test" }),
+    });
+    const token = new URL(sentVerificationUrls[0]).searchParams.get("emailVerificationToken");
+    const cancelled = await request("/api/profile/email-verification/cancel", {
+      method: "POST",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({}),
+    });
+    expect(cancelled.status).toBe(200);
+    expect(await cancelled.json()).toEqual({ pendingEmail: null, status: "cancelled" });
+    const replayed = await request("/api/profile/email-verification/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+    expect(replayed.status).toBe(400);
+    expect(await (await request("/api/profile", { headers: { "x-user-id": "user-1" } })).json())
+      .toMatchObject({ email: "alex@example.test", pendingEmail: null });
+  });
+
+  it("does not create a pending address when email delivery is not configured", async () => {
+    originalPublicAppUrl = process.env.PUBLIC_APP_URL;
+    delete process.env.PUBLIC_APP_URL;
+    const { request } = await startApi();
+    const response = await request("/api/profile/email-verification", {
+      method: "POST",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({ email: "new@example.test" }),
+    });
+    expect(response.status).toBe(503);
+    expect((await response.json()).message).toMatch(/delivery is not configured/i);
+    expect(await (await request("/api/profile", { headers: { "x-user-id": "user-1" } })).json())
+      .toMatchObject({ email: "alex@example.test", pendingEmail: null });
+  });
+
+  it("rejects expired verification links and attempts to claim another account's email", async () => {
+    originalPublicAppUrl = process.env.PUBLIC_APP_URL;
+    process.env.PUBLIC_APP_URL = "https://workspace.example.test";
+    const expiredApi = await startApi();
+    const expiredRequest = await expiredApi.request("/api/profile/email-verification", {
+      method: "POST",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({ email: "expired@example.test" }),
+    });
+    expect(expiredRequest.status).toBe(200);
+    expiredApi.expirePendingToken();
+    const expiredToken = new URL(expiredApi.sentVerificationUrls[0]).searchParams.get("emailVerificationToken");
+    const expired = await expiredApi.request("/api/profile/email-verification/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token: expiredToken }),
+    });
+    expect(expired.status).toBe(410);
+    expect(await (await expiredApi.request("/api/profile", { headers: { "x-user-id": "user-1" } })).json())
+      .toMatchObject({ email: "alex@example.test", pendingEmail: null });
+
+    await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve()));
+    server = undefined;
+
+    const conflictApi = await startApi({ otherEmails: ["owned@example.test"] });
+    const conflictRequest = await conflictApi.request("/api/profile/email-verification", {
+      method: "POST",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({ email: "owned@example.test" }),
+    });
+    expect(conflictRequest.status).toBe(200);
+    const conflictToken = new URL(conflictApi.sentVerificationUrls[0]).searchParams.get("emailVerificationToken");
+    const conflict = await conflictApi.request("/api/profile/email-verification/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token: conflictToken }),
+    });
+    expect(conflict.status).toBe(409);
+    expect(await (await conflictApi.request("/api/profile", { headers: { "x-user-id": "user-1" } })).json())
+      .toMatchObject({ email: "alex@example.test", pendingEmail: "owned@example.test" });
   });
 
   it("requires the current password and enforces the strong password policy", async () => {
@@ -224,6 +420,8 @@ describe("self profile routes", () => {
       expect(isPersonaPageAllowed([role], [], "/profile")).toBe(true);
       expect(isPersonaApiAllowed([role], [], "/profile", "GET")).toBe(true);
       expect(isPersonaApiAllowed([role], [], "/profile", "PATCH")).toBe(true);
+      expect(isPersonaApiAllowed([role], [], "/profile/email-verification", "POST")).toBe(true);
+      expect(isPersonaApiAllowed([role], [], "/profile/email-verification/confirm", "POST")).toBe(true);
       expect(isPersonaApiAllowed([role], [], "/profile/password", "POST")).toBe(true);
       expect(isPersonaApiAllowed([role], [], "/profile/preferences", "PATCH")).toBe(true);
       expect(isPersonaApiAllowed([role], [], "/users", "POST")).toBe(false);
