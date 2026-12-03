@@ -37,7 +37,7 @@ const fixture = () => ({
     byStatus: { submitted: 5, approved: 0, inProcurement: 3, completed: 15 } },
   itam: { hardwareAssetValuation: 1000, softwareSeatUtilization: 50, contractsExpiring30Days: 0 },
   accessExpiry: { valid: 1, expiring: 0, expired: 0 }, applicationCriticality: { P1: 1, P2: 0, P3: 0, P4: 0 },
-  attentionQueue: [{ id: "overdue_incident:inc-1", type: "overdue_incident", title: "INC-1 · Printer", description: "Open · overdue", href: "/incidents/tracker", priority: "high", createdAt: null }],
+  attentionQueue: [{ id: "overdue_incident:inc-1", type: "overdue_incident", recordType: "Incident", referenceNumber: "INC-1", title: "INC-1 · Printer", description: "Open · overdue", href: "/incidents/tracker", priority: "high", requestedBy: "Maya Hassan", assignedTo: "Omar Ali", createdAt: null }],
   domainMetrics: {
     assets: { total: 10, inService: 8, assigned: 4, available: 3, inMaintenance: 1, utilizationRate: 50 },
     employees: { total: 12, active: 8, pendingOffboarding: 2, completedOffboarding: 3, offboardingEligible: 5, offboardingCompletionRate: 60 },
@@ -134,6 +134,20 @@ describe("dashboard operational command view", () => {
     expect(hrefByText(/Expired access: Finance ERP/)).toBe("/access-governance?status=expiry_review&search=Finance+ERP");
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+  it("places the full attention queue after the domain summary and shows actionable ticket ownership", () => {
+    render(<Dashboard />);
+    const summary = screen.getByRole("heading", { name: "Nine operational domains" }).closest("section")!;
+    const attention = screen.getByTestId("dashboard-attention-section");
+    expect(summary.compareDocumentPosition(attention) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const item = screen.getByTestId("attention-queue-item");
+    expect(within(item).getByText("Incident")).toBeTruthy();
+    expect(within(item).getByText("INC-1")).toBeTruthy();
+    expect(within(item).getByText(/Requested by:/)).toBeTruthy();
+    expect(within(item).getByText("Maya Hassan")).toBeTruthy();
+    expect(within(item).getByText(/Assigned to:/)).toBeTruthy();
+    expect(within(item).getByText("Omar Ali")).toBeTruthy();
+    expect(attention.querySelector(".overflow-y-auto")).toBeNull();
+  });
   it("hides zero summary rows without changing pulse totals or rates", () => {
     state.data.domainMetrics.assets.available = 0;
     render(<Dashboard />);
@@ -174,6 +188,16 @@ describe("dashboard operational command view", () => {
     expect(screen.getByRole("heading", { name: "إدارة المشاريع" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "عرض الحوادث المتجاوزة للمهلة" }).getAttribute("href")).toBe("/incidents/tracker?queue=all&overdue=true");
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.documentElement.dir).toBe("rtl");
+  });
+  it("localizes attention type and ownership labels in Arabic RTL", () => {
+    localStorage.setItem("assetflow-language", "ar");
+    render(<LanguageProvider><Dashboard /></LanguageProvider>);
+    const item = screen.getByTestId("attention-queue-item");
+    expect(within(item).getByText("حادث")).toBeTruthy();
+    expect(within(item).getByText(/المرجع:/)).toBeTruthy();
+    expect(within(item).getByText(/مقدم الطلب:/)).toBeTruthy();
+    expect(within(item).getByText(/مسند إلى:/)).toBeTruthy();
     expect(document.documentElement.dir).toBe("rtl");
   });
 });

@@ -6215,6 +6215,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         )) : [],
         assetEnabled ? db.select({
           id: employees.id,
+          employeeId: employees.employeeId,
           title: sql<string>`${employees.firstName} || ' ' || ${employees.lastName}`,
           createdAt: employees.offboardedDate,
         }).from(employees).where(and(
@@ -6232,6 +6233,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
           changeNumber: changes.changeNumber,
           priority: changes.priority,
           createdAt: changes.createdAt,
+          requestedBy: sql<string | null>`(
+            SELECT nullif(concat_ws(' ', nullif(btrim(requester.first_name), ''), nullif(btrim(requester.last_name), '')), '')
+            FROM users requester WHERE requester.id = ${changes.requestedById}
+          )`,
+          assignedTo: sql<string | null>`(
+            SELECT nullif(concat_ws(' ', nullif(btrim(assignee.first_name), ''), nullif(btrim(assignee.last_name), '')), '')
+            FROM users assignee WHERE assignee.id = ${changes.assignedToId}
+          )`,
         }).from(changeApprovals).innerJoin(changes, eq(changeApprovals.changeId, changes.id)).where(and(
           isNull(changeApprovals.removedAt),
           or(isNull(changeApprovals.decision), eq(changeApprovals.decision, "pending")),
@@ -6272,16 +6281,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const attentionCandidates = [
         ...domainData.actions,
         ...pendingOffboardings.map(item => ({
-          id: item.id, type: "offboarding", title: `Pending offboarding: ${item.title}`,
+          id: item.id, type: "offboarding", recordType: "Employee offboarding",
+          referenceNumber: item.employeeId, title: item.title,
           description: "Required clearance records are incomplete.", href: "/employees",
           priority: "high", createdAt: item.createdAt,
         })),
         ...pendingApprovals.map(item => ({
-          id: item.id, type: "change_approval", title: `CAB approval: ${item.changeNumber}`,
-          description: item.title, href: "/changes", priority: item.priority ?? "medium", createdAt: item.createdAt,
+          id: item.id, type: "change_approval", recordType: "Change", referenceNumber: item.changeNumber,
+          title: item.title, description: "Awaiting CAB decision.", href: "/changes",
+          requestedBy: item.requestedBy, assignedTo: item.assignedTo,
+          priority: item.priority ?? "medium", createdAt: item.createdAt,
         })),
         ...expiredAccessItems.map(item => ({
-          id: item.id, type: "expired_access", title: `Expired access: ${item.systemName}`,
+          id: item.id, type: "expired_access", recordType: "Access grant", referenceNumber: item.systemName,
+          title: `Expired access: ${item.systemName}`,
           description: `${item.employeeName} · expiry ${item.expiresAt ?? "expired"}`,
           href: "/access-governance", priority: "critical", createdAt: item.expiresAt,
         })),

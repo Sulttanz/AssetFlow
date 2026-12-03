@@ -63,6 +63,10 @@ interface ExecutiveDashboard {
     href: string;
     priority: string;
     createdAt: string | null;
+    recordType?: string | null;
+    referenceNumber?: string | null;
+    requestedBy?: string | null;
+    assignedTo?: string | null;
   }>;
   domainMetrics?: DashboardDomainMetrics;
 }
@@ -164,7 +168,7 @@ export default function Dashboard() {
     if (item.type === "overdue_incident" || item.type === "overdue_service_request") {
       params.set("queue", "all");
       params.set("overdue", "true");
-      search(item.title.split(" · ")[0]);
+      search(item.referenceNumber || item.title.split(" · ")[0]);
     } else if (item.type === "offboarding") {
       params.set("view", "disabled");
       search(item.title.replace(/^Pending offboarding: /, ""));
@@ -264,18 +268,6 @@ export default function Dashboard() {
             </div>}
           </section>
           <section>
-            <SectionTitle kicker="Action now" title="Attention queue" aside={<Badge variant="outline">{attentionQueue.length}</Badge>} />
-            <Card className="overflow-hidden border-border bg-card shadow-sm">
-              {attentionQueue.length === 0 ? <CardContent className="py-7 text-center text-sm text-muted-foreground">{t("No items need attention")}</CardContent> :
-                <div className="max-h-80 divide-y divide-border overflow-y-auto">{attentionQueue.map(item => <Link key={`${item.type}:${item.id}`} href={actionLink(item)} className="flex w-full items-start gap-3 px-3 py-2.5 text-start transition hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-                    <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${priorityTone(item.priority)}`}>{isHighPriority(item.priority) ? <ShieldAlert className="h-4 w-4" /> : <CircleHelp className="h-4 w-4" />}</span>
-                    <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-1.5"><span className="break-words text-sm font-semibold">{translateActionText(item.title, t)}</span><Badge variant="outline" className={`h-5 px-1.5 text-[9px] uppercase ${priorityBadge(item.priority)}`}>{t(item.priority)}</Badge></span>
-                      <span className="mt-0.5 block break-words text-xs text-muted-foreground">{translateActionText(item.description, t)}</span></span>
-                    <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-muted-foreground rtl:rotate-180" />
-                </Link>)}</div>}
-            </Card>
-          </section>
-          <section>
             <SectionTitle kicker="Workspace summary" title="Nine operational domains" aside={<span className="text-[11px] text-muted-foreground">{t("Current queues · selected period for completion rates")}</span>} />
             <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
               {canAssets && domain?.assets && domainCell("Assets", "/assets", [
@@ -325,6 +317,43 @@ export default function Dashboard() {
               ])}
             </div>
           </section>
+          <section data-testid="dashboard-attention-section">
+            <SectionTitle kicker="Action now" title="Attention queue" aside={<Badge variant="outline">{attentionQueue.length}</Badge>} />
+            <Card className="overflow-hidden border-border bg-card shadow-sm">
+              {attentionQueue.length === 0 ? <CardContent className="py-7 text-center text-sm text-muted-foreground">{t("No items need attention")}</CardContent> :
+                <CardContent className="space-y-2 p-3 sm:p-4">{attentionQueue.map(item => {
+                  const reference = item.referenceNumber || item.id.split(":").slice(1).join(":");
+                  const recordType = item.recordType || attentionRecordType(item.type);
+                  return <Link
+                    key={`${item.type}:${item.id}`}
+                    href={actionLink(item)}
+                    data-testid="attention-queue-item"
+                    className="grid min-w-0 gap-3 rounded-lg border border-border bg-background/50 p-3 text-start transition hover:border-primary/40 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:grid-cols-[minmax(0,1fr)_minmax(15rem,0.85fr)_auto] sm:items-center sm:p-4"
+                  >
+                    <span className="flex min-w-0 items-start gap-3">
+                      <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${priorityTone(item.priority)}`}>{isHighPriority(item.priority) ? <ShieldAlert className="h-4 w-4" aria-hidden="true" /> : <CircleHelp className="h-4 w-4" aria-hidden="true" />}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="secondary" className="h-5">{t(recordType)}</Badge>
+                          <span className="break-words text-sm font-semibold">{translateActionText(attentionDisplayTitle(item), t)}</span>
+                          <Badge variant="outline" className={`h-5 px-1.5 text-[9px] uppercase ${priorityBadge(item.priority)}`}>{t(item.priority)}</Badge>
+                        </span>
+                        <span className="mt-1 block break-words text-xs text-muted-foreground">{translateActionText(item.description, t)}</span>
+                      </span>
+                    </span>
+                    <span className="grid min-w-0 gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
+                      <span className="min-w-0"><span className="text-muted-foreground">{t("Reference")}:</span> <span className="break-all font-mono font-semibold" dir="auto">{reference || "—"}</span></span>
+                      {(item.requestedBy || item.type === "overdue_incident" || item.type === "overdue_service_request" || item.type === "change_approval") &&
+                        <span className="min-w-0 break-words"><span className="text-muted-foreground">{t("Requested by")}:</span> <span className="font-medium">{item.requestedBy || t("Not provided")}</span></span>}
+                      {item.assignedTo && <span className="min-w-0 break-words"><span className="text-muted-foreground">{t("Assigned to")}:</span> <span className="font-medium">{item.assignedTo}</span></span>}
+                      {(item.type === "overdue_incident" || item.type === "overdue_service_request" || item.type === "change_approval") &&
+                        !item.assignedTo && <span className="min-w-0"><span className="text-muted-foreground">{t("Assigned to")}:</span> <span>{t("Unassigned")}</span></span>}
+                    </span>
+                    <ChevronRight className="hidden h-4 w-4 shrink-0 text-muted-foreground sm:block rtl:rotate-180" aria-hidden="true" />
+                  </Link>;
+                })}</CardContent>}
+            </Card>
+          </section>
           <p className="text-[11px] text-muted-foreground">{t("Live queues show current records. The timeframe applies only to completion and review metrics.")}</p>
         </main>
       )}
@@ -355,4 +384,26 @@ function translateActionText(value: string, t: (text: string) => string) {
   if (value.startsWith("Open · due ")) return `${t("Open")} · ${t("Due")} ${formatDateTime(value.slice(11))}`;
   if (value.startsWith("Due ")) return `${t("Due")} ${value.slice(4)}`;
   return t(value);
+}
+
+function attentionRecordType(type: string) {
+  const labels: Record<string, string> = {
+    overdue_incident: "Incident",
+    overdue_service_request: "Service Request",
+    change_approval: "Change",
+    offboarding: "Employee offboarding",
+    offline_server: "Server",
+    vendor_certification: "Vendor certification",
+    overdue_invoice: "Invoice",
+    overdue_maintenance: "Maintenance",
+    overdue_project_task: "Project task",
+    overdue_risk_review: "Risk review",
+    expired_access: "Access grant",
+  };
+  return labels[type] ?? "Operational item";
+}
+
+function attentionDisplayTitle(item: ExecutiveDashboard["attentionQueue"][number]) {
+  const prefix = item.referenceNumber ? `${item.referenceNumber} · ` : "";
+  return prefix && item.title.startsWith(prefix) ? item.title.slice(prefix.length) : item.title;
 }

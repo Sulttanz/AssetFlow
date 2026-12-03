@@ -3,11 +3,12 @@ import express from "express";
 import type { Server } from "node:http";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { incidents, projects } from "@shared/schema";
+import { changeApprovals, incidents, projects } from "@shared/schema";
 
 const state = vi.hoisted(() => ({
   disabled: new Set<string>(),
   reads: [] as Array<{ table: unknown; fields: string[]; sql?: string; params?: unknown[] }>,
+  pendingApprovals: [] as Array<Record<string, unknown>>,
   db: { select: vi.fn(), selectDistinct: vi.fn(), insert: vi.fn(), update: vi.fn(), delete: vi.fn() },
   pool: { query: vi.fn() },
   storage: {
@@ -58,6 +59,7 @@ describe("executive dashboard reporting controls", () => {
   beforeEach(() => {
     state.disabled.clear();
     state.reads = [];
+    state.pendingApprovals = [];
     state.pool.query.mockReset().mockImplementation(async (query: string) => ({
       rows: query.includes('FROM "sessions"') ? [{ activeUsersNow: 4 }]
         : query.includes("FROM incident_rows") ? [{ slaWithin: 2, slaBreached: 1, open: 6, overdue: 2, dueSoon: 1, priorityP1: 3, priorityP2: 2, priorityOther: 1 }]
@@ -87,7 +89,8 @@ describe("executive dashboard reporting controls", () => {
           read = { table, fields };
           state.reads.push(read);
           rows = table === projects ? [{ total: 17 }] :
-            table === incidents && fields.includes("withinSla") ? [{ withinSla: 2, breached: 1 }] : [];
+            table === incidents && fields.includes("withinSla") ? [{ withinSla: 2, breached: 1 }] :
+            table === changeApprovals && fields.includes("changeNumber") ? state.pendingApprovals : [];
           return query;
         },
         where(condition: Parameters<typeof dialect.sqlToQuery>[0]) {
@@ -220,6 +223,30 @@ describe("executive dashboard reporting controls", () => {
     expect(body.attentionQueue.filter((item: { id: string }) => item.id.includes("same-record"))).toHaveLength(2);
     expect(body.recentActivity).toHaveLength(1);
     expect(new Set(body.recentActivity.map((item: { id: string }) => item.id)).size).toBe(1);
+  });
+  it("includes change references, requester, and assignee in pending CAB attention items", async () => {
+    state.pendingApprovals = [{
+      id: "change-approval-1",
+      title: "Database failover test",
+      changeNumber: "CHG-204",
+      priority: "high",
+      createdAt: new Date("2026-12-01T10:00:00.000Z"),
+      requestedBy: "Maya Hassan",
+      assignedTo: "Omar Ali",
+    }];
+
+    const response = await get();
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.attentionQueue).toContainEqual(expect.objectContaining({
+      id: "change_approval:change-approval-1",
+      type: "change_approval",
+      recordType: "Change",
+      referenceNumber: "CHG-204",
+      title: "Database failover test",
+      requestedBy: "Maya Hassan",
+      assignedTo: "Omar Ali",
+    }));
   });
   it("counts a problem as repeat-linked only when it has multiple distinct tickets", async () => {
     state.storage.getProblems.mockResolvedValue([

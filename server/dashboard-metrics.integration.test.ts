@@ -29,6 +29,7 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
     const db = drizzle(pool);
     await db.insert(schema.users).values([
       { id: "active", username: "active", password: "test-only", firstName: "Active", lastName: "User", lastLogin: ago(1) },
+      { id: "assigned", username: "assigned", password: "test-only", firstName: "Assigned", lastName: "Agent" },
       { id: "disabled", username: "disabled", password: "test-only", firstName: "Disabled", lastName: "User", isActive: false, lastLogin: ago(1) },
       { id: "expired", username: "expired", password: "test-only", firstName: "Expired", lastName: "User", lastLogin: ago(1) },
       { id: "revoked", username: "revoked", password: "test-only", firstName: "Revoked", lastName: "User", lastLogin: now },
@@ -44,7 +45,7 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
     }
     await pool.query("INSERT INTO sessions VALUES ('anonymous', '{}', $1)", [ago(-1)]);
     await db.insert(schema.incidents).values([
-      { incidentNumber: "I1", status: "New", priority: "P1", createdAt: ago(120), resolveDueAt: ago(1) },
+      { incidentNumber: "I1", status: "New", priority: "P1", createdAt: ago(120), resolveDueAt: ago(1), requesterId: "active", assignedToId: "assigned" },
       { incidentNumber: "I2", status: "In Progress", priority: "high", createdAt: ago(60), resolveDueAt: ago(-2 / 24) },
       { incidentNumber: "I3", status: "Pending", priority: "custom", createdAt: ago(2) },
       { incidentNumber: "I4", status: "Resolved", priority: "P2", createdAt: ago(40), resolvedAt: ago(2), resolveDueAt: ago(1) },
@@ -55,7 +56,7 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
       { incidentNumber: "I9", status: "Closed", priority: "P3", createdAt: ago(10), resolvedAt: ago(3) },
     ].map(row => ({ ...row, title: row.incidentNumber, description: "Isolated metric fixture" })));
     await db.insert(schema.serviceRequests).values([
-      { requestNumber: "R1", fulfillmentStatus: "Submitted", createdAt: ago(120), fulfillmentDueAt: ago(1) },
+      { requestNumber: "R1", fulfillmentStatus: "Submitted", createdAt: ago(120), fulfillmentDueAt: ago(1), assignedToId: "assigned" },
       { requestNumber: "R2", fulfillmentStage: "Approved", createdAt: ago(60) },
       { requestNumber: "R3", fulfillmentStage: "In Procurement", createdAt: ago(2), fulfillmentDueAt: ago(-1) },
       { requestNumber: "R4", fulfillmentStage: "Ready for Delivery", createdAt: ago(2) },
@@ -225,6 +226,12 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
     expect(result.actions.some(action => action.type === "overdue_maintenance")).toBe(true);
     expect(result.actions.some(action => action.type === "overdue_incident" && action.title.includes("I1"))).toBe(true);
     expect(result.actions.some(action => action.type === "overdue_service_request" && action.title.includes("R1"))).toBe(true);
+    expect(result.actions.find(action => action.type === "overdue_incident")).toMatchObject({
+      recordType: "Incident", referenceNumber: "I1", requestedBy: "Active User", assignedTo: "Assigned Agent",
+    });
+    expect(result.actions.find(action => action.type === "overdue_service_request")).toMatchObject({
+      recordType: "Service Request", referenceNumber: "R1", requestedBy: "Active User", assignedTo: "Assigned Agent",
+    });
     expect(new Set(result.actions.map(action => `${action.type}:${action.id}`)).size).toBe(result.actions.length);
     expect(new Set(result.activity.map(activity => activity.id)).size).toBe(result.activity.length);
   });

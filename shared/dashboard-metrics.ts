@@ -61,6 +61,10 @@ export interface DashboardAction {
   href: string;
   priority: string;
   createdAt: string | null;
+  recordType?: string | null;
+  referenceNumber?: string | null;
+  requestedBy?: string | null;
+  assignedTo?: string | null;
 }
 
 export interface DashboardActivity {

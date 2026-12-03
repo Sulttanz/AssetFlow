@@ -265,25 +265,43 @@ export async function getDashboardDomainData(
   }
 
   const actionQueries: Array<{ enabled: boolean; sql: string }> = [
-    { enabled: scope.cmdb, sql: `SELECT id, 'offline_server' AS type, hostname AS title, coalesce(status, 'Offline') AS description, '/servers' AS href, 'critical' AS priority, updated_at AS "createdAt" FROM servers WHERE lower(status) = 'offline' ORDER BY updated_at DESC NULLS LAST LIMIT 5` },
-    { enabled: scope.itsm, sql: `SELECT id, 'overdue_incident' AS type, coalesce(nullif(incident_number, ''), id) || ' · ' || title AS title, 'Open · due ' || resolve_due_at::text AS description, '/incidents/tracker' AS href, CASE WHEN upper(coalesce(priority, '')) IN ('P1', 'CRITICAL', 'URGENT') THEN 'critical' ELSE 'high' END AS priority, resolve_due_at AS "createdAt" FROM incidents WHERE lower(status) NOT IN ('resolved', 'closed', 'cancelled') AND resolve_due_at <= $1 ORDER BY resolve_due_at LIMIT 8` },
+    { enabled: scope.cmdb, sql: `SELECT id, 'offline_server' AS type, 'Server' AS "recordType", hostname AS "referenceNumber", hostname AS title, coalesce(status, 'Offline') AS description, '/servers' AS href, 'critical' AS priority, updated_at AS "createdAt" FROM servers WHERE lower(status) = 'offline' ORDER BY updated_at DESC NULLS LAST LIMIT 5` },
+    { enabled: scope.itsm, sql: `SELECT i.id, 'overdue_incident' AS type, 'Incident' AS "recordType",
+        coalesce(nullif(i.incident_number, ''), i.id) AS "referenceNumber", i.title,
+        'Open · due ' || i.resolve_due_at::text AS description, '/incidents/tracker' AS href,
+        CASE WHEN upper(coalesce(i.priority, '')) IN ('P1', 'CRITICAL', 'URGENT') THEN 'critical' ELSE 'high' END AS priority,
+        i.resolve_due_at AS "createdAt",
+        nullif(concat_ws(' ', nullif(btrim(requester.first_name), ''), nullif(btrim(requester.last_name), '')), '') AS "requestedBy",
+        nullif(concat_ws(' ', nullif(btrim(assignee.first_name), ''), nullif(btrim(assignee.last_name), '')), '') AS "assignedTo"
+      FROM incidents i
+      LEFT JOIN users requester ON requester.id = i.requester_id
+      LEFT JOIN users assignee ON assignee.id = coalesce(i.assigned_to_id, i.assignee_id)
+      WHERE lower(i.status) NOT IN ('resolved', 'closed', 'cancelled') AND i.resolve_due_at <= $1
+      ORDER BY i.resolve_due_at LIMIT 8` },
     { enabled: scope.itsm, sql: `WITH classified AS (
-        SELECT id, request_number, title, fulfillment_due_at,
+        SELECT sr.id, sr.request_number, sr.title, sr.fulfillment_due_at,
+          sr.requester_id, coalesce(sr.assigned_to_id, sr.assignee_id) AS assigned_user_id,
           CASE WHEN lower(btrim(fulfillment_status)) IN ('completed', 'cancelled', 'rejected', 'closed') THEN lower(btrim(fulfillment_status))
             WHEN completed_at IS NOT NULL THEN 'completed'
             ELSE lower(coalesce(nullif(btrim(fulfillment_stage), ''), fulfillment_status)) END AS stage
-        FROM service_requests
+        FROM service_requests sr
       )
-      SELECT id, 'overdue_service_request' AS type, coalesce(nullif(request_number, ''), id) || ' · ' || title AS title,
-        'Open · due ' || fulfillment_due_at::text AS description, '/service-requests/tracker' AS href, 'high' AS priority,
-        fulfillment_due_at AS "createdAt"
-      FROM classified WHERE stage NOT IN ('completed', 'cancelled', 'rejected', 'closed') AND fulfillment_due_at <= $1
-      ORDER BY fulfillment_due_at LIMIT 8` },
-    { enabled: scope.assets, sql: `SELECT c.id, 'vendor_certification' AS type, 'Certification renewal: ' || c.certification_name AS title, v.name AS description, '/vendors' AS href, CASE WHEN c.expiry_date < CURRENT_DATE THEN 'critical' ELSE 'high' END AS priority, c.expiry_date AS "createdAt" FROM vendor_certifications c INNER JOIN vendors v ON v.id = c.vendor_id WHERE c.expiry_date <= CURRENT_DATE + 30 ORDER BY c.expiry_date LIMIT 5` },
-    { enabled: scope.assets, sql: `SELECT id, 'overdue_invoice' AS type, 'Overdue invoice: ' || invoice_number AS title, 'Due ' || due_date::text AS description, '/finance/purchase-invoices' AS href, 'high' AS priority, due_date AS "createdAt" FROM purchase_invoices WHERE due_date < CURRENT_DATE AND lower(payment_status) <> 'paid' AND lower(status) NOT IN ('void', 'rejected') ORDER BY due_date LIMIT 5` },
-    { enabled: scope.assets, sql: `SELECT id, 'overdue_maintenance' AS type, 'Overdue maintenance' AS title, coalesce(description, maintenance_type) AS description, '/maintenance' AS href, 'high' AS priority, next_due AS "createdAt" FROM maintenance_schedules WHERE lower(coalesce(is_active, 'true')) = 'true' AND next_due < CURRENT_DATE ORDER BY next_due LIMIT 5` },
-    { enabled: scope.projects, sql: `SELECT t.id, 'overdue_project_task' AS type, t.title, p.title AS description, '/projects' AS href, CASE WHEN lower(t.priority) = 'critical' THEN 'critical' ELSE 'high' END AS priority, t.due_date AS "createdAt" FROM project_tasks t INNER JOIN projects p ON p.id = t.project_id WHERE p.is_active = true AND t.due_date < $1 AND lower(t.status) <> 'done' ORDER BY t.due_date LIMIT 5` },
-    { enabled: scope.risk, sql: `SELECT id, 'overdue_risk_review' AS type, 'Risk review overdue: ' || risk_number AS title, title AS description, '/risks' AS href, CASE WHEN risk_score >= 15 THEN 'critical' ELSE 'high' END AS priority, next_review_date AS "createdAt" FROM risk_register WHERE next_review_date < CURRENT_DATE AND lower(status) NOT IN ('closed', 'retired', 'resolved') ORDER BY next_review_date LIMIT 5` },
+      SELECT c.id, 'overdue_service_request' AS type, 'Service Request' AS "recordType",
+        coalesce(nullif(c.request_number, ''), c.id) AS "referenceNumber", c.title,
+        'Open · due ' || c.fulfillment_due_at::text AS description, '/service-requests/tracker' AS href,
+        'high' AS priority, c.fulfillment_due_at AS "createdAt",
+        nullif(concat_ws(' ', nullif(btrim(requester.first_name), ''), nullif(btrim(requester.last_name), '')), '') AS "requestedBy",
+        nullif(concat_ws(' ', nullif(btrim(assignee.first_name), ''), nullif(btrim(assignee.last_name), '')), '') AS "assignedTo"
+      FROM classified c
+      LEFT JOIN users requester ON requester.id = c.requester_id
+      LEFT JOIN users assignee ON assignee.id = c.assigned_user_id
+      WHERE c.stage NOT IN ('completed', 'cancelled', 'rejected', 'closed') AND c.fulfillment_due_at <= $1
+      ORDER BY c.fulfillment_due_at LIMIT 8` },
+    { enabled: scope.assets, sql: `SELECT c.id, 'vendor_certification' AS type, 'Vendor certification' AS "recordType", c.certification_name AS "referenceNumber", 'Certification renewal: ' || c.certification_name AS title, v.name AS description, '/vendors' AS href, CASE WHEN c.expiry_date < CURRENT_DATE THEN 'critical' ELSE 'high' END AS priority, c.expiry_date AS "createdAt" FROM vendor_certifications c INNER JOIN vendors v ON v.id = c.vendor_id WHERE c.expiry_date <= CURRENT_DATE + 30 ORDER BY c.expiry_date LIMIT 5` },
+    { enabled: scope.assets, sql: `SELECT id, 'overdue_invoice' AS type, 'Invoice' AS "recordType", invoice_number AS "referenceNumber", 'Overdue invoice: ' || invoice_number AS title, 'Due ' || due_date::text AS description, '/finance/purchase-invoices' AS href, 'high' AS priority, due_date AS "createdAt" FROM purchase_invoices WHERE due_date < CURRENT_DATE AND lower(payment_status) <> 'paid' AND lower(status) NOT IN ('void', 'rejected') ORDER BY due_date LIMIT 5` },
+    { enabled: scope.assets, sql: `SELECT id, 'overdue_maintenance' AS type, 'Maintenance' AS "recordType", coalesce(maintenance_type, id) AS "referenceNumber", 'Overdue maintenance' AS title, coalesce(description, maintenance_type) AS description, '/maintenance' AS href, 'high' AS priority, next_due AS "createdAt" FROM maintenance_schedules WHERE lower(coalesce(is_active, 'true')) = 'true' AND next_due < CURRENT_DATE ORDER BY next_due LIMIT 5` },
+    { enabled: scope.projects, sql: `SELECT t.id, 'overdue_project_task' AS type, 'Project task' AS "recordType", t.title AS "referenceNumber", t.title, p.title AS description, '/projects' AS href, CASE WHEN lower(t.priority) = 'critical' THEN 'critical' ELSE 'high' END AS priority, t.due_date AS "createdAt" FROM project_tasks t INNER JOIN projects p ON p.id = t.project_id WHERE p.is_active = true AND t.due_date < $1 AND lower(t.status) <> 'done' ORDER BY t.due_date LIMIT 5` },
+    { enabled: scope.risk, sql: `SELECT id, 'overdue_risk_review' AS type, 'Risk review' AS "recordType", risk_number AS "referenceNumber", 'Risk review overdue: ' || risk_number AS title, title AS description, '/risks' AS href, CASE WHEN risk_score >= 15 THEN 'critical' ELSE 'high' END AS priority, next_review_date AS "createdAt" FROM risk_register WHERE next_review_date < CURRENT_DATE AND lower(status) NOT IN ('closed', 'retired', 'resolved') ORDER BY next_review_date LIMIT 5` },
   ];
   const actions = includeOperationalData ? uniqueBy((await Promise.all(actionQueries.filter(item => item.enabled).map(async item => {
     const result = await pool.query<DashboardAction>(item.sql, item.sql.includes("$1") ? [now] : []);
