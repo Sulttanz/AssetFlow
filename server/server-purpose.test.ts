@@ -220,6 +220,20 @@ describe.runIf(integrationEnabled)("server purpose API with disposable PostgreSQ
     });
     expect(guest.response.status, JSON.stringify(guest.data)).toBe(201);
     expect(guest.data.parentServerId).toBe(host.data.id);
+    const clearedHostType = await request(`/api/servers/${host.data.id}`, "PUT", { ciType: null });
+    expect(clearedHostType.response.status).toBe(409);
+    expect((await db.select().from(servers).where(eq(servers.id, host.data.id)))[0].ciType).toBe("physical_host");
+    const noBackupJustification = await request(`/api/servers/${guest.data.id}`, "PUT", { backupRequired: false });
+    expect(noBackupJustification.response.status).toBe(400);
+    const justifiedBackupExemption = await request(`/api/servers/${guest.data.id}`, "PUT", {
+      backupRequired: false, backupRequiredReason: "Rebuilt from immutable image",
+    });
+    expect(justifiedBackupExemption.response.status).toBe(200);
+    const retainedBackupJustification = await request(`/api/servers/${guest.data.id}`, "PUT", { backupRequired: false });
+    expect(retainedBackupJustification.response.status).toBe(200);
+    expect(retainedBackupJustification.data.backupRequiredReason).toBe("Rebuilt from immutable image");
+    const erasedBackupJustification = await request(`/api/servers/${guest.data.id}`, "PUT", { backupRequiredReason: null });
+    expect(erasedBackupJustification.response.status).toBe(400);
     const invalidParent = await request("/api/servers", "POST", {
       hostname: `${prefix}-bad-parent`, osPlatform: "linux", environment: "production", status: "online",
       ciType: "virtual_machine", parentServerId: guest.data.id,

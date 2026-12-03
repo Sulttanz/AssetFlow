@@ -4473,7 +4473,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         throw Object.assign(new Error("Select an Online Physical Host for a new virtual machine link"), { status: 409 });
       }
     }
-    if (current && current.ciType && isPhysicalHost(current.ciType) && ciType && !isPhysicalHost(ciType)) {
+    if (current && isPhysicalHost(current.ciType) && !isPhysicalHost(ciType)) {
       const [dependent] = await executor.select({ id: servers.id }).from(servers)
         .where(eq(servers.parentServerId, current.id)).limit(1);
       if (dependent) {
@@ -4794,6 +4794,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const nextStatus = input.status ?? previous.status;
         const statusChanged = nextStatus !== previous.status;
         const patch = { ...input };
+        const backupRequired = patch.backupRequired === undefined ? previous.backupRequired : patch.backupRequired;
+        const backupRequiredReason = patch.backupRequiredReason === undefined
+          ? previous.backupRequiredReason : patch.backupRequiredReason;
+        if (backupRequired === false && !backupRequiredReason?.trim()) {
+          throw Object.assign(new Error("Enter a reason when backups are not required"), { status: 400 });
+        }
         if (serverUnavailableStatuses.has(nextStatus)) {
           if (statusChanged && (!patch.offlineReasonCategory || !patch.offlineReasonNotes?.trim())) {
             throw Object.assign(new Error("Choose an offline reason category and enter detailed notes for this status"), { status: 400 });
@@ -4811,9 +4817,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const reasonCategory = patch.offlineReasonCategory ?? previous.offlineReasonCategory;
           if (reasonCategory && !(await hasActiveDropdownValue("offline_reason_category", reasonCategory))) {
             throw Object.assign(new Error("Select an active offline reason category from System Dropdowns"), { status: 400 });
-          }
-          if (patch.backupRequired === false && !patch.backupRequiredReason?.trim()) {
-            throw Object.assign(new Error("Enter a reason when backups are not required"), { status: 400 });
           }
         } else {
           patch.offlineReasonCategory = null;

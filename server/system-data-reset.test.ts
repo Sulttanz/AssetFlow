@@ -337,6 +337,14 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
     await seed(s.changeRiskLinks, { changeRequestId: change, riskId: risk });
     const application = await seed(s.cmdbApplications, { name: "Fixture application", category: "Business", hostingType: "saas", businessOwner: employee });
     const infrastructure = await seed(s.servers, { hostname: "reset-server", osPlatform: "Linux", environment: "production" });
+    await seed(s.serverStatusHistory, {
+      serverId: infrastructure, newStatus: "online", reasonNotes: "Initial registration",
+      actorUserId: adminId, actorSnapshot: "Reset administrator",
+    });
+    await seed(s.serverPortServices, {
+      serverId: infrastructure, port: 443, protocol: "tcp", direction: "inbound",
+      serviceApplication: "Fixture HTTPS",
+    });
     await seed(s.applicationServerLinks, { applicationId: application, serverId: infrastructure });
     await seed(s.changeCiLinks, { changeRequestId: change, serverId: infrastructure });
     await seed(s.changeAssetLinks, { changeRequestId: change, assetId: asset });

@@ -14,7 +14,7 @@ export const RESET_BUSINESS_TABLES = [
   "vendor_quotations", "vendor_quotation_items", "purchase_orders", "purchase_order_items", "purchase_order_item_receipts",
    "purchase_invoices", "purchase_invoice_match_lines", "purchase_invoice_items", "purchase_invoice_payments", "purchase_returns", "purchase_return_items", "budgets",
   "maintenance_schedules", "maintenance_records", "audit_logs", "system_notifications", "data_migration_batches",
-  "cmdb_applications", "servers", "application_server_links", "network_zones", "network_devices",
+  "cmdb_applications", "servers", "server_status_history", "server_port_services", "application_server_links", "network_zones", "network_devices",
   "network_device_links", "firewall_rules", "firewall_rule_reviews", "backup_schedules",
   "backup_evidence_attachments", "backup_job_runs", "backup_restore_tests", "it_component_compliance_reviews",
   "contracts", "vendor_contracts", "vendor_contract_assets", "vendor_contract_purchase_orders",
