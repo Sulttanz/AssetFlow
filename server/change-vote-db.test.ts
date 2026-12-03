@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readFile } from "node:fs/promises";
 import 
 {
  randomUUID 
@@ -6191,6 +6192,100 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       permissionSpy.mockRestore();
     }
   }, 15_000);
+
+  it("enforces one stage per change/environment on inserts and updates while retaining retry history", async () => {
+    const changeId = randomUUID();
+    const otherChangeId = randomUUID();
+    await db.insert(changes).values([changeId, otherChangeId].map(id => ({
+      id, changeNumber: `TEST-${id}`, title: "Unique stage environments",
+      type: "standard", risk: "low", status: "in_progress", cabRequired: false,
+    })));
+    const startedAt = new Date("2026-12-01T10:00:00.000Z");
+    const completedAt = new Date("2026-12-01T10:01:00.000Z");
+    const [stage, testingStage] = await db.insert(changeEnvironmentStages).values([
+      { changeId, environment: "development", order: 1, status: "failed", startedAt, completedAt },
+      { changeId, environment: "testing", order: 2 },
+    ]).returning();
+
+    // Check the database directly, without application locking or validation.
+    await expect(appPool.query(
+      'INSERT INTO change_environment_stages (change_id, environment, "order") VALUES ($1, $2, 3)',
+      [changeId, "development"],
+    )).rejects.toMatchObject({
+      code: "23505", constraint: "change_environment_stages_change_environment_unique",
+    });
+    await expect(appPool.query(
+      "UPDATE change_environment_stages SET environment = $1 WHERE id = $2",
+      ["development", testingStage.id],
+    )).rejects.toMatchObject({ code: "23505" });
+    await db.insert(changeEnvironmentStages).values({
+      changeId: otherChangeId, environment: "development", order: 1,
+    });
+
+    const attempts = [{
+      status: "failed" as const,
+      startedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:01:00.000Z",
+    }];
+    const retryStartedAt = new Date("2026-12-01T11:00:00.000Z");
+    expect(await storage.updateChangeStage(stage.id, {
+      status: "in_progress", startedAt: retryStartedAt,
+    })).toMatchObject({
+      id: stage.id, status: "in_progress", startedAt: retryStartedAt, completedAt: null, attempts,
+    });
+    expect(await storage.updateChangeStage(stage.id, {
+      status: "in_progress", startedAt: new Date("2026-12-01T11:01:00.000Z"),
+    })).toMatchObject({ id: stage.id, startedAt: retryStartedAt, attempts });
+    await storage.updateChangeStage(stage.id, { status: "completed", completedAt: new Date() });
+    expect(await db.select().from(changeEnvironmentStages)
+      .where(eq(changeEnvironmentStages.changeId, changeId))).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: stage.id, status: "completed", attempts }),
+        expect.objectContaining({ id: testingStage.id, environment: "testing" }),
+      ]));
+  });
+
+  it.each(["migrations", "migrations/onprem"])(
+    "%s stage uniqueness migration preserves conflicting history and supports safe reruns",
+    async directory => {
+      const migration = await readFile(
+        `${directory}/20261231_change_environment_stage_uniqueness.sql`, "utf8",
+      );
+      const client = await appPool.connect();
+      const legacySchema = `test_stage_${randomUUID().replaceAll("-", "")}`;
+      try {
+        await client.query("BEGIN");
+        await client.query(`CREATE SCHEMA "${legacySchema}"`);
+        await client.query(`CREATE TABLE "${legacySchema}".change_environment_stages
+          (LIKE "${schema}".change_environment_stages INCLUDING DEFAULTS)`);
+        await client.query(`SET LOCAL search_path TO "${legacySchema}"`);
+        await client.query(`INSERT INTO change_environment_stages
+          (id, change_id, environment, "order", status, notes, evidence, attempts)
+          VALUES ('first', 'legacy', 'development', 1, 'failed', 'first notes', 'first evidence',
+            '[{"status":"failed","startedAt":null,"completedAt":null}]'),
+          ('second', 'legacy', 'development', 1, 'completed', 'second notes', 'second evidence', '[]')`);
+        const before = await client.query("SELECT * FROM change_environment_stages ORDER BY id");
+        await client.query("SAVEPOINT duplicate_history");
+        await expect(client.query(migration)).rejects.toMatchObject({ code: "23505" });
+        await client.query("ROLLBACK TO SAVEPOINT duplicate_history");
+        expect((await client.query("SELECT * FROM change_environment_stages ORDER BY id")).rows)
+          .toEqual(before.rows);
+
+        // Only this isolated fixture is reconciled; real history needs an
+        // operator's decision, never an automated deletion.
+        await client.query("UPDATE change_environment_stages SET environment = 'testing' WHERE id = 'second'");
+        await client.query(migration);
+        await client.query(migration);
+        expect((await client.query("SELECT count(*)::int AS count FROM change_environment_stages")).rows)
+          .toEqual([{ count: 2 }]);
+        await expect(client.query(`INSERT INTO change_environment_stages
+          (change_id, environment, "order") VALUES ('legacy', 'development', 1)`))
+          .rejects.toMatchObject({ code: "23505" });
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    },
+  );
 
   it("returns one complete stage set when two start requests race on an approved change", async () => {
     const managerId = randomUUID();

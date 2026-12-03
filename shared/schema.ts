@@ -3493,7 +3493,10 @@ export const changeEnvironmentStages = pgTable("change_environment_stages", {
   deployedById: varchar("deployed_by_id").references(() => users.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at").default(sql`now()`),
   updatedAt: timestamp("updated_at").default(sql`now()`),
-});
+}, (table) => [
+  uniqueIndex("change_environment_stages_change_environment_unique")
+    .on(table.changeId, table.environment),
+]);
 
 // Post-Implementation Review
 export const changePIRs = pgTable("change_pirs", {

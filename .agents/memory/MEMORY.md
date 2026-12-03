@@ -68,3 +68,4 @@
 - [PostgreSQL catalog array types](postgres-catalog-array-types.md) — cast catalog `name` arrays to `text[]` before expecting node-postgres to return JavaScript arrays.
 - [Backup evidence digest trust](backup-evidence-digest-trust.md) — never trust a digest first calculated after evidence was already stored.
 - [Offline storage boundary](offline-storage-boundary.md) — on-prem storage must work offline; storage changes must preserve historical file access without implicit moves.
+- [Change stage uniqueness](change-stage-uniqueness.md) — stop upgrades on historical duplicate environments rather than silently merge or discard deployment evidence.
