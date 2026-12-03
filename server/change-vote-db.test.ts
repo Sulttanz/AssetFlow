@@ -1387,6 +1387,39 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("cancels a change without recording an actual end time", async () => {
+    const userId = randomUUID();
+    const changeId = randomUUID();
+
+    await db.insert(users).values({
+      id: userId, username: `manager-${userId}`, email: `${userId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Dedicated cancellation action",
+      type: "standard", status: "in_progress", risk: "low",
+    });
+
+    try {
+      const response = await fetch(`${baseUrl}/api/changes/${changeId}/cancel`, {
+        method: "POST",
+        headers: { "x-test-user": userId },
+      });
+      expect(response.status).toBe(200);
+
+      const responseChange = await response.json() as { status: string; actualEnd: string | null };
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+
+      expect(responseChange.status).toBe("cancelled");
+      expect(responseChange.actualEnd).toBeNull();
+      expect(savedChange.status).toBe("cancelled");
+      expect(savedChange.actualEnd).toBeNull();
+    } finally {
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, userId));
+    }
+  });
+
   it("rejects dedicated completion before work starts without changing the saved change", async () => {
     const userId = randomUUID();
     const changeId = randomUUID();
