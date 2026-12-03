@@ -38,6 +38,7 @@ import { cn } from "@/lib/utils";
 interface ChangeApproval {
   id: string; changeId: string; approverId: string | null; originalApproverId: string; approverLabel: string; decision: string | null;
   comments: string | null; decidedAt: string | null; removedAt?: string | null; removedById?: string | null; removedByLabel?: string | null; createdAt: string;
+  recordedAfterStart?: boolean;
   reviewVersion?: number;
   decisionHistory?: { decision: string; comments: string | null; decidedAt: string | null; supersededAt: string; reviewVersion: number; reason: string }[];
   approver?: { id: string; username: string; firstName: string | null; lastName: string | null; isActive?: boolean | null };
@@ -552,7 +553,7 @@ function StagePipeline({ stages, changeId, status: changeStatus, onUpdate, allUs
 
 // ── Timeline ───────────────────────────────────────────────────────────────────
 function ChangeTimeline({ change }: { change: ChangeWithDetails }) {
-  const events: { label: string; ts: string | null; color: string; icon: React.ElementType; comment?: string | null }[] = [
+  const events: { label: string; ts: string | null; color: string; icon: React.ElementType; comment?: string | null; recordedAfterStart?: boolean }[] = [
     { label: "Created", ts: change.createdAt, color: "bg-gray-400", icon: Plus },
     { label: "Submitted for approval", ts: change.submittedAt, color: "bg-blue-400", icon: Send },
     { label: "Approved", ts: change.approvedAt, color: "bg-green-500", icon: CheckCircle2 },
@@ -562,9 +563,13 @@ function ChangeTimeline({ change }: { change: ChangeWithDetails }) {
       ...(a.decision === "approved" || a.decision === "rejected" ? [{
         label: `CAB ${a.decision}: ${a.approverLabel}`,
         ts: a.decidedAt,
-        color: a.decision === "approved" ? "bg-green-500" : "bg-red-500",
-        icon: a.decision === "approved" ? CheckCircle2 : XCircle,
-        comment: a.comments,
+        color: a.recordedAfterStart ? "bg-amber-500" : a.decision === "approved" ? "bg-green-500" : "bg-red-500",
+        icon: a.recordedAfterStart ? AlertTriangle : a.decision === "approved" ? CheckCircle2 : XCircle,
+        comment: [
+          a.recordedAfterStart ? `Recorded after implementation started${change.actualStart ? ` on ${appFormatDateTime(change.actualStart)}` : ""}. The vote does not change the recorded change status.` : null,
+          a.comments,
+        ].filter(Boolean).join("\n"),
+        recordedAfterStart: a.recordedAfterStart,
       }] : []),
       ...(a.removedAt ? [{
         label: `CAB approver removed: ${a.approverLabel} by ${a.removedByLabel || (a.removedBy ? userLabel(a.removedBy) : "Deleted account")}`,
@@ -673,6 +678,9 @@ function ChangeTimeline({ change }: { change: ChangeWithDetails }) {
                       <p className="text-xs text-muted-foreground">
                         {appFormatDateTime(ev.ts!)} · {formatDistanceToNow(new Date(ev.ts!), { addSuffix: true })}
                       </p>
+                      {ev.recordedAfterStart && (
+                        <p className="mt-1 text-xs font-semibold text-amber-800">Recorded after implementation started</p>
+                      )}
                       {ev.comment && <p className="mt-1 text-xs text-muted-foreground whitespace-pre-wrap">{ev.comment}</p>}
                     </div>
                   </div>
@@ -1646,6 +1654,18 @@ export default function Changes() {
                           ? `Decided ${appFormatDateTime(a.decidedAt)}`
                           : `Assigned ${appFormatDateTime(a.createdAt)}`}
                       </p>
+                      {a.recordedAfterStart && (
+                        <div role="status" className="mt-2 rounded border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs text-amber-950">
+                          <p className="flex items-center gap-1.5 font-semibold">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            Decision recorded after implementation started
+                          </p>
+                          <p className="mt-1">
+                            Work started {currentChange?.actualStart ? appFormatDateTime(currentChange.actualStart) : "at an unknown time"}.
+                            {" "}This {a.decision} vote did not change the recorded change status. Review the decision and follow up if needed.
+                          </p>
+                        </div>
+                      )}
                       <p className={cn("text-xs mt-2 whitespace-pre-wrap", a.comments ? "text-foreground" : "text-muted-foreground italic")}>
                         {a.comments || (isPending ? "No comment yet." : "No comment provided.")}
                       </p>

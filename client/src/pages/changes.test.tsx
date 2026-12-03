@@ -696,6 +696,40 @@ describe("change detail CAB approvals", () => {
     expect(within(panel).getByText("Pending")).toBeTruthy();
   });
 
+  it("flags CAB decisions recorded after implementation started with review context", async () => {
+    auth.isChangeManager = true;
+    const lateVote = {
+      ...approval("Late", "approved", "bob", "Proceed with monitoring"),
+      recordedAfterStart: true,
+      decidedAt: "2026-06-02T14:30:00.000Z",
+    };
+    const earlierVote = {
+      ...approval("Early", "rejected", "carol", "Needs more testing"),
+      recordedAfterStart: false,
+      decidedAt: "2026-06-02T10:00:00.000Z",
+    };
+    const { user, panel } = await openApprovals([lateVote, earlierVote], [], [], [], undefined, 1, {
+      status: "in_progress",
+      actualStart: "2026-06-02T12:00:00.000Z",
+    });
+
+    const lateStatus = within(panel).getByRole("status");
+    expect(lateStatus.textContent).toContain("Decision recorded after implementation started");
+    expect(lateStatus.textContent).toContain(`Work started ${appFormatDateTime("2026-06-02T12:00:00.000Z")}`);
+    expect(lateStatus.textContent).toContain("This approved vote did not change the recorded change status");
+    expect(within(panel).getByText("Proceed with monitoring")).toBeTruthy();
+    expect(within(panel).queryByText("Decision recorded after implementation started", { selector: "p" })).toBeTruthy();
+    expect(within(panel).getAllByRole("status")).toHaveLength(1);
+
+    await user.click(screen.getByRole("tab", { name: "Timeline" }));
+    const timeline = screen.getByRole("tabpanel", { name: "Timeline" });
+    const lateTimelineEvent = within(timeline).getByText("CAB approved: Late Reviewer").parentElement!;
+    expect(within(lateTimelineEvent).getByText("Recorded after implementation started")).toBeTruthy();
+    expect(lateTimelineEvent.textContent).toContain("The vote does not change the recorded change status.");
+    const earlierTimelineEvent = within(timeline).getByText("CAB rejected: Early Reviewer").parentElement!;
+    expect(within(earlierTimelineEvent).queryByText("Recorded after implementation started")).toBeNull();
+  });
+
   it("shows removed assignments as read-only history after both accounts are deleted, without affecting active counts or CAB gates", async () => {
     auth.isAdmin = true;
     const removed = {

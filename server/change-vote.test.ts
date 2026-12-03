@@ -164,6 +164,7 @@ describe("CAB change routes", () => {
     const details = {
       id: "change-1",
       requestedById: "alice",
+      actualStart: "2026-06-02T10:30:00.000Z",
       stages: [
         {
           id: "completed-stage",
@@ -194,8 +195,9 @@ describe("CAB change routes", () => {
           approverId: "active-user",
           originalApproverId: "active-user",
           approverLabel: "Alex Active",
-          decision: "pending",
+          decision: "approved",
           comments: null,
+          decidedAt: "2026-06-02T10:30:00.000Z",
           createdAt: "2026-06-01T10:15:00.000Z",
           removedAt: null,
           approver: { id: "active-user", username: "active", firstName: "Alex", lastName: "Active" },
@@ -242,8 +244,8 @@ describe("CAB change routes", () => {
     expect(response.status).toBe(200);
     expect(store.getChange).toHaveBeenCalledWith("change-1");
     expect(body.approvals).toMatchObject([
-      { id: "active-vote", approverId: "active-user", originalApproverId: "active-user", approverLabel: "Alex Active" },
-      { id: "deleted-account-vote", approverId: null, originalApproverId: "deleted-user", approverLabel: "Casey Deleted", decision: "approved" },
+      { id: "active-vote", approverId: "active-user", originalApproverId: "active-user", approverLabel: "Alex Active", decision: "approved", recordedAfterStart: false },
+      { id: "deleted-account-vote", approverId: null, originalApproverId: "deleted-user", approverLabel: "Casey Deleted", decision: "approved", recordedAfterStart: true },
     ]);
     expect(body.removedApproverIds).toEqual(["removed-user"]);
     expect(body.impactAnalysis).toMatchObject({

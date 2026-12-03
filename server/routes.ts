@@ -11996,7 +11996,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         getChangeImpactAnalysis(ch.id),
         getChangeBlackoutConflicts(ch),
       ]);
-      res.json({ ...ch, impactAnalysis, linkedProjectTask: linkedProjectTask ?? null, blackoutConflicts });
+      const actualStartTime = ch.actualStart ? new Date(ch.actualStart).getTime() : null;
+      const approvals = ch.approvals?.map(approval => ({
+        ...approval,
+        recordedAfterStart: Boolean(
+          actualStartTime !== null &&
+          approval.decidedAt &&
+          new Date(approval.decidedAt).getTime() > actualStartTime,
+        ),
+      }));
+      res.json({ ...ch, approvals, impactAnalysis, linkedProjectTask: linkedProjectTask ?? null, blackoutConflicts });
     } catch (error) { respondWithApiError(res, error, "Failed to fetch change"); }
   });
 
