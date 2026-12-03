@@ -5667,6 +5667,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
   );
 
   it.each([
+    { status: "failed", decision: "approved", first: "vote" },
+    { status: "failed", decision: "approved", first: "terminal update" },
+    { status: "failed", decision: "rejected", first: "vote" },
+    { status: "failed", decision: "rejected", first: "terminal update" },
     { status: "completed", decision: "approved", first: "vote" },
     { status: "completed", decision: "approved", first: "terminal update" },
     { status: "completed", decision: "rejected", first: "vote" },
@@ -5683,6 +5687,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       const approvalId = randomUUID();
       const submittedAt = new Date("2026-10-01T10:00:00.000Z");
       const actualStart = new Date("2026-10-02T10:00:00.000Z");
+      const actualEnd = new Date("2026-10-03T10:00:00.000Z");
       await db.insert(users).values({
         id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
         password: "test-only", firstName: "CAB", lastName: "Approver",
@@ -5729,7 +5734,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         // known order and PostgreSQL, rather than an application pause, decides
         // which state each transaction observes.
         const startVote = () => storage.updateChangeApproval(changeId, approvalId, decision, `${decision} in race`);
-        const startTerminalUpdate = () => storage.updateChangeWithCabStatusGuard(changeId, { status });
+        const startTerminalUpdate = () => storage.updateChangeWithCabStatusGuard(changeId, {
+          status,
+          ...(status === "failed" ? { actualEnd } : {}),
+        });
         if (first === "vote") {
           votePromise = startVote();
           await waitForLockWaiters(1);
@@ -5751,8 +5759,12 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         expect(savedChange.status).toBe(status);
         expect(savedChange.submittedAt).toEqual(submittedAt);
         expect(savedChange.actualStart).toEqual(actualStart);
-        expect(savedChange.actualEnd instanceof Date).toBe(status === "completed");
+        expect(savedChange.actualEnd instanceof Date).toBe(["completed", "failed"].includes(status));
+        if (status === "failed") expect(savedChange.actualEnd).toEqual(actualEnd);
         expect(savedChange.approvedAt instanceof Date).toBe(first === "vote" && decision === "approved");
+        if (first === "terminal update") {
+          expect(savedChange.updatedAt).toEqual(terminalUpdate.change?.updatedAt);
+        }
 
         const [savedApproval] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
         expect(savedApproval).toMatchObject({ decision, approverId });
