@@ -1348,6 +1348,41 @@ describe("change detail CAB approvals", () => {
     ));
   });
 
+  it.each(["completed", "cancelled"] as const)(
+    "tells the approver their late vote was recorded while the change remains %s",
+    async status => {
+      const { user, panel } = await openApprovals(
+        [approval("Alice", "pending", "alice")],
+        [],
+        [],
+        [],
+        undefined,
+        1,
+        { status },
+      );
+      vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+        if (options?.method === "PUT") {
+          return {
+            ok: true,
+            json: async () => ({ lateVote: true, changeStatus: status }),
+          };
+        }
+        if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) };
+        if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] };
+        if (url === "/api/changes/change-1") return { ok: true, json: async () => queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(["/api/changes", 1, "", "all", "all"])?.changes[0] };
+        if (url === "/api/users") return { ok: true, json: async () => queryClient.getQueryData(["/api/users"]) ?? [] };
+        return { ok: true, json: async () => [] };
+      }));
+
+      await user.click(within(panel).getByRole("button", { name: "Reject" }));
+
+      await waitFor(() => expect(toastSpy).toHaveBeenCalledWith({
+        title: "Vote recorded after closure",
+        description: `The change remains ${status}. Your vote did not reopen it.`,
+      }));
+    },
+  );
+
   it("requires acknowledgement of the specific blackout dates before an assigned approver can approve", async () => {
     const blackoutConflicts = [{
       id: "freeze-1",

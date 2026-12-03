@@ -913,12 +913,19 @@ export default function Changes() {
       });
       return response.json();
     },
-    onSuccess: () => {
+    onSuccess: (result: { lateVote?: boolean; changeStatus?: string }) => {
       queryClient.invalidateQueries({ queryKey: ["/api/changes"] });
       queryClient.invalidateQueries({ queryKey: ["/api/alerts"] });
       if (selectedChange) queryClient.invalidateQueries({ queryKey: ["/api/changes", selectedChange.id] });
       setApprovalComment("");
-      toast({ title: "Decision recorded" });
+      if (result.lateVote && (result.changeStatus === "completed" || result.changeStatus === "cancelled")) {
+        toast({
+          title: "Vote recorded after closure",
+          description: `The change remains ${result.changeStatus}. Your vote did not reopen it.`,
+        });
+      } else {
+        toast({ title: "Decision recorded" });
+      }
     },
     onError: (error: Error) => {
       const responseBody = error.message.slice(error.message.indexOf(":") + 1).trim();

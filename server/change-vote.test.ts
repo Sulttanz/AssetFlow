@@ -332,6 +332,25 @@ describe("CAB change routes", () => {
     },
   );
 
+  it.each(["completed", "cancelled"] as const)(
+    "confirms a vote recorded after the change is %s without reopening it",
+    async status => {
+      store.getChange.mockResolvedValue({ id: "change-1", status });
+
+      const result = await cast("rejected");
+
+      expect(result.status).toBe(200);
+      expect(result.body).toMatchObject({
+        id: "vote-1",
+        decision: "rejected",
+        lateVote: true,
+        changeStatus: status,
+        message: `Vote recorded. The change remains ${status}; your vote did not reopen it.`,
+      });
+      expect(votes[0].decision).toBe("rejected");
+    },
+  );
+
   it("returns 400 for an invalid decision without saving anything", async () => {
     expect((await cast("abstain")).status).toBe(400);
     expect(votes[0].decision).toBe("pending");

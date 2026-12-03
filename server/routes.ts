@@ -12814,6 +12814,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       await publishCabChange();
+      const currentChange = await storage.getChange(req.params.changeId);
+      if (currentChange && ["completed", "cancelled"].includes(currentChange.status)) {
+        const message = `Vote recorded. The change remains ${currentChange.status}; your vote did not reopen it.`;
+        return res.json({
+          ...approval,
+          lateVote: true,
+          changeStatus: currentChange.status,
+          message,
+        });
+      }
       res.json(approval);
     } catch (error) { respondWithApiError(res, error, "Failed to update approval"); }
   });
