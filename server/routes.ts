@@ -12143,6 +12143,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // then derives CAB requirements from the locked resulting type/risk and
       // validates approvals from that same vote state.
       const result = await storage.updateChangeWithCabStatusGuard(req.params.id, body, {
+        escalationActor: {
+          id: (req.user as any).id,
+          label: [
+            (req.user as any).firstName,
+            (req.user as any).lastName,
+          ].filter(Boolean).join(" ") || (req.user as any).username || null,
+        },
         syncTargets: async (tx, changeId) => {
           if (linkUpdateRequested) {
             // Resolve omitted target kinds only after taking the parent lock,

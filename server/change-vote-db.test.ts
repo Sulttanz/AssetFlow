@@ -5946,12 +5946,16 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       expect(savedChange?.cabEscalationHistory).toHaveLength(2);
       expect(savedChange?.cabEscalationHistory).toEqual([
         expect.objectContaining({
+          actorId: managerId,
+          actorLabel: "CAB Manager",
           previousRisk: "low", resultingRisk: "low",
           previousType: "standard", resultingType: "normal",
           previousReviewVersion: 1, reviewVersion: 2,
           escalatedAt: expect.any(String),
         }),
         expect.objectContaining({
+          actorId: managerId,
+          actorLabel: "CAB Manager",
           previousRisk: "low", resultingRisk: "critical",
           previousType: "normal", resultingType: "normal",
           previousReviewVersion: 2, reviewVersion: 3,
@@ -5960,6 +5964,14 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       ]);
       expect(savedChange?.approvals).toEqual([]);
       expect(savedChange?.cabReviewVersion).toBe(3);
+
+      await db.delete(users).where(eq(users.id, managerId));
+      const historyAfterAccountDeletion = await storage.getChange(changeId);
+      expect(historyAfterAccountDeletion?.cabEscalationHistory).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ actorId: managerId, actorLabel: "CAB Manager" }),
+        ]),
+      );
     } finally {
       permissionSpy.mockRestore();
       auditSpy.mockRestore();

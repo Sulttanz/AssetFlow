@@ -184,6 +184,8 @@ export const projectAssets = pgTable("project_assets", {
 // cross-module relationship can be represented as a real SET NULL foreign key.
 export type ChangeEscalationHistoryEntry = {
   escalatedAt: string;
+  actorId?: string | null;
+  actorLabel?: string | null;
   previousRisk: string | null;
   resultingRisk: string | null;
   previousType: string;

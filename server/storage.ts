@@ -452,6 +452,7 @@ export interface IStorage {
   updateChangeWithCabStatusGuard(id: string, change: Partial<InsertChange>, options?: ChangeSaveOptions & {
     allowedCurrentStatuses?: string[];
     ensureDefaultStages?: boolean;
+    escalationActor?: { id: string; label?: string | null };
   }): Promise<{
     change: Change | undefined;
     cabPending: boolean;
@@ -4879,7 +4880,11 @@ export class DatabaseStorage implements IStorage {
   async updateChangeWithCabStatusGuard(
     id: string,
     change: Partial<InsertChange>,
-    options?: ChangeSaveOptions & { allowedCurrentStatuses?: string[]; ensureDefaultStages?: boolean },
+    options?: ChangeSaveOptions & {
+      allowedCurrentStatuses?: string[];
+      ensureDefaultStages?: boolean;
+      escalationActor?: { id: string; label?: string | null };
+    },
   ) {
     return db.transaction(async tx => {
       // CAB votes lock this same parent row before changing a decision. Locking
@@ -4933,10 +4938,25 @@ export class DatabaseStorage implements IStorage {
 
         cabReviewVersion += 1;
         const escalatedAt = new Date();
+        const [actor] = options?.escalationActor
+          ? await tx.select({
+              id: users.id,
+              username: users.username,
+              firstName: users.firstName,
+              lastName: users.lastName,
+            }).from(users).where(eq(users.id, options.escalationActor.id))
+          : [];
+        const actorLabel = [actor?.firstName, actor?.lastName].filter(Boolean).join(" ")
+          || actor?.username
+          || options?.escalationActor?.label
+          || options?.escalationActor?.id
+          || null;
         const cabEscalationHistory = [
           ...(current.cabEscalationHistory ?? []),
           {
             escalatedAt: escalatedAt.toISOString(),
+            actorId: options?.escalationActor?.id ?? null,
+            actorLabel,
             previousRisk: current.risk,
             resultingRisk: resultantRisk,
             previousType: current.type,

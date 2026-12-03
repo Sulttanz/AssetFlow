@@ -603,6 +603,8 @@ describe("change detail CAB approvals", () => {
   it("shows every CAB review reset in the timeline without adding approval records", async () => {
     const firstEscalation = {
       escalatedAt: "2026-06-02T14:30:00.000Z",
+      actorId: "manager-1",
+      actorLabel: "Morgan Manager",
       previousRisk: "low",
       resultingRisk: "high",
       previousType: "standard",
@@ -627,8 +629,8 @@ describe("change detail CAB approvals", () => {
     const timeline = screen.getByRole("tabpanel", { name: "Timeline" });
     const resetEvents = within(timeline).getAllByText(/^CAB review reset:/);
     expect(resetEvents.map(event => event.textContent)).toEqual([
-      "CAB review reset: Review 2",
-      "CAB review reset: Review 3",
+      "CAB review reset: Review 2 by Morgan Manager",
+      "CAB review reset: Review 3 by actor not recorded",
     ]);
     expect(within(timeline).getByText(/Risk: low → high · Type: standard → normal · Review 1 → 2/)).toBeTruthy();
     expect(within(timeline).getByText(/Risk: high → critical · Type: normal → emergency · Review 2 → 3/)).toBeTruthy();

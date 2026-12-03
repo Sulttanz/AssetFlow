@@ -55,6 +55,8 @@ interface ChangeStage {
 }
 interface ChangeEscalationHistoryEntry {
   escalatedAt: string;
+  actorId?: string | null;
+  actorLabel?: string | null;
   previousRisk: string | null;
   resultingRisk: string | null;
   previousType: string;
@@ -577,7 +579,7 @@ function ChangeTimeline({ change }: { change: ChangeWithDetails }) {
       }] : []),
     ]),
     ...(change.cabEscalationHistory ?? []).map(escalation => ({
-      label: `CAB review reset: Review ${escalation.reviewVersion}`,
+      label: `CAB review reset: Review ${escalation.reviewVersion} by ${escalation.actorLabel || (escalation.actorId ? `account ${escalation.actorId}` : "actor not recorded")}`,
       ts: escalation.escalatedAt,
       color: "bg-amber-500",
       icon: AlertTriangle,
