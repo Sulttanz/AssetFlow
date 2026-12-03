@@ -973,6 +973,17 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     expect(submitted.submittedAt!.getTime()).toBeGreaterThan(previousSubmission.getTime());
     expect(new Date(submittedResponse.submittedAt).getTime()).toBe(submitted.submittedAt!.getTime());
 
+    const clientSuppliedTime = new Date("2026-11-30T12:34:56.000Z");
+    const repeatedSubmitResponse = await update({
+      status: "submitted",
+      submittedAt: clientSuppliedTime.toISOString(),
+    });
+    expect(repeatedSubmitResponse.status).toBe(200);
+    const repeatedSubmitBody = await repeatedSubmitResponse.json() as { submittedAt: string };
+    const [repeatedSubmit] = await db.select().from(changes).where(eq(changes.id, changeId));
+    expect(new Date(repeatedSubmitBody.submittedAt).getTime()).toBe(submitted.submittedAt!.getTime());
+    expect(repeatedSubmit.submittedAt?.getTime()).toBe(submitted.submittedAt!.getTime());
+
     const editResponse = await update({ title: "Manual resubmission edited" });
     expect(editResponse.status).toBe(200);
     const [edited] = await db.select().from(changes).where(eq(changes.id, changeId));

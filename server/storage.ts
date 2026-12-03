@@ -5034,7 +5034,9 @@ export class DatabaseStorage implements IStorage {
       // it. Validate the resulting status, not only an explicit status
       // transition, so it cannot remain approved without unanimous CAB votes.
       const resultingStatus = guardedChange.status ?? change.status ?? current.status;
-      if (resultingStatus === "submitted" && current.status !== "submitted" && change.submittedAt === undefined) {
+      if (resultingStatus === "submitted" && current.status === "submitted") {
+        guardedChange = { ...guardedChange, submittedAt: current.submittedAt };
+      } else if (resultingStatus === "submitted" && change.submittedAt === undefined) {
         guardedChange = { ...guardedChange, submittedAt: new Date() };
       }
       if ((resultingStatus === "approved" || resultingStatus === "in_progress") && effectiveCabRequired) {
