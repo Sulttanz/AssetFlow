@@ -390,13 +390,14 @@ describe("custody receipt lifecycle API", () => {
       handoverNumber: "HO-2026-0001",
       type: "Issue / Assignment",
       employeeId,
+      assetId,
       assignmentId: "assignment-1",
       acknowledged: false,
     };
     mock.state.selects.push(
       [issue],
       [{ id: employeeId, firstName: "Alex", lastName: "Morgan" }],
-      [{ id: "assignment-1" }],
+      [{ id: "assignment-1", employeeId, assetId, returnedDate: null }],
     );
 
     const response = await request("/api/asset-handovers/handover-id/verify-on-behalf", "POST", {
@@ -445,5 +446,129 @@ describe("custody receipt lifecycle API", () => {
       employeeName: "Alex Morgan",
       note: "Physical receipt signed",
     });
+  });
+
+  it("lets an administrator verify a pending return receipt linked to its returned assignment", async () => {
+    mock.state.user = {
+      id: "admin-user",
+      email: "admin@example.test",
+      firstName: "Sam",
+      lastName: "Admin",
+      permissions: ["system_admin"],
+    };
+    const returnedAt = new Date("2026-11-30T09:00:00.000Z");
+    const receipt = {
+      id: "handover-id",
+      handoverNumber: "HO-2026-0001",
+      type: "Return / Offboarding",
+      employeeId,
+      assetId,
+      assignmentId: "assignment-returned",
+      acknowledged: false,
+    };
+    mock.state.selects.push(
+      [receipt],
+      [{ id: employeeId, firstName: "Alex", lastName: "Morgan" }],
+      [{ id: "assignment-returned", employeeId, assetId, returnedDate: returnedAt }],
+    );
+
+    const response = await request("/api/asset-handovers/handover-id/verify-on-behalf", "POST", {
+      confirmed: true,
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      id: "handover-id",
+      acknowledged: true,
+      acknowledgementMethod: "admin_on_behalf",
+      verifiedByUserId: "admin-user",
+      verifiedByName: "Sam Admin",
+      onBehalfOfEmployeeId: employeeId,
+      verificationNote: null,
+      selfAcknowledged: false,
+      verifiedOnBehalf: true,
+    });
+    const saved = mock.state.updates.find(row => row.table === "asset_handovers")?.values;
+    expect(saved).toMatchObject({
+      acknowledged: true,
+      acknowledgementMethod: "admin_on_behalf",
+      verifiedByUserId: "admin-user",
+      verifiedByName: "Sam Admin",
+      onBehalfOfEmployeeId: employeeId,
+      verificationNote: null,
+    });
+    expect(saved?.acknowledgedAt).toBeInstanceOf(Date);
+    expect(JSON.parse(saved?.signatureData)).toMatchObject({
+      kind: "admin_on_behalf_verification",
+      verifiedByUserId: "admin-user",
+      onBehalfOfEmployeeId: employeeId,
+      employeeName: "Alex Morgan",
+      note: null,
+    });
+    const audit = mock.state.inserts.find(row => row.table === "audit_logs")?.values;
+    expect(audit).toMatchObject({
+      action: "VERIFY_ON_BEHALF",
+      userId: "admin-user",
+      recordId: "handover-id",
+      recordName: "HO-2026-0001",
+    });
+    expect(JSON.parse(audit.newValues)).toMatchObject({
+      acknowledgementMethod: "admin_on_behalf",
+      verifiedByUserId: "admin-user",
+      onBehalfOfEmployeeId: employeeId,
+      employeeName: "Alex Morgan",
+      note: null,
+    });
+  });
+
+  it("rejects already acknowledged return receipts without changing them", async () => {
+    mock.state.user = { id: "admin-user", permissions: ["system_admin"] };
+    mock.state.selects.push([{
+      id: "return-handover",
+      type: "Return / Offboarding",
+      employeeId,
+      acknowledged: true,
+    }]);
+
+    const response = await request("/api/asset-handovers/return-handover/verify-on-behalf", "POST", {
+      confirmed: true,
+    });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ message: "This receipt has already been acknowledged" });
+    expect(mock.state.updates).toHaveLength(0);
+    expect(mock.state.inserts).toHaveLength(0);
+  });
+
+  it("rejects unsupported receipt types and return receipts on active assignments", async () => {
+    mock.state.user = { id: "admin-user", permissions: ["system_admin"] };
+    mock.state.selects.push([{
+      id: "cancelled-handover",
+      type: "Cancelled",
+      employeeId,
+      acknowledged: false,
+    }]);
+    const unsupported = await request("/api/asset-handovers/cancelled-handover/verify-on-behalf", "POST", { confirmed: true });
+    expect(unsupported.status).toBe(400);
+    expect(mock.state.updates).toHaveLength(0);
+
+    mock.state.selects.push(
+      [{
+        id: "return-handover",
+        type: "Return / Offboarding",
+        employeeId,
+        assetId,
+        assignmentId: "assignment-active",
+        acknowledged: false,
+      }],
+      [{ id: employeeId, firstName: "Alex", lastName: "Morgan" }],
+      [{ id: "assignment-active", employeeId, assetId, returnedDate: null }],
+    );
+    const activeAssignmentReturn = await request("/api/asset-handovers/return-handover/verify-on-behalf", "POST", { confirmed: true });
+    expect(activeAssignmentReturn.status).toBe(409);
+    expect(await activeAssignmentReturn.json()).toMatchObject({
+      message: "This return receipt is not linked to a returned assignment",
+    });
+    expect(mock.state.updates).toHaveLength(0);
   });
 });

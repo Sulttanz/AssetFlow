@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatDateDisplay, formatDateTimeMinute } from "@/lib/date-utils";
 import { LanguageProvider } from "@/hooks/use-language";
-import { ReceiptPaper } from "./asset-handovers";
+import { canVerifyReceiptOnBehalf, ReceiptPaper } from "./asset-handovers";
 
 const receipt = {
   id: "receipt-1",
@@ -32,7 +32,10 @@ const receipt = {
 };
 
 describe("printable asset handover receipt", () => {
-  afterEach(() => localStorage.removeItem("assetflow-language"));
+  afterEach(() => {
+    cleanup();
+    localStorage.removeItem("assetflow-language");
+  });
 
   it("renders the complete custody and acknowledgement details", () => {
     render(<ReceiptPaper receipt={receipt} />);
@@ -79,7 +82,7 @@ describe("printable asset handover receipt", () => {
 
     expect(screen.getByText(/Verified by Sam Admin on behalf of Alex Morgan/)).toBeTruthy();
     expect(screen.getByText("Physical receipt signed")).toBeTruthy();
-    expect(screen.getAllByText(formatDateTimeMinute(receipt.acknowledgedAt))).toHaveLength(2);
+    expect(screen.getAllByText(formatDateTimeMinute(receipt.acknowledgedAt))).toHaveLength(1);
   });
 
   it("renders the on-behalf verification indicator in Arabic RTL", () => {
@@ -96,6 +99,22 @@ describe("printable asset handover receipt", () => {
     }} /></LanguageProvider>);
 
     expect(screen.getByText(/تم التحقق بواسطة Sam Admin نيابةً عن Alex Morgan/)).toBeTruthy();
+    expect(document.querySelector(".receipt-print[dir='rtl']")).toBeTruthy();
+  });
+
+  it("shows pending issue and return receipts as eligible for on-behalf verification", () => {
+    expect(canVerifyReceiptOnBehalf({ type: "Issue / Assignment", acknowledged: false })).toBe(true);
+    expect(canVerifyReceiptOnBehalf({ type: "Return / Offboarding", acknowledged: false })).toBe(true);
+    expect(canVerifyReceiptOnBehalf({ type: "Replacement / Swap", acknowledged: false })).toBe(true);
+    expect(canVerifyReceiptOnBehalf({ type: "Return / Offboarding", acknowledged: true })).toBe(false);
+    expect(canVerifyReceiptOnBehalf({ type: "Cancelled" as any, acknowledged: false })).toBe(false);
+  });
+
+  it("translates the return receipt type for Arabic readers", () => {
+    localStorage.setItem("assetflow-language", "ar");
+    render(<LanguageProvider><ReceiptPaper receipt={receipt} /></LanguageProvider>);
+
+    expect(screen.getByText("إرجاع / إنهاء خدمة")).toBeTruthy();
     expect(document.querySelector(".receipt-print[dir='rtl']")).toBeTruthy();
   });
 });

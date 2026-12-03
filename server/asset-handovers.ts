@@ -50,6 +50,10 @@ function isIssueType(type: string) {
   return type === "Issue / Assignment" || type === "Replacement / Swap";
 }
 
+function canVerifyOnBehalfType(type: string) {
+  return isIssueType(type) || type === "Return / Offboarding";
+}
+
 export function registerAssetHandoverRoutes(app: Express) {
   app.get(
     "/api/asset-handovers/options",
@@ -621,8 +625,8 @@ export function registerAssetHandoverRoutes(app: Express) {
             .for("update")
             .limit(1);
           if (!handover) throw Object.assign(new Error("Handover receipt not found"), { status: 404 });
-          if (!isIssueType(handover.type)) {
-            throw Object.assign(new Error("Only an issued custody receipt can be verified on behalf"), { status: 400 });
+          if (!canVerifyOnBehalfType(handover.type)) {
+            throw Object.assign(new Error("This custody receipt type cannot be verified on behalf"), { status: 400 });
           }
           if (handover.acknowledged) throw Object.assign(new Error("This receipt has already been acknowledged"), { status: 409 });
           const [employee] = await tx.select({
@@ -633,12 +637,28 @@ export function registerAssetHandoverRoutes(app: Express) {
             .where(eq(employees.id, handover.employeeId))
             .limit(1);
           if (!employee) throw Object.assign(new Error("The assigned employee no longer exists"), { status: 409 });
-          const [activeAssignment] = await tx.select({ id: assignments.id })
+          const [assignment] = await tx.select({
+            id: assignments.id,
+            employeeId: assignments.employeeId,
+            assetId: assignments.assetId,
+            returnedDate: assignments.returnedDate,
+          })
             .from(assignments)
-            .where(and(eq(assignments.id, handover.assignmentId), isNull(assignments.returnedDate)))
+            .where(eq(assignments.id, handover.assignmentId))
             .for("update")
             .limit(1);
-          if (!activeAssignment) throw Object.assign(new Error("This asset has already been returned"), { status: 409 });
+          if (!assignment ||
+            assignment.employeeId !== handover.employeeId ||
+            assignment.assetId !== handover.assetId) {
+            throw Object.assign(new Error("This receipt is not linked to its assigned employee and asset"), { status: 409 });
+          }
+          const assignmentWasReturned = assignment.returnedDate != null;
+          if (isIssueType(handover.type) && assignmentWasReturned) {
+            throw Object.assign(new Error("This asset has already been returned"), { status: 409 });
+          }
+          if (handover.type === "Return / Offboarding" && !assignmentWasReturned) {
+            throw Object.assign(new Error("This return receipt is not linked to a returned assignment"), { status: 409 });
+          }
 
           const acknowledgedAt = new Date();
           const note = parsed.data.note?.trim() || null;

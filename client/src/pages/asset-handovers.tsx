@@ -46,6 +46,10 @@ type Options = {
 const HANDOVER_TYPES: HandoverType[] = ["Issue / Assignment", "Return / Offboarding", "Replacement / Swap"];
 const ACCESSORY_CHOICES = ["Charger", "Bag", "Mouse", "Dongle", "Power adapter", "Protective case", "Dock", "Keyboard", "Headset", "Other cable"];
 
+export function canVerifyReceiptOnBehalf(receipt: Pick<Receipt, "type" | "acknowledged">) {
+  return !receipt.acknowledged && HANDOVER_TYPES.includes(receipt.type);
+}
+
 function dateToISO(display: string) {
   const match = display.match(/^(\d{2})-(\d{2})-(\d{4})$/);
   if (!match) return "";
@@ -65,7 +69,7 @@ export function ReceiptPaper({ receipt }: { receipt: Receipt }) {
         <span className="grid h-11 w-11 place-items-center rounded-xl bg-[#255e5c] text-white"><ClipboardCheck className="h-5 w-5" /></span>
         <div><p className="text-xs font-bold uppercase tracking-[.16em] text-[#66817c]">IT Asset Manager</p><h2 className="mt-1 text-xl font-semibold tracking-tight">Custody receipt</h2></div>
       </div>
-      <div className="text-right"><p className="font-mono text-sm font-semibold">{receipt.handoverNumber}</p><p className="mt-1 text-xs text-[#80938e]">{receipt.type}</p></div>
+      <div className="text-right"><p className="font-mono text-sm font-semibold">{receipt.handoverNumber}</p><p className="mt-1 text-xs text-[#80938e]">{t(receipt.type)}</p></div>
     </div>
     <div className="mt-6 grid gap-x-8 gap-y-5 sm:grid-cols-2">
       <ReceiptField label="Asset name" value={receipt.assetName} />
@@ -231,9 +235,9 @@ export default function AssetHandovers() {
                   <TableCell className="whitespace-nowrap pl-6"><p className="font-mono text-xs font-semibold text-[#416a65]">{receipt.handoverNumber}</p><p className="mt-1 text-xs text-[#83948e]">{formatDateDisplay(receipt.handoverDate)}</p></TableCell>
                   <TableCell className="min-w-[190px]"><p className="font-medium">{receipt.assetName}</p><p className="mt-1 font-mono text-[11px] text-[#7a9089]">{receipt.assetTag} <span className="font-sans">· {receipt.assetType}</span></p></TableCell>
                   <TableCell className="min-w-[170px]"><p className="font-medium">{receipt.employeeName}</p><p className="mt-1 text-xs text-[#82938d]">{receipt.employeeNumber || receipt.employeeEmail}</p></TableCell>
-                  <TableCell><Badge variant="outline" className="whitespace-nowrap rounded-full border-[#dce7e1] bg-[#f7faf7] px-2.5 py-1 text-[11px] font-medium text-[#56736d]">{receipt.type}</Badge></TableCell>
+                  <TableCell><Badge variant="outline" className="whitespace-nowrap rounded-full border-[#dce7e1] bg-[#f7faf7] px-2.5 py-1 text-[11px] font-medium text-[#56736d]">{t(receipt.type)}</Badge></TableCell>
                   <TableCell><span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium ${receipt.acknowledged ? "text-[#47785f]" : "text-[#9a7840]"}`}><span className={`h-1.5 w-1.5 rounded-full ${receipt.acknowledged ? "bg-[#659476]" : "bg-[#c39b52]"}`} />{receipt.acknowledged ? t("Acknowledged") : t("Awaiting")}</span>{receipt.acknowledgedAt && <p className="mt-1 text-[10px] text-[#8a9b95]">{formatDateTimeMinute(receipt.acknowledgedAt)}</p>}{(receipt.verifiedOnBehalf || receipt.acknowledgementMethod === "admin_on_behalf") && <p className="mt-1 max-w-[240px] text-xs text-[#526e67]" dir={language === "ar" ? "rtl" : "ltr"}>{t("Verified by")} {receipt.verifiedByName || t("System Administrator")} {t("on behalf of")} {receipt.employeeName}</p>}{receipt.verifiedOnBehalf && receipt.verificationNote && <p className="mt-1 text-[10px] text-[#7c9089]">{t("Verification note")}: {receipt.verificationNote}</p>}</TableCell>
-                  <TableCell className="pr-6 text-right"><div className="flex flex-wrap justify-end gap-1"><Button variant="ghost" size="sm" onClick={() => setViewReceipt(receipt)} className="rounded-lg text-[#326c66] hover:bg-[#edf4ef] hover:text-[#225751]">{t("View")} <ChevronRight className="ml-1 h-3.5 w-3.5" /></Button>{canVerifyOnBehalf && !receipt.acknowledged && <Button variant="outline" size="sm" onClick={() => { setReceiptToVerify(receipt); setVerificationNote(""); }} className="whitespace-nowrap rounded-lg border-[#c9d9d1] text-[#326c66] hover:bg-[#edf4ef]"><ShieldCheck className="mr-1.5 h-3.5 w-3.5" />{t("Verify on Behalf")}</Button>}</div></TableCell>
+                  <TableCell className="pr-6 text-right"><div className="flex flex-wrap justify-end gap-1"><Button variant="ghost" size="sm" onClick={() => setViewReceipt(receipt)} className="rounded-lg text-[#326c66] hover:bg-[#edf4ef] hover:text-[#225751]">{t("View")} <ChevronRight className="ml-1 h-3.5 w-3.5" /></Button>{canVerifyOnBehalf && canVerifyReceiptOnBehalf(receipt) && <Button variant="outline" size="sm" onClick={() => { setReceiptToVerify(receipt); setVerificationNote(""); }} className="whitespace-nowrap rounded-lg border-[#c9d9d1] text-[#326c66] hover:bg-[#edf4ef]"><ShieldCheck className="mr-1.5 h-3.5 w-3.5" />{t("Verify on Behalf")}</Button>}</div></TableCell>
                 </TableRow>)}</TableBody>
               </Table></div>}
         <footer className="border-t border-[#e8eeeb] bg-[#fbfcfa] px-5 py-3 text-xs text-[#899a95] sm:px-6">{receipts.length} receipt{receipts.length === 1 ? "" : "s"} in this view</footer>
@@ -290,6 +294,7 @@ export default function AssetHandovers() {
           <div className="grid gap-3 rounded-xl border border-[#e1eae5] bg-[#f8fbf8] p-4">
             <ReceiptField label={t("Employee")} value={receiptToVerify.employeeName} />
             <ReceiptField label={t("Asset")} value={`${receiptToVerify.assetName} · ${receiptToVerify.assetTag}`} />
+            <ReceiptField label={t("Handover type")} value={t(receiptToVerify.type)} />
           </div>
           <label className="flex flex-col gap-2 text-xs font-semibold text-[#607a74]">{t("Optional note")}
             <Textarea value={verificationNote} onChange={event => setVerificationNote(event.target.value)} maxLength={500} placeholder={t("Example: Physical receipt signed")} className="min-h-20 rounded-xl border-[#d8e4df]" />
