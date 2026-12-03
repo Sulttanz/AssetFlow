@@ -120,6 +120,7 @@ type StatusFilter =
   | "active"
   | "expiring_soon"
   | "expired_overdue"
+  | "expiry_review"
   | "review_due"
   | "revoked"
   | "rejected";
@@ -153,10 +154,10 @@ export default function AccessGovernance() {
   const { user } = useAuth();
   const { t, language } = useLanguage();
   const permissions = user?.permissions ?? [];
-  const canRequest = permissions.includes("access_request_create") || permissions.includes("employee_update") || permissions.includes("system_admin");
+  const canRequest = permissions.includes("access_request_create") || permissions.includes("system_admin");
   const canApprove = permissions.includes("access_request_approve") || permissions.includes("system_admin");
   const canProvision = permissions.includes("access_request_provision") || permissions.includes("system_admin");
-  const canRevoke = permissions.includes("access_request_revoke") || permissions.includes("employee_update") || permissions.includes("system_admin");
+  const canRevoke = permissions.includes("access_request_revoke") || permissions.includes("system_admin");
   const canCertify = permissions.includes("access_review_certify") || permissions.includes("system_admin");
   const userEmployeeId = (user as any)?.employeeId as string | undefined;
   const canManageRules = permissions.includes("access_sod_rule_manage") || permissions.includes("system_admin");
@@ -170,7 +171,7 @@ export default function AccessGovernance() {
   const [criticalFilter, setCriticalFilter] = useState<"all" | "critical" | "noncritical">("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => {
     const status = initialParams.get("status");
-    return status && ["pending_approval", "pending_provisioning", "active", "expiring_soon", "expired_overdue", "review_due", "revoked", "rejected"].includes(status)
+    return status && ["pending_approval", "pending_provisioning", "active", "expiring_soon", "expired_overdue", "expiry_review", "review_due", "revoked", "rejected"].includes(status)
       ? status as StatusFilter
       : "all";
   });
@@ -335,6 +336,7 @@ export default function AccessGovernance() {
   const exportCsv = async () => {
     try {
       const filterParams = new URLSearchParams(queryUrl.split("?")[1] ?? "");
+      filterParams.set("page", "1");
       filterParams.set("pageSize", "50");
       const firstPage = await fetchJson<AccessResponse>(`/api/access-governance?${new URLSearchParams(filterParams).toString()}`);
       const allRecords = [...firstPage.records];
@@ -436,11 +438,11 @@ export default function AccessGovernance() {
 
         <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
           {([
-            ["pending_approval", t("Pending Approval"), data?.expirySummary.pendingApproval ?? 0, "border-indigo-200 bg-indigo-50 text-indigo-950"],
-            ["pending_provisioning", t("Pending Provisioning"), data?.expirySummary.pendingProvisioning ?? 0, "border-sky-200 bg-sky-50 text-sky-950"],
-            ["expiring_soon", t("Expiring Soon"), data?.expirySummary.expiring ?? 0, "border-amber-300 bg-amber-50 text-amber-950"],
-            ["expired_overdue", t("Expired / Overdue"), data?.expirySummary.expired ?? 0, "border-red-300 bg-red-50 text-red-950"],
-            ["review_due", t("Reviews Due"), data?.expirySummary.reviewDue ?? 0, "border-violet-200 bg-violet-50 text-violet-950"],
+            ["pending_approval", t("Pending Approval"), data?.expirySummary?.pendingApproval ?? 0, "border-indigo-200 bg-indigo-50 text-indigo-950"],
+            ["pending_provisioning", t("Pending Provisioning"), data?.expirySummary?.pendingProvisioning ?? 0, "border-sky-200 bg-sky-50 text-sky-950"],
+            ["expiring_soon", t("Expiring Soon"), data?.expirySummary?.expiring ?? 0, "border-amber-300 bg-amber-50 text-amber-950"],
+            ["expired_overdue", t("Expired / Overdue"), data?.expirySummary?.expired ?? 0, "border-red-300 bg-red-50 text-red-950"],
+            ["review_due", t("Reviews Due"), data?.expirySummary?.reviewDue ?? 0, "border-violet-200 bg-violet-50 text-violet-950"],
           ] as const).map(([status, label, count, className]) => (
             <button
               key={status}
@@ -527,6 +529,7 @@ export default function AccessGovernance() {
                   <SelectItem value="active">{t("Active")}</SelectItem>
                   <SelectItem value="expiring_soon">{t("Expiring Soon")}</SelectItem>
                   <SelectItem value="expired_overdue">{t("Expired / Overdue")}</SelectItem>
+                   {statusFilter === "expiry_review" && <SelectItem value="expiry_review">{t("Expired / Overdue")}</SelectItem>}
                   <SelectItem value="review_due">{t("Reviews Due")}</SelectItem>
                   <SelectItem value="revoked">{t("Revoked")}</SelectItem>
                   <SelectItem value="rejected">{t("Rejected")}</SelectItem>
@@ -606,7 +609,7 @@ export default function AccessGovernance() {
                           )}
                           {canProvision && record.status === "pending_provisioning" && !record.provisionedAt &&
                             <Button size="sm" variant="outline" onClick={() => openAction(record, "provision")}>{t("Record fulfillment")}</Button>}
-                          {(canCertify || Boolean(userEmployeeId && record.systemOwnerEmployeeIds.includes(userEmployeeId))) && record.status === "active" &&
+                          {(canCertify || Boolean(userEmployeeId && record.systemOwnerEmployeeIds?.includes(userEmployeeId))) && record.status === "active" &&
                             <Button size="sm" variant="outline" onClick={() => openAction(record, "certify")}>{record.reviewDue ? t("Certify review") : t("Certify")}</Button>}
                           {canRevoke && ["active", "pending_approval", "pending_provisioning", "expired"].includes(record.status) &&
                             <Button size="sm" variant="outline" onClick={() => openAction(record, "revoke")}><ShieldOff className="me-1 h-3.5 w-3.5" />{t("Revoke")}</Button>}
@@ -777,6 +780,7 @@ export default function AccessGovernance() {
             ))}
           </div>
           <DialogFooter>
+            <Button variant="outline" onClick={() => window.print()} disabled={events.length === 0}><Printer className="me-2 h-4 w-4" />{t("Print")}</Button>
             <Button variant="outline" onClick={exportHistoryCsv} disabled={events.length === 0}><Download className="me-2 h-4 w-4" />{t("Export history CSV")}</Button>
             <Button variant="outline" onClick={() => setHistoryRecord(null)}>{t("Close")}</Button>
           </DialogFooter>

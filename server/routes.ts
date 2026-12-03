@@ -5168,7 +5168,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const seen = new Set<string>();
     const normalized = (value: unknown) => normalizeLookupKey(String(value ?? ""));
     const add = (item: Omit<(typeof catalog)[number], "key">) => {
-      const duplicateKey = `${item.accessType}:${normalized(item.name)}`;
+      const duplicateKey = `${item.source}:${item.id}`;
       if (!item.name.trim() || seen.has(duplicateKey)) return;
       seen.add(duplicateKey);
       catalog.push({ ...item, key: `${item.source}:${item.id}` });
@@ -5510,7 +5510,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/access-governance/sod-check", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_create", "employee_update", "system_admin"), async (req, res) => {
+  app.post("/api/access-governance/sod-check", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_create", "system_admin"), async (req, res) => {
     try {
       const input = accessSodCheckSchema.parse(req.body);
       const conflicts = await findAccessSodConflicts(db, input.employeeIds, input.privilegeTier);
@@ -5521,7 +5521,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/access-governance/requests", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_create", "employee_update", "system_admin"), async (req, res) => {
+  app.post("/api/access-governance/requests", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_create", "system_admin"), async (req, res) => {
     try {
       const input = accessGovernanceRequestSchema.parse(req.body);
       const actor = req.user as any;
@@ -5645,7 +5645,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         status: employeeAccessRights.status,
       }).from(employeeAccessRights).where(and(
         inArray(employeeAccessRights.employeeId, employeeIds),
-        inArray(employeeAccessRights.status, ["active", "pending_approval", "pending_provisioning"]),
+        inArray(employeeAccessRights.status, ["active", "pending_approval", "pending_provisioning", "expired"]),
       ));
       const rightsByEmployee = new Map<string, typeof openRights>();
       for (const right of openRights) {
@@ -5685,7 +5685,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         expiryAfter: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         expiryBefore: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         criticalSystem: z.enum(["all", "critical", "noncritical"]).default("all"),
-        status: z.enum(["all", "pending_approval", "pending_provisioning", "active", "expiring_soon", "expired_overdue", "review_due", "revoked", "rejected"]).default("all"),
+        status: z.enum(["all", "pending_approval", "pending_provisioning", "active", "expiring_soon", "expired_overdue", "expiry_review", "review_due", "revoked", "rejected"]).default("all"),
         search: z.string().trim().max(120).optional(),
         catalogSource: z.enum(["application", "server", "asset", "dropdown", "legacy"]).optional(),
         catalogItemId: z.string().trim().min(1).optional(),
@@ -5761,9 +5761,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       throughDate.setDate(throughDate.getDate() + 30);
       const through = toDateInputValue(throughDate);
       const conditions = [...commonConditions];
-      if (filters.status === "revoked" || filters.status === "expired_overdue" || filters.status === "rejected" ||
+      if (filters.status === "revoked" || filters.status === "expired_overdue" || filters.status === "expiry_review" || filters.status === "rejected" ||
         filters.status === "pending_approval" || filters.status === "pending_provisioning") {
-        if (filters.status === "expired_overdue") {
+        if (filters.status === "expired_overdue" || filters.status === "expiry_review") {
           conditions.push(or(
             eq(employeeAccessRights.status, "expired"),
             and(
@@ -5969,6 +5969,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
         const now = new Date();
         const today = toDateInputValue(now);
+        if (current.expiresAt && current.expiresAt <= today) {
+          throw Object.assign(new Error("An elapsed access request must be renewed before provisioning"), { status: 409 });
+        }
+        if (current.provisionedAt) {
+          throw Object.assign(new Error("Provisioning evidence has already been recorded"), { status: 409 });
+        }
         const startsNow = current.grantDate <= today;
         const nextReview = new Date(now);
         nextReview.setDate(nextReview.getDate() + 90);

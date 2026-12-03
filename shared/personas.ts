@@ -18,6 +18,7 @@ const ITAM_PAGE_PREFIXES = [
 ];
 
 const IT_AGENT_PAGE_PREFIXES = [
+  "/access-governance",
   ...ITAM_PAGE_PREFIXES, "/portal", "/incidents", "/service-requests", "/incidents/new",
   "/service-requests/new", "/incidents/tracker", "/service-requests/tracker",
   "/problems", "/knowledge-base", "/service-catalog", "/incident-catalog",
@@ -216,6 +217,25 @@ export function isPersonaApiAllowed(
   if (["/risks", "/risk-users", "/risk-management"].some(prefix => matchesPath(apiPath, prefix))) {
     return permissions.some(permission => ["risk_manage", "change_manage"].includes(permission)) ||
       (isReadMethod(upperMethod) && permissions.some(permission => ["compliance_view", "audit_view"].includes(permission)));
+  }
+  // Governance has its own per-action permissions. Its persona entry points
+  // must not prevent those handlers from serving the intended operators.
+  if (matchesPath(apiPath, "/access-governance")) {
+    return personas.some(persona => {
+      if (persona === "it_manager" || persona === "it_agent") return true;
+      if (persona === "auditor" || persona === "read_only_user") {
+        if (isReadMethod(upperMethod)) return true;
+        return persona === "auditor" && upperMethod === "POST" &&
+          /^\/access-governance\/[^/]+\/certify$/.test(apiPath) &&
+          permissions.includes("access_review_certify");
+      }
+      return false;
+    });
+  }
+  if (upperMethod === "POST" && /^\/employees\/[^/]+\/access-rights\/[^/]+\/(?:revoke|extend)$/.test(apiPath)) {
+    const permission = apiPath.endsWith("/revoke") ? "access_request_revoke" : "access_request_approve";
+    return personas.some(persona => persona === "it_manager" || persona === "it_agent") &&
+      permissions.includes(permission);
   }
   return personas.some(persona => {
     if (persona === "end_user") {

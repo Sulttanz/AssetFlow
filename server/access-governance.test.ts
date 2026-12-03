@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ACCESS_DROPDOWN_CATEGORIES, classifyAccessAsset } from "@shared/access-governance";
+import { isPersonaApiAllowed, isPersonaPageAllowed } from "@shared/personas";
 import {
   ACCESS_ENTITLEMENT_TIERS,
   accessGovernanceRequestSchema,
@@ -29,6 +30,23 @@ describe("access governance catalog classification", () => {
 });
 
 describe("enterprise access governance validation", () => {
+  it("opens governance workbenches for operators and keeps auditor certification explicitly authorized", () => {
+    for (const role of ["it_manager", "it_agent"]) {
+      expect(isPersonaPageAllowed([role], ["access_governance_view"], "/access-governance")).toBe(true);
+      expect(isPersonaApiAllowed([role], [], "/access-governance/requests", "POST")).toBe(true);
+      expect(isPersonaApiAllowed([role], ["access_request_revoke"], "/employees/e/access-rights/g/revoke", "POST")).toBe(true);
+      expect(isPersonaApiAllowed([role], [], "/employees/e/access-rights/g/revoke", "POST")).toBe(false);
+    }
+    for (const path of ["/access-governance/g/events", "/access-governance/sod-rules", "/access-governance/revocation-checklist"]) {
+      expect(isPersonaApiAllowed(["auditor"], ["access_governance_view"], path, "GET")).toBe(true);
+      expect(isPersonaApiAllowed(["read_only_user"], ["access_governance_view"], path, "GET")).toBe(true);
+    }
+    expect(isPersonaApiAllowed(["auditor"], ["access_review_certify"], "/access-governance/g/certify", "POST")).toBe(true);
+    expect(isPersonaApiAllowed(["auditor"], [], "/access-governance/g/certify", "POST")).toBe(false);
+    expect(isPersonaApiAllowed(["auditor"], ["access_review_certify"], "/access-governance/requests", "POST")).toBe(false);
+    expect(isPersonaApiAllowed(["read_only_user"], ["access_review_certify"], "/access-governance/g/certify", "POST")).toBe(false);
+    expect(isPersonaApiAllowed(["end_user"], ["access_request_create"], "/access-governance/requests", "POST")).toBe(false);
+  });
   it("limits new catalog requests to CMDB application and server sources", () => {
     expect(ACCESS_ENTITLEMENT_TIERS).toEqual([
       "read_only",

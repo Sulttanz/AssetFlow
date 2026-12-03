@@ -25,6 +25,8 @@ describe("System data reset policy", () => {
     expect([...classified].sort()).toEqual(names.sort());
     const business = new Set<string>(RESET_BUSINESS_TABLES);
     const safeCatalogDetaches = new Map([
+      ["employee_access_governance_events->employee_access_rights", "restrict"],
+      ["employee_access_governance_events->employees", "restrict"],
       ["users->employees", "set null"],
       ["outbound_email_settings->users", "set null"],
       ["outbound_email_deliveries->users", "set null"],

@@ -57,12 +57,15 @@ export async function clearDatabaseBusinessData(actor: SystemDataResetActor): Pr
     const systemGuideTables = new Set([
       "kb_articles", "kb_article_versions", "kb_article_attachments", "kb_article_control_mappings",
     ]);
-    const deleteByFkAction = new Set(["employees", "projects", "consumables", "vendors"]);
+    // Retained immutable governance evidence must block removal of its grants.
+    // DELETE honors those RESTRICT links without truncating protected history.
+    const deleteByFkAction = new Set(["employee_access_rights", "employees", "projects", "consumables", "vendors"]);
     const tables = sql.join(
       RESET_BUSINESS_TABLES.filter(name => !systemGuideTables.has(name) && !deleteByFkAction.has(name)).map(name => sql.identifier(name)),
       sql`, `,
     );
     await tx.execute(sql`TRUNCATE TABLE ${tables} CONTINUE IDENTITY RESTRICT`);
+    await tx.delete(schema.employeeAccessRights);
     // Catalog rows are protected, but their references to records being reset
     // must be detached before deleting the referenced employee/project/stock.
     await tx.update(schema.catalogItems).set({ consumableId: null })

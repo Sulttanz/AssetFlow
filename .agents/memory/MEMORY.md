@@ -72,3 +72,4 @@
 - [HTTP concurrency test ordering](http-concurrency-test-ordering.md) — coordinate racing requests by their intended operation, not arrival order, and release dependent writes only after commit.
 - [Portable npm lockfiles](portable-npm-lockfiles.md) — keep resolved tarball URLs on public registries; Replit's package proxy is unreachable from GitHub-hosted runners.
 - [Vitest worker precedence](vitest-worker-precedence.md) — Vitest's built-in worker environment variable beats CLI options; use a project-specific setting for defaults.
+- [Access governance evidence](access-governance-evidence-policy.md) — preserve historical grants and immutable lifecycle evidence; approval alone never activates new access.
