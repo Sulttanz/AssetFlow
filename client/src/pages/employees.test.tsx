@@ -40,6 +40,9 @@ afterEach(() => {
   mocks.employees = [];
   mocks.mutations = [];
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+  document.documentElement.dir = "ltr";
+  document.documentElement.lang = "en";
+  delete document.documentElement.dataset.theme;
 });
 
 describe("Employees page import action", () => {
@@ -49,15 +52,25 @@ describe("Employees page import action", () => {
     expect(mocks.navigate).toHaveBeenCalledWith("/import?module=employees");
   });
 
-  it.each([375, 1024])("keeps employee row details available at %ipx viewport width", width => {
+  it.each(
+    [375, 768, 1024].flatMap(width =>
+      ["ltr", "rtl"].flatMap(direction =>
+        ["daylight", "hybrid-navy", "midnight"].map(theme => ({ width, direction, theme })),
+      ),
+    ),
+  )("keeps employee rows readable and tappable at $width px in $direction with $theme", ({ width, direction, theme }) => {
     const previousWidth = window.innerWidth;
     Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    document.documentElement.dir = direction;
+    document.documentElement.dataset.theme = theme;
     const longEmployeeId = "SAMPLE-COMPREHENSIVE-EMPLOYEE-0000000001";
+    const longFirstName = "AveryAlexandriaInternational";
+    const longLastName = "MorganFamilyNameForMobileWrapping";
     mocks.employees = [{
       id: "employee-1",
       employeeId: longEmployeeId,
-      firstName: "Avery",
-      lastName: "Morgan",
+      firstName: longFirstName,
+      lastName: longLastName,
       email: null,
       mobile: "+1 555 0101",
       phone: null,
@@ -79,15 +92,57 @@ describe("Employees page import action", () => {
     expect(table?.dataset.mobileCards).toBe("true");
     expect(screen.getByTestId("employee-id-employee-1").getAttribute("data-mobile-label")).toBe("Employee ID");
     expect(screen.getByTestId("employee-id-employee-1").textContent).toContain(longEmployeeId);
+    expect(screen.getByTestId("employee-id-employee-1").className).toContain("break-all");
+    expect(screen.getByTestId("employee-name-employee-1").textContent).toContain(`${longFirstName} ${longLastName}`);
+    expect(screen.getByTestId("employee-name-employee-1").className).toContain("break-words");
     expect(row.textContent).toContain("Service Analyst");
     expect(row.className).not.toMatch(/(?:^|\s)(?:[a-z]+:)?h-(?:8|9|10|11|12)(?:\s|$)/);
 
-    fireEvent.click(row);
+    fireEvent.click(screen.getByTestId("employee-id-employee-1"));
     expect(screen.getByTestId("employee-details-dialog")).not.toBeNull();
-    expect(screen.getByRole("heading", { name: "Avery Morgan" })).not.toBeNull();
+    expect(screen.getByRole("heading", { name: `${longFirstName} ${longLastName}` })).not.toBeNull();
     expect(screen.getByTestId("employee-details-dialog").textContent).toContain("Service Analyst");
 
     Object.defineProperty(window, "innerWidth", { configurable: true, value: previousWidth });
+  });
+
+  it("keeps employee action taps separate from opening the row details", () => {
+    mocks.employees = [{
+      id: "employee-action",
+      employeeId: "EMP-ACTION",
+      firstName: "Avery",
+      lastName: "Morgan",
+      email: null,
+      department: "Operations",
+      position: "Service Analyst",
+      status: "active",
+    }];
+
+    render(<Employees />);
+    fireEvent.click(screen.getByTestId("edit-employee-employee-action"));
+    expect(screen.queryByTestId("employee-details-dialog")).toBeNull();
+  });
+
+  it.each(["Enter", " "])("opens employee details when the focused row receives %s", key => {
+    mocks.employees = [{
+      id: "employee-keyboard",
+      employeeId: "EMP-KEYBOARD",
+      firstName: "Avery",
+      lastName: "Morgan",
+      email: null,
+      department: "Operations",
+      position: "Service Analyst",
+      status: "active",
+    }];
+
+    render(<Employees />);
+    const row = screen.getByTestId("employee-row-employee-keyboard");
+    expect(row.getAttribute("tabindex")).toBe("0");
+    expect(row.getAttribute("aria-label")).toBe("View details for Avery Morgan");
+    fireEvent.keyDown(row, { key });
+
+    expect(screen.getByTestId("employee-details-dialog")).not.toBeNull();
+    expect(screen.getByRole("heading", { name: "Avery Morgan" })).not.toBeNull();
   });
 
   it("selects filtered employees and confirms archive instead of deleting history", () => {

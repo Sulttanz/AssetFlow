@@ -318,8 +318,15 @@ export default function Employees() {
                     {paginatedEmployees.length > 0 ? paginatedEmployees.map((employee) => (
                       <TableRow
                         key={employee.id}
-                        className="cursor-pointer hover:bg-muted/30 focus-within:bg-muted/30"
+                        className="cursor-pointer hover:bg-muted/30 focus-within:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         data-testid={`employee-row-${employee.id}`}
+                        tabIndex={0}
+                        aria-label={`View details for ${employee.firstName} ${employee.lastName}`}
+                        onKeyDown={event => {
+                          if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+                          event.preventDefault();
+                          handleViewEmployee(employee);
+                        }}
                         onClick={() => handleViewEmployee(employee)}
                       >
                         {canDeleteEmployees && <TableCell
@@ -339,7 +346,11 @@ export default function Employees() {
                         >
                           {employee.employeeId || "-"}
                         </TableCell>
-                        <TableCell className="min-w-0 break-words px-2 py-1.5 font-medium md:truncate md:whitespace-nowrap" title={`${employee.firstName} ${employee.lastName}`}>
+                        <TableCell
+                          className="min-w-0 break-words px-2 py-1.5 font-medium md:truncate md:whitespace-nowrap"
+                          data-testid={`employee-name-${employee.id}`}
+                          title={`${employee.firstName} ${employee.lastName}`}
+                        >
                           <span>{employee.firstName} {employee.lastName}</span>
                           <span className="mt-0.5 block break-words text-xs font-normal text-muted-foreground md:hidden">{employee.position}</span>
                         </TableCell>

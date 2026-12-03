@@ -307,21 +307,22 @@ export default function Settings() {
                 modules.map((module: ModuleSettingView) => (
                   <div
                     key={module.key}
-                    className="flex items-center justify-between p-4 border rounded-lg bg-muted/30"
+                    className="flex items-start justify-between gap-3 p-4 border rounded-lg bg-muted/30 sm:items-center"
                     data-testid={`module-row-${module.key}`}
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <p className="font-medium">{module.name}</p>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <p className="break-words font-medium">{module.name}</p>
                         {module.core && (
                           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400">
                             Core
                           </span>
                         )}
                       </div>
-                      <p className="text-sm text-muted-foreground">{module.description}</p>
+                      <p className="break-words text-sm text-muted-foreground">{module.description}</p>
                     </div>
                     <Switch
+                      className="shrink-0"
                       checked={module.enabled}
                       disabled={module.core || toggleModuleMutation.isPending}
                       onCheckedChange={(checked) =>
