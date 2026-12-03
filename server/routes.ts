@@ -4,6 +4,7 @@ import { ensureDropdownIntegrity } from "./dropdown-integrity";
 import { DropdownProtectionError } from "./dropdown-governance";
 import { ensureBuiltinDropdowns } from "./builtin-dropdowns";
 import { dropdownIdentity, normalizeLookupKey } from "@shared/dropdown-utils";
+import type { DropdownOption } from "@shared/schema";
 import { getRoleDisplayName, getStandardRoleKey, STANDARD_ROLE_DEFINITIONS } from "@shared/role-catalog";
 import { formatExportValue, toDateInputValue, toSpreadsheetDateInput } from "@shared/date-format";
 import { getBlackoutOverlapDates } from "@shared/change-blackout";
@@ -295,6 +296,20 @@ function isDatabaseConstraintError(error: unknown, code: string): boolean {
   if (typeof error !== "object" || error === null) return false;
   const databaseError = error as { code?: unknown; cause?: { code?: unknown } };
   return databaseError.code === code || databaseError.cause?.code === code;
+}
+
+// Allowlist persisted reference data; never serialize the request or unrelated row fields.
+function dropdownAuditValues(option: DropdownOption) {
+  return {
+    id: option.id,
+    category: option.category,
+    value: option.value,
+    label: option.label,
+    description: option.description,
+    parentValue: option.parentValue,
+    isActive: option.isActive,
+    displayOrder: option.displayOrder,
+  };
 }
 
 // Audit logging helper function
@@ -10776,6 +10791,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Select a parent Asset Category for the new Asset Type." });
       }
       const option = await storage.createDropdownOption(validatedData);
+      await logAudit(req.user?.id, "CREATE", "dropdown_options", option.id, option.label,
+        null, dropdownAuditValues(option), req);
       res.status(201).json(option);
     } catch (error: any) {
       if (error instanceof DropdownProtectionError) return res.status(error.status).json({ message: error.message });
@@ -10804,6 +10821,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!option) {
         return res.status(404).json({ message: "Dropdown option not found" });
       }
+      await logAudit(req.user?.id, "UPDATE", "dropdown_options", option.id, option.label,
+        dropdownAuditValues(current), dropdownAuditValues(option), req);
       res.json(option);
     } catch (error: any) {
       if (error instanceof DropdownProtectionError) return res.status(error.status).json({ message: error.message });
@@ -10817,10 +10836,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/dropdowns/options/:id", requireAuth, requirePermission('system_admin'), async (req, res) => {
     try {
+      const existing = await storage.getAllDropdownOptions();
+      const current = existing.find(option => option.id === req.params.id);
+      if (!current) return res.status(404).json({ message: "Dropdown option not found" });
       const success = await storage.deleteDropdownOption(req.params.id);
       if (!success) {
         return res.status(404).json({ message: "Dropdown option not found" });
       }
+      await logAudit(req.user?.id, "DELETE", "dropdown_options", current.id, current.label,
+        dropdownAuditValues(current), null, req);
       res.json({ success: true });
     } catch (error) {
       if (error instanceof DropdownProtectionError) return res.status(error.status).json({ message: error.message });
