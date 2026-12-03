@@ -5209,19 +5209,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     );
   };
 
-  const resolveAccessSystem = async (
-    executor: any,
-    selection: { catalogSource: "application" | "server"; catalogItemId: string; accessType?: AccessType },
-  ) => {
-    const item = (await getAccessSystemCatalog(executor)).find(candidate =>
-      candidate.source === selection.catalogSource &&
-      candidate.id === selection.catalogItemId &&
-      (selection.accessType === undefined || candidate.accessType === selection.accessType),
-    );
-    if (!item) throw Object.assign(new Error("Select an active CMDB application or infrastructure server"), { status: 400 });
-    return item;
-  };
-
   const findAccessSodConflicts = async (
     executor: any,
     employeeIds: string[],
@@ -5343,6 +5330,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       createdRecords.push(created);
     }
     return { requestGroupId, records: createdRecords, conflicts };
+  };
+
+  const resolveAccessSystem = async (
+    executor: any,
+    selection: { catalogSource: "application" | "server"; catalogItemId: string; accessType?: AccessType },
+  ) => {
+    const item = (await getAccessSystemCatalog(executor)).find(candidate =>
+      candidate.source === selection.catalogSource &&
+      candidate.id === selection.catalogItemId &&
+      (selection.accessType === undefined || candidate.accessType === selection.accessType),
+    );
+    if (!item) throw Object.assign(new Error("Select an active CMDB application or infrastructure server"), { status: 400 });
+    return item;
   };
 
   // Employees routes

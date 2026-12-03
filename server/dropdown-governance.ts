@@ -10,6 +10,11 @@ export class DropdownProtectionError extends Error {
   constructor(message: string) { super(message); }
 }
 
+/** Serialize access grants with governed dropdown mutations before either reads the catalog. */
+export async function lockDropdownOptionsForGovernedWrite(tx: Transaction) {
+  await tx.execute(sql`LOCK TABLE dropdown_options IN SHARE ROW EXCLUSIVE MODE`);
+}
+
 /** Value-based references are not foreign keys: both legacy fields must be checked. */
 export const DROPDOWN_REFERENCES: Record<string, Array<[string, string]>> = {
   assetcategory: [["assets", "category"]],
@@ -111,7 +116,7 @@ export async function guardDropdownMutation(tx: Transaction, current: DropdownOp
 
 export async function createGovernedDropdown(database: typeof db, input: InsertDropdownOption) {
   return database.transaction(async tx => {
-    await tx.execute(sql`LOCK TABLE dropdown_options IN SHARE ROW EXCLUSIVE MODE`);
+    await lockDropdownOptionsForGovernedWrite(tx);
     const option = { ...input };
     await validateDropdownParent(tx, option);
     const [created] = await tx.insert(dropdownOptions).values(option).returning();
@@ -121,7 +126,7 @@ export async function createGovernedDropdown(database: typeof db, input: InsertD
 
 export async function mutateGovernedDropdown(database: typeof db, id: string, input?: Partial<InsertDropdownOption>) {
   return database.transaction(async tx => {
-    await tx.execute(sql`LOCK TABLE dropdown_options IN SHARE ROW EXCLUSIVE MODE`);
+    await lockDropdownOptionsForGovernedWrite(tx);
     const [current] = await tx.select().from(dropdownOptions).where(eq(dropdownOptions.id, id));
     if (!current) return undefined;
     const patch = input ? { ...input } : undefined;
