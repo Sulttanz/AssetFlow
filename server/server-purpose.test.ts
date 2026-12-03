@@ -6,10 +6,11 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { cmdbApplications, dropdownOptions, insertServerSchema, servers, users } from "@shared/schema";
+import { assets, cmdbApplications, dropdownOptions, insertServerSchema, serverPortServices, serverStatusHistory, servers, users } from "@shared/schema";
 import { normalizeServerPurpose, STANDARD_SERVER_PURPOSES } from "@shared/server-purpose";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 import { assertAdditiveMigration } from "./startup-migrations";
+import { ensureBuiltinDropdowns } from "./builtin-dropdowns";
 
 const integrationEnabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" && process.env.VITEST_NATIVE_PG === "1";
 const auth: RequestHandler = (req, res, next) => {
@@ -47,7 +48,7 @@ describe("CMDB server purpose", () => {
     expect(insertServerSchema.safeParse({ ...base, purpose: "database" }).success).toBe(true);
     expect(insertServerSchema.safeParse({ ...base, purpose: "x".repeat(121) }).success).toBe(false);
     expect(STANDARD_SERVER_PURPOSES.map(option => option.value)).toEqual([
-      "database", "application", "file", "proxy", "monitoring", "backup", "other",
+      "database", "application", "file", "proxy", "monitoring", "backup", "other", "soc",
     ]);
     expect(normalizeServerPurpose("  Database  ")).toBe("database");
   });
@@ -57,6 +58,15 @@ describe("CMDB server purpose", () => {
     expect(() => assertAdditiveMigration(migration, "server-purpose")).not.toThrow();
     expect(migration).toMatch(/ADD COLUMN IF NOT EXISTS purpose text/i);
     expect(migration).not.toMatch(/\b(UPDATE|DELETE|DROP)\b/i);
+  });
+
+  it("ships only additive infrastructure columns and new server history/configuration tables", async () => {
+    const migration = await readFile("migrations/onprem/20270103_server_infrastructure_governance.sql", "utf8");
+    expect(() => assertAdditiveMigration(migration, "20270103_server_infrastructure_governance.sql")).not.toThrow();
+    expect(migration).toMatch(/ADD COLUMN IF NOT EXISTS linked_asset_id varchar REFERENCES assets\(id\) ON DELETE RESTRICT/i);
+    expect(migration).toMatch(/CREATE TABLE IF NOT EXISTS server_status_history/i);
+    expect(migration).toMatch(/CREATE TABLE IF NOT EXISTS server_port_services/i);
+    expect(migration).not.toMatch(/^\s*(UPDATE|DELETE|DROP|TRUNCATE)\b/im);
   });
 });
 
@@ -105,6 +115,7 @@ describe.runIf(integrationEnabled)("server purpose API with disposable PostgreSQ
     ({ db, pool: appPool } = await import("./db"));
     ({ storage } = await import("./storage"));
     vi.spyOn(storage, "getModuleSetting").mockResolvedValue(undefined);
+    await ensureBuiltinDropdowns(db);
     await db.insert(users).values({
       id: actorId, username: prefix, email: `${prefix}@example.test`,
       password: "not-a-login-credential", firstName: "CMDB", lastName: "Tester",
@@ -171,6 +182,93 @@ describe.runIf(integrationEnabled)("server purpose API with disposable PostgreSQ
     expect(all.data.data.find((row: any) => row.id === legacy.id).purpose).toBeNull();
     expect((await db.select().from(servers).where(eq(servers.id, legacy.id)))[0].purpose).toBeNull();
   }, 20_000);
+
+  it("records outages, protects the host blast radius, and returns linked topology and asset context", async () => {
+    const missingReason = await request("/api/servers", "POST", {
+      hostname: `${prefix}-without-reason`, osPlatform: "linux", environment: "production", status: "offline",
+    });
+    expect(missingReason.response.status).toBe(400);
+    const missingBackupReason = await request("/api/servers", "POST", {
+      hostname: `${prefix}-without-backup-reason`, osPlatform: "linux", environment: "production", status: "online",
+      backupRequired: false,
+    });
+    expect(missingBackupReason.response.status).toBe(400);
+
+    const [criticalApplication] = await db.insert(cmdbApplications).values({
+      name: `${prefix} critical application`, category: "finance", hostingType: "on_prem",
+      criticalityRating: "P1",
+    }).returning();
+    const [asset] = await db.insert(assets).values({
+      name: `${prefix} physical server`, type: "server", assetTag: `${prefix}-asset`, serialNumber: "SER-100",
+      warrantyExpiry: "2028-12-31",
+    }).returning();
+    const host = await request("/api/servers", "POST", {
+      hostname: `${prefix}-host`, osPlatform: "linux", environment: "production", status: "online",
+      purpose: "soc", ciType: "physical_host", linkedAssetId: asset.id,
+      backupRequired: false, backupRequiredReason: "Archived immutable workload",
+      backupMethod: "agent_image", criticalityRating: "critical", rto: "4 hours", rpo: "1 hour",
+    });
+    expect(host.response.status, JSON.stringify(host.data)).toBe(201);
+    const guest = await request("/api/servers", "POST", {
+      hostname: `${prefix}-vm`, osPlatform: "linux", environment: "production", status: "online",
+      ciType: "virtual_machine", parentServerId: host.data.id, hypervisorPlatform: "VMware ESXi",
+      applicationIds: [criticalApplication.id],
+      portServices: [{
+        port: 443, protocol: "tcp", direction: "inbound", serviceApplication: "Finance API",
+        allowedSourceZone: "VLAN 20", notes: "TLS only",
+      }],
+    });
+    expect(guest.response.status, JSON.stringify(guest.data)).toBe(201);
+    expect(guest.data.parentServerId).toBe(host.data.id);
+    const invalidParent = await request("/api/servers", "POST", {
+      hostname: `${prefix}-bad-parent`, osPlatform: "linux", environment: "production", status: "online",
+      ciType: "virtual_machine", parentServerId: guest.data.id,
+    });
+    expect(invalidParent.response.status).toBe(400);
+
+    const offlineChange = {
+      status: "offline", offlineReasonCategory: "planned_maintenance",
+      offlineReasonNotes: "Scheduled storage controller replacement.",
+    };
+    const blocked = await request(`/api/servers/${host.data.id}`, "PUT", offlineChange);
+    expect(blocked.response.status).toBe(409);
+    expect(blocked.data.requiresImpactAcknowledgement).toBe(true);
+    expect(blocked.data.blastRadius.virtualMachines.map((item: any) => item.id)).toContain(guest.data.id);
+    expect(blocked.data.blastRadius.criticalApplications.map((item: any) => item.id)).toContain(criticalApplication.id);
+
+    const offline = await request(`/api/servers/${host.data.id}`, "PUT", { ...offlineChange, acknowledgeDependencyImpact: true });
+    expect(offline.response.status, JSON.stringify(offline.data)).toBe(200);
+    expect(offline.data.offlineReasonCategory).toBe("planned_maintenance");
+    expect((await db.select().from(serverStatusHistory).where(eq(serverStatusHistory.serverId, host.data.id))).map(item => item.newStatus))
+      .toEqual(["offline"]);
+
+    const topology = await request(`/api/servers/${host.data.id}/topology`);
+    expect(topology.response.status).toBe(200);
+    expect(topology.data.hostedVirtualMachines.map((item: any) => item.id)).toContain(guest.data.id);
+    expect(topology.data.criticalApplications.map((item: any) => item.id)).toContain(criticalApplication.id);
+    expect(topology.data.linkedAsset).toMatchObject({ id: asset.id, assetTag: asset.assetTag, serialNumber: "SER-100" });
+    expect(topology.data.portServices).toHaveLength(0);
+    const guestTopology = await request(`/api/servers/${guest.data.id}/topology`);
+    expect(guestTopology.data.portServices.map((item: any) => item.port)).toEqual([443]);
+    const portServiceId = guestTopology.data.portServices[0].id;
+    const removePort = await request(`/api/servers/${guest.data.id}`, "PUT", { portServices: [] });
+    expect(removePort.response.status).toBe(200);
+    expect((await db.select().from(serverPortServices).where(eq(serverPortServices.id, portServiceId)))[0])
+      .toMatchObject({ port: 443, isActive: false });
+    expect((await request(`/api/servers/${guest.data.id}/topology`)).data.portServices).toHaveLength(0);
+    expect((await request(`/api/servers/by-asset/${asset.id}`)).data.map((item: any) => item.id)).toContain(host.data.id);
+
+    const online = await request(`/api/servers/${host.data.id}`, "PUT", {
+      status: "online", statusChangeReason: "Maintenance was completed and checks passed.",
+    });
+    expect(online.response.status).toBe(200);
+    expect(online.data.offlineReasonCategory).toBeNull();
+    expect(online.data.offlineReasonNotes).toBeNull();
+    expect((await db.select().from(serverStatusHistory).where(eq(serverStatusHistory.serverId, host.data.id))).map(item => item.newStatus))
+      .toEqual(["offline", "online"]);
+    const filtered = await request("/api/servers?criticalOnly=true");
+    expect(filtered.data.data.map((item: any) => item.id)).toContain(host.data.id);
+  }, 30_000);
 
   it("keeps server creation restricted by the existing permission check", async () => {
     const forbidden = await request("/api/servers", "POST", {

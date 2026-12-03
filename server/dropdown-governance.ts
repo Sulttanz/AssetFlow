@@ -1,6 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { dropdownOptions, type DropdownOption, type InsertDropdownOption } from "@shared/schema";
 import { normalizeLookupKey } from "@shared/dropdown-utils";
+import { canToggleBuiltinDropdownAvailability } from "@shared/builtin-dropdowns";
 import { ACCESS_DROPDOWN_CATEGORIES } from "@shared/access-governance";
 import type { db } from "./db";
 
@@ -21,7 +22,7 @@ export const DROPDOWN_REFERENCES: Record<string, Array<[string, string]>> = {
   assettype: [["assets", "type"]],
   status: [["assets", "status"]],
   assetcondition: [["assets", "condition"], ["assets", "asset_condition"], ["maintenance_records", "condition"]],
-  criticality: [["assets", "criticality_rating"]],
+  criticality: [["assets", "criticality_rating"], ["servers", "criticality_rating"]],
   compliancestatus: [["assets", "compliance_status"]],
   lifecyclestatus: [["assets", "lifecycle_status"]],
   informationclassification: [["assets", "information_classification"]],
@@ -41,6 +42,10 @@ export const DROPDOWN_REFERENCES: Record<string, Array<[string, string]>> = {
   asset_condition: [["asset_handovers", "condition"]],
   application_category: [["cmdb_applications", "category"]],
   os_platform: [["servers", "os_platform"]],
+  server_purpose: [["servers", "purpose"]],
+  infrastructure_ci_type: [["servers", "ci_type"]],
+  offline_reason_category: [["servers", "offline_reason_category"], ["server_status_history", "reason_category"]],
+  server_backup_method: [["servers", "backup_method"]],
   configuration_document_type: [["configuration_documents", "document_type"]],
   kb_category: [["kb_articles", "category"]],
   service_category: [["catalog_items", "category"], ["service_catalog_items", "category"]],
@@ -57,7 +62,8 @@ export function assertBuiltinMutation(current: DropdownOption, patch?: Partial<I
     (patch.category !== undefined && patch.category !== current.category) ||
     (patch.value !== undefined && patch.value !== current.value) ||
     (patch.parentValue !== undefined && patch.parentValue !== current.parentValue) ||
-    (patch.isActive !== undefined && patch.isActive !== true && current.isActive === true)
+    (patch.isActive !== undefined && patch.isActive !== true && current.isActive === true &&
+      !canToggleBuiltinDropdownAvailability(current.category))
   ) throw new DropdownProtectionError(`"${current.label}" is built-in. Its group, value, parent category, and active availability are protected; you may edit its label, description, and order.`);
 }
 

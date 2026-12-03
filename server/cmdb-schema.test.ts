@@ -3,6 +3,7 @@ import {
   insertCmdbApplicationSchema,
   insertConfigurationDocumentSchema,
   insertServerSchema,
+  insertServerPortServiceSchema,
 } from "@shared/schema";
 
 describe("CMDB register schemas", () => {
@@ -98,6 +99,49 @@ describe("CMDB register schemas", () => {
       osPlatform: "ubuntu_server",
       environment: "test",
       status: "unknown",
+    }).success).toBe(false);
+  });
+
+  it("accepts nullable infrastructure governance metadata and degraded status", () => {
+    expect(insertServerSchema.safeParse({
+      hostname: "vm-prod-01",
+      osPlatform: "ubuntu_server",
+      environment: "production",
+      status: "degraded",
+      ciType: "virtual_machine",
+      parentServerId: "a3a6204c-0e77-4a7d-b7f2-16c662a9e384",
+      hypervisorPlatform: "VMware ESXi",
+      linkedAssetId: null,
+      offlineReasonCategory: "network_storage_issue",
+      offlineReasonNotes: "Storage latency is under investigation.",
+      backupRequired: false,
+      backupRequiredReason: "Temporary test environment",
+      backupMethod: "custom-approved-copy-method",
+      backupScheduleRpo: "Daily / 24 hours",
+      storageLocationTarget: "Veeam NAS",
+      backupRetention: "30 days",
+      lastBackupNote: "Last run completed.",
+      criticalityRating: "critical",
+      criticalityRationale: "Supports payment processing.",
+      rto: "4 hours",
+      rpo: "1 hour",
+    }).success).toBe(true);
+  });
+
+  it("validates configured port and service details", () => {
+    expect(insertServerPortServiceSchema.safeParse({
+      port: 443,
+      protocol: "tcp",
+      direction: "inbound",
+      serviceApplication: "Finance API",
+      allowedSourceZone: "DMZ",
+      notes: "TLS only",
+    }).success).toBe(true);
+    expect(insertServerPortServiceSchema.safeParse({
+      port: 70000,
+      protocol: "icmp",
+      direction: "sideways",
+      serviceApplication: "",
     }).success).toBe(false);
   });
 

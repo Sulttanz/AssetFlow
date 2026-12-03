@@ -73,11 +73,20 @@ describe("CMDB server purpose UI", () => {
     expect(options.map(option => option.value)).not.toContain("retired-role");
   });
 
+  it("uses persisted labels and does not offer inactive default purposes", () => {
+    const options = buildServerPurposeOptions([
+      { value: "database", label: "Database Services", isActive: true },
+      { value: "soc", label: "SOC", isActive: false },
+    ], null, label => label);
+    expect(options).toContainEqual({ value: "database", label: "Database Services" });
+    expect(options.map(option => option.value)).not.toContain("soc");
+  });
+
   it("shows purpose, hosted applications, and a clear value for older blank records", () => {
     render(<LanguageProvider><Servers /></LanguageProvider>);
     expect(screen.getByText("Database")).toBeTruthy();
     expect(screen.getByText("Finance ERP")).toBeTruthy();
-    expect(screen.getByText("Unspecified")).toBeTruthy();
+    expect(screen.getAllByText("Unspecified").length).toBeGreaterThan(0);
   });
 
   it("shows the purpose selector for both create and edit with saved values preserved", () => {

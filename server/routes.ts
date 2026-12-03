@@ -41,8 +41,8 @@ import {
   financeDocumentSequences, financeDocumentSequenceInputSchema,
   insertVendorQuotationSchema, insertPurchaseInvoiceSchema, insertPurchaseInvoicePaymentSchema, insertPurchaseReturnSchema,
   insertWarehouseLocationSchema, insertConsumableSchema, insertCatalogItemSchema, purchaseOrderItems,
-  cmdbApplications, servers, applicationServerLinks, changeCiLinks, changeAssetLinks, assetRelationships,
-  configurationDocuments, insertCmdbApplicationSchema, insertServerSchema,
+  cmdbApplications, servers, applicationServerLinks, serverStatusHistory, serverPortServices, changeCiLinks, changeAssetLinks, assetRelationships,
+  configurationDocuments, insertCmdbApplicationSchema, insertServerSchema, insertServerPortServiceSchema,
   employeeOffboardingSubmissionSchema
 } from "@shared/schema";
 import { MODULE_REGISTRY, isValidModuleKey, getModuleDefinition } from "@shared/modules";
@@ -4361,6 +4361,142 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await executor.insert(applicationServerLinks).values(applicationIds.map(applicationId => ({ applicationId, serverId })));
     }
   };
+  const serverPortServiceInputSchema = insertServerPortServiceSchema.extend({ id: z.string().uuid().optional() });
+  const serverPortServiceListSchema = z.array(serverPortServiceInputSchema).max(100);
+  const serverRequestSchema = insertServerSchema.extend({
+    applicationIds: applicationIdListSchema.optional(),
+    portServices: serverPortServiceListSchema.optional(),
+    statusChangeReason: z.string().trim().max(4000).nullable().optional(),
+    acknowledgeDependencyImpact: z.boolean().optional(),
+  });
+  const serverUnavailableStatuses = new Set(["maintenance", "offline", "degraded"]);
+  const serverPurposeIsActive = async (value: string) => {
+    const [option] = await db.select({ isActive: dropdownOptions.isActive }).from(dropdownOptions).where(and(
+      sql`lower(btrim(${dropdownOptions.category})) = 'server_purpose'`,
+      sql`lower(btrim(${dropdownOptions.value})) = ${normalizeLookupKey(value)}`,
+    )).limit(1);
+    if (option) return option.isActive === true;
+    return STANDARD_SERVER_PURPOSES.some(option => normalizeServerPurpose(option.value) === normalizeServerPurpose(value));
+  };
+  const isPhysicalHost = (value: string | null | undefined) => normalizeLookupKey(value ?? "") === "physical_host";
+  const isVirtualMachine = (value: string | null | undefined) => normalizeLookupKey(value ?? "") === "virtual_machine";
+  const serverActorSnapshot = (req: any) =>
+    [req.user?.firstName, req.user?.lastName].filter((part: unknown): part is string => typeof part === "string" && Boolean(part.trim())).join(" ") ||
+    req.user?.username || req.user?.id || "Unknown user";
+  const appendServerStatusEvent = async (
+    executor: any,
+    req: any,
+    serverId: string,
+    previousStatus: string | null,
+    newStatus: string,
+    reasonCategory: string | null,
+    reasonNotes: string,
+  ) => {
+    await executor.insert(serverStatusHistory).values({
+      serverId,
+      previousStatus,
+      newStatus,
+      reasonCategory,
+      reasonNotes,
+      actorUserId: req.user?.id ?? null,
+      actorSnapshot: serverActorSnapshot(req),
+    });
+  };
+  const syncServerPortServices = async (
+    executor: any,
+    serverId: string,
+    requested: z.infer<typeof serverPortServiceListSchema>,
+  ) => {
+    const activeRows = await executor.select({ id: serverPortServices.id }).from(serverPortServices)
+      .where(and(eq(serverPortServices.serverId, serverId), eq(serverPortServices.isActive, true)));
+    const activeIds = new Set(activeRows.map((row: { id: string }) => row.id));
+    const submittedIds = requested.flatMap(item => item.id ? [item.id] : []);
+    if (new Set(submittedIds).size !== submittedIds.length || submittedIds.some(id => !activeIds.has(id))) {
+      throw Object.assign(new Error("One or more port entries are invalid or no longer active"), { status: 400 });
+    }
+    const submittedIdSet = new Set(submittedIds);
+    const now = new Date();
+    for (const row of activeRows) {
+      if (!submittedIdSet.has(row.id)) {
+        await executor.update(serverPortServices).set({ isActive: false, deactivatedAt: now, updatedAt: now })
+          .where(and(eq(serverPortServices.id, row.id), eq(serverPortServices.serverId, serverId)));
+      }
+    }
+    for (const { id, ...values } of requested) {
+      if (id) {
+        await executor.update(serverPortServices).set({ ...values, updatedAt: now })
+          .where(and(eq(serverPortServices.id, id), eq(serverPortServices.serverId, serverId), eq(serverPortServices.isActive, true)));
+      } else {
+        await executor.insert(serverPortServices).values({ ...values, serverId });
+      }
+    }
+  };
+  const getServerBlastRadius = async (executor: any, serverId: string) => {
+    const virtualMachines = await executor.select({ id: servers.id, hostname: servers.hostname })
+      .from(servers).where(eq(servers.parentServerId, serverId)).orderBy(asc(servers.hostname));
+    const infrastructureIds = [serverId, ...virtualMachines.map((item: { id: string }) => item.id)];
+    const criticalApplications = infrastructureIds.length ? await executor.select({
+      id: cmdbApplications.id,
+      name: cmdbApplications.name,
+      criticalityRating: cmdbApplications.criticalityRating,
+      serverId: applicationServerLinks.serverId,
+    }).from(applicationServerLinks)
+      .innerJoin(cmdbApplications, eq(cmdbApplications.id, applicationServerLinks.applicationId))
+      .where(and(
+        inArray(applicationServerLinks.serverId, infrastructureIds),
+        sql`upper(${cmdbApplications.criticalityRating}) IN ('P1', 'CRITICAL')`,
+      ))
+      .orderBy(asc(cmdbApplications.name)) : [];
+    return { virtualMachines, criticalApplications };
+  };
+  const validateServerRelationships = async (
+    executor: any,
+    input: Partial<import("@shared/schema").InsertServer>,
+    current?: import("@shared/schema").Server,
+  ) => {
+    const ciType = input.ciType === undefined ? current?.ciType ?? null : input.ciType;
+    const parentServerId = input.parentServerId === undefined ? current?.parentServerId ?? null : input.parentServerId;
+    if (parentServerId && !isVirtualMachine(ciType)) {
+      throw Object.assign(new Error("Only a Virtual Machine can reference a parent physical host"), { status: 400 });
+    }
+    if (parentServerId) {
+      if (parentServerId === current?.id) {
+        throw Object.assign(new Error("A server cannot be its own parent"), { status: 400 });
+      }
+      const [parent] = await executor.select({
+        id: servers.id, ciType: servers.ciType, parentServerId: servers.parentServerId, status: servers.status,
+      }).from(servers).where(eq(servers.id, parentServerId)).limit(1).for("update");
+      if (!parent || !isPhysicalHost(parent.ciType) || parent.parentServerId) {
+        throw Object.assign(new Error("Select an existing Physical Host with no parent"), { status: 400 });
+      }
+      if (parentServerId !== current?.parentServerId && parent.status !== "online") {
+        throw Object.assign(new Error("Select an Online Physical Host for a new virtual machine link"), { status: 409 });
+      }
+    }
+    if (current && current.ciType && isPhysicalHost(current.ciType) && ciType && !isPhysicalHost(ciType)) {
+      const [dependent] = await executor.select({ id: servers.id }).from(servers)
+        .where(eq(servers.parentServerId, current.id)).limit(1);
+      if (dependent) {
+        throw Object.assign(new Error("Reassign hosted virtual machines before changing this record from Physical Host"), { status: 409 });
+      }
+    }
+  };
+
+  app.get("/api/servers/related-options", requireAuth, requireModule("cmdb"), requirePermission("asset_update"), async (_req, res) => {
+    try {
+      const [hostOptions, assetOptions] = await Promise.all([
+        db.select({ id: servers.id, hostname: servers.hostname, ciType: servers.ciType })
+          .from(servers).where(eq(servers.ciType, "physical_host")).orderBy(asc(servers.hostname)),
+        db.select({
+          id: assets.id, name: assets.name, assetTag: assets.assetTag, serialNumber: assets.serialNumber,
+          warrantyExpiry: assets.warrantyExpiry, status: assets.status,
+        }).from(assets).orderBy(asc(assets.name)),
+      ]);
+      res.json({ physicalHosts: hostOptions, assets: assetOptions });
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to load infrastructure relationship options");
+    }
+  });
 
   app.get("/api/cmdb/application-options", requireAuth, requireModule("cmdb"), requirePermission("asset_update"), async (_req, res) => {
     try {
@@ -4499,15 +4635,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const parsed = cmdbPageFilters.extend({
         osPlatform: z.string().trim().max(120).optional(),
+        ciType: z.string().trim().max(120).optional(),
         environment: z.enum(["all", "production", "staging", "development"]).default("all"),
-        status: z.enum(["all", "online", "maintenance", "offline"]).default("all"),
+        status: z.enum(["all", "online", "maintenance", "offline", "degraded"]).default("all"),
+        criticalOnly: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
       }).safeParse(req.query);
       if (!parsed.success) return res.status(400).json({ message: "Invalid server filters", errors: parsed.error.issues });
-      const { page, pageSize, search, osPlatform, environment, status } = parsed.data;
+      const { page, pageSize, search, osPlatform, ciType, environment, status, criticalOnly } = parsed.data;
       const conditions = [];
       if (osPlatform) conditions.push(eq(servers.osPlatform, osPlatform));
+      if (ciType) conditions.push(eq(servers.ciType, ciType));
       if (environment !== "all") conditions.push(eq(servers.environment, environment));
       if (status !== "all") conditions.push(eq(servers.status, status));
+      if (criticalOnly) conditions.push(sql`lower(coalesce(${servers.criticalityRating}, '')) = 'critical'`);
       if (search) {
         const term = `%${search}%`;
         conditions.push(or(
@@ -4516,8 +4656,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
           ilike(servers.osPlatform, term),
           ilike(servers.environment, term),
           ilike(servers.purpose, term),
+          ilike(servers.ciType, term),
           ilike(servers.cpuRamSpecs, term),
           ilike(servers.location, term),
+          ilike(servers.offlineReasonNotes, term),
+          ilike(servers.criticalityRationale, term),
         )!);
       }
       const where = conditions.length ? and(...conditions)! : sql`true`;
@@ -4552,60 +4695,256 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/servers", requireAuth, requireModule("cmdb"), requirePermission("asset_create"), async (req, res) => {
     try {
-      const input = insertServerSchema.parse(req.body);
-      const applicationIds = applicationIdListSchema.default([]).parse(req.body.applicationIds ?? []);
+      const parsed = serverRequestSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: "Invalid server data", errors: parsed.error.issues });
+      const {
+        applicationIds: applicationIdsInput,
+        portServices: portServicesInput,
+        statusChangeReason: _statusChangeReason,
+        acknowledgeDependencyImpact: _acknowledgeDependencyImpact,
+        ...input
+      } = parsed.data;
+      const applicationIds = applicationIdsInput ?? [];
+      const portServices = portServicesInput ?? [];
       if (!(await hasActiveDropdownValue("os_platform", input.osPlatform))) {
         return res.status(400).json({ message: "Select an active OS platform from System Dropdowns" });
       }
-      if (input.purpose && !STANDARD_SERVER_PURPOSES.some(option => normalizeServerPurpose(option.value) === normalizeServerPurpose(input.purpose!))
-        && !(await hasActiveDropdownValue("server_purpose", input.purpose))) {
+      if (input.purpose && !(await serverPurposeIsActive(input.purpose))) {
         return res.status(400).json({ message: "Select a supported server purpose or an active Server Purpose option from System Dropdowns" });
       }
       if (input.purpose) input.purpose = canonicalServerPurpose(input.purpose);
+      if (input.ciType && !(await hasActiveDropdownValue("infrastructure_ci_type", input.ciType))) {
+        return res.status(400).json({ message: "Select an active infrastructure type from System Dropdowns" });
+      }
+      if (serverUnavailableStatuses.has(input.status)) {
+        if (!input.offlineReasonCategory || !input.offlineReasonNotes?.trim()) {
+          return res.status(400).json({ message: "Choose an offline reason category and enter detailed notes for this status" });
+        }
+        if (!(await hasActiveDropdownValue("offline_reason_category", input.offlineReasonCategory))) {
+          return res.status(400).json({ message: "Select an active offline reason category from System Dropdowns" });
+        }
+      } else {
+        input.offlineReasonCategory = null;
+        input.offlineReasonNotes = null;
+      }
+      if (input.backupMethod && !(await hasActiveDropdownValue("server_backup_method", input.backupMethod))) {
+        return res.status(400).json({ message: "Select an active backup method from System Dropdowns" });
+      }
+      if (input.criticalityRating && !(await hasActiveDropdownValue("criticality", input.criticalityRating))) {
+        return res.status(400).json({ message: "Select an active criticality from System Dropdowns" });
+      }
+      if (input.backupRequired === false && !input.backupRequiredReason?.trim()) {
+        return res.status(400).json({ message: "Enter a reason when backups are not required" });
+      }
       const row = await db.transaction(async tx => {
+        await validateServerRelationships(tx, input);
         const [created] = await tx.insert(servers).values(input).returning();
         await syncServerApplications(tx, created.id, applicationIds);
+        await syncServerPortServices(tx, created.id, portServices);
+        if (serverUnavailableStatuses.has(created.status)) {
+          await appendServerStatusEvent(
+            tx, req, created.id, null, created.status, created.offlineReasonCategory, created.offlineReasonNotes ?? "",
+          );
+        }
         return created;
       });
       await logAudit(req.user?.id, "CREATE", "servers", row.id, row.hostname, null, row, req);
       res.status(201).json(row);
     } catch (error: any) {
-      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid server data", errors: error.issues });
+      if (error?.status === 400 || error?.status === 409) return res.status(error.status).json({ message: error.message });
       if (error?.code === "23505") return res.status(409).json({ message: "A server with this hostname already exists" });
+      if (error?.code === "23503") return res.status(400).json({ message: "The selected host or linked asset does not exist" });
       respondWithApiError(res, error, "Failed to create server");
     }
   });
 
   app.put("/api/servers/:id", requireAuth, requireModule("cmdb"), requirePermission("asset_update"), async (req, res) => {
     try {
-      const input = insertServerSchema.partial().parse(req.body);
-      const hasApplicationIds = Object.prototype.hasOwnProperty.call(req.body ?? {}, "applicationIds");
-      const applicationIds = hasApplicationIds
-        ? applicationIdListSchema.parse(req.body.applicationIds)
-        : undefined;
+      const parsed = serverRequestSchema.partial().safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: "Invalid server data", errors: parsed.error.issues });
+      const {
+        applicationIds,
+        portServices,
+        statusChangeReason,
+        acknowledgeDependencyImpact,
+        ...input
+      } = parsed.data;
       if (input.osPlatform && !(await hasActiveDropdownValue("os_platform", input.osPlatform))) {
         return res.status(400).json({ message: "Select an active OS platform from System Dropdowns" });
       }
-      const [previous] = await db.select().from(servers).where(eq(servers.id, req.params.id));
-      if (!previous) return res.status(404).json({ message: "Server not found" });
-      if (input.purpose && input.purpose !== previous.purpose
-        && !STANDARD_SERVER_PURPOSES.some(option => normalizeServerPurpose(option.value) === normalizeServerPurpose(input.purpose!))
-        && !(await hasActiveDropdownValue("server_purpose", input.purpose))) {
-        return res.status(400).json({ message: "Select a supported server purpose or an active Server Purpose option from System Dropdowns" });
-      }
-      if (input.purpose) input.purpose = canonicalServerPurpose(input.purpose);
-      const row = await db.transaction(async tx => {
-        const [updated] = await tx.update(servers).set({ ...input, updatedAt: new Date() })
+      const result = await db.transaction(async tx => {
+        const [previous] = await tx.select().from(servers).where(eq(servers.id, req.params.id)).for("update");
+        if (!previous) return { missing: true as const };
+        if (input.purpose && input.purpose !== previous.purpose && !(await serverPurposeIsActive(input.purpose))) {
+          throw Object.assign(new Error("Select an active server purpose from System Dropdowns"), { status: 400 });
+        }
+        if (input.purpose) input.purpose = canonicalServerPurpose(input.purpose);
+        if (input.ciType && input.ciType !== previous.ciType && !(await hasActiveDropdownValue("infrastructure_ci_type", input.ciType))) {
+          throw Object.assign(new Error("Select an active infrastructure type from System Dropdowns"), { status: 400 });
+        }
+        if (input.backupMethod && input.backupMethod !== previous.backupMethod &&
+          !(await hasActiveDropdownValue("server_backup_method", input.backupMethod))) {
+          throw Object.assign(new Error("Select an active backup method from System Dropdowns"), { status: 400 });
+        }
+        if (input.criticalityRating && input.criticalityRating !== previous.criticalityRating &&
+          !(await hasActiveDropdownValue("criticality", input.criticalityRating))) {
+          throw Object.assign(new Error("Select an active criticality from System Dropdowns"), { status: 400 });
+        }
+        await validateServerRelationships(tx, input, previous);
+        const nextStatus = input.status ?? previous.status;
+        const statusChanged = nextStatus !== previous.status;
+        const patch = { ...input };
+        if (serverUnavailableStatuses.has(nextStatus)) {
+          if (statusChanged && (!patch.offlineReasonCategory || !patch.offlineReasonNotes?.trim())) {
+            throw Object.assign(new Error("Choose an offline reason category and enter detailed notes for this status"), { status: 400 });
+          }
+          if (!statusChanged) {
+            patch.offlineReasonCategory = patch.offlineReasonCategory || previous.offlineReasonCategory;
+            patch.offlineReasonNotes = patch.offlineReasonNotes || previous.offlineReasonNotes;
+            const reasonChanged =
+              (patch.offlineReasonCategory !== undefined && patch.offlineReasonCategory !== previous.offlineReasonCategory) ||
+              (patch.offlineReasonNotes !== undefined && patch.offlineReasonNotes !== previous.offlineReasonNotes);
+            if (reasonChanged && (!patch.offlineReasonCategory || !patch.offlineReasonNotes?.trim())) {
+              throw Object.assign(new Error("Choose an offline reason category and enter detailed notes for this status"), { status: 400 });
+            }
+          }
+          const reasonCategory = patch.offlineReasonCategory ?? previous.offlineReasonCategory;
+          if (reasonCategory && !(await hasActiveDropdownValue("offline_reason_category", reasonCategory))) {
+            throw Object.assign(new Error("Select an active offline reason category from System Dropdowns"), { status: 400 });
+          }
+          if (patch.backupRequired === false && !patch.backupRequiredReason?.trim()) {
+            throw Object.assign(new Error("Enter a reason when backups are not required"), { status: 400 });
+          }
+        } else {
+          patch.offlineReasonCategory = null;
+          patch.offlineReasonNotes = null;
+        }
+        if (nextStatus === "offline" && statusChanged && isPhysicalHost(previous.ciType)) {
+          const blastRadius = await getServerBlastRadius(tx, previous.id);
+          if ((blastRadius.virtualMachines.length || blastRadius.criticalApplications.length) && !acknowledgeDependencyImpact) {
+            return { blocked: true as const, blastRadius };
+          }
+        }
+        const [updated] = await tx.update(servers).set({ ...patch, updatedAt: new Date() })
           .where(eq(servers.id, req.params.id)).returning();
-        if (applicationIds) await syncServerApplications(tx, updated.id, applicationIds);
-        return updated;
+        if (applicationIds !== undefined) await syncServerApplications(tx, updated.id, applicationIds);
+        if (portServices !== undefined) await syncServerPortServices(tx, updated.id, portServices);
+        if (statusChanged) {
+          const returnedOnline = nextStatus === "online";
+          const reasonNotes = returnedOnline
+            ? statusChangeReason?.trim() || previous.offlineReasonNotes || "Status returned to Online."
+            : patch.offlineReasonNotes ?? "";
+          await appendServerStatusEvent(
+            tx, req, updated.id, previous.status, nextStatus,
+            returnedOnline ? previous.offlineReasonCategory : patch.offlineReasonCategory ?? null,
+            reasonNotes,
+          );
+        }
+        return { previous, updated };
       });
+      if ("missing" in result) return res.status(404).json({ message: "Server not found" });
+      if ("blocked" in result) return res.status(409).json({
+        message: "Review and acknowledge the dependent virtual machines and critical applications before taking this physical host offline.",
+        requiresImpactAcknowledgement: true,
+        blastRadius: result.blastRadius,
+      });
+      const { previous, updated: row } = result;
       await logAudit(req.user?.id, "UPDATE", "servers", row.id, row.hostname, previous, row, req);
       res.json(row);
     } catch (error: any) {
-      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid server data", errors: error.issues });
+      if (error?.status === 400 || error?.status === 409) return res.status(error.status).json({ message: error.message });
       if (error?.code === "23505") return res.status(409).json({ message: "A server with this hostname already exists" });
+      if (error?.code === "23503") return res.status(400).json({ message: "The selected host or linked asset does not exist" });
       respondWithApiError(res, error, "Failed to update server");
+    }
+  });
+
+  app.get("/api/servers/:id/topology", requireAuth, requireModule("cmdb"), requireAnyPermission("asset_update", "cmdb_view", "system_admin"), async (req, res) => {
+    try {
+      const [server] = await db.select().from(servers).where(eq(servers.id, req.params.id)).limit(1);
+      if (!server) return res.status(404).json({ message: "Server not found" });
+      const [parent] = server.parentServerId
+        ? await db.select({ id: servers.id, hostname: servers.hostname, ciType: servers.ciType, status: servers.status })
+          .from(servers).where(eq(servers.id, server.parentServerId)).limit(1)
+        : [undefined];
+      const children = await db.select({
+        id: servers.id, hostname: servers.hostname, ciType: servers.ciType,
+        osPlatform: servers.osPlatform, status: servers.status,
+      }).from(servers).where(eq(servers.parentServerId, server.id)).orderBy(asc(servers.hostname));
+      const infrastructureIds = [server.id, ...children.map(child => child.id)];
+      const applications = await db.select({
+        serverId: applicationServerLinks.serverId,
+        id: cmdbApplications.id,
+        name: cmdbApplications.name,
+        criticalityRating: cmdbApplications.criticalityRating,
+        status: cmdbApplications.status,
+      }).from(applicationServerLinks)
+        .innerJoin(cmdbApplications, eq(cmdbApplications.id, applicationServerLinks.applicationId))
+        .where(inArray(applicationServerLinks.serverId, infrastructureIds))
+        .orderBy(asc(cmdbApplications.name));
+      const appsByServer = new Map<string, typeof applications>();
+      for (const application of applications) {
+        const current = appsByServer.get(application.serverId) ?? [];
+        current.push(application);
+        appsByServer.set(application.serverId, current);
+      }
+      const linkedAsset = server.linkedAssetId ? await (async () => {
+        const [asset] = await db.select({
+          id: assets.id, name: assets.name, assetTag: assets.assetTag, serialNumber: assets.serialNumber,
+          warrantyExpiry: assets.warrantyExpiry, status: assets.status, lifecycleStatus: assets.lifecycleStatus,
+        }).from(assets).where(eq(assets.id, server.linkedAssetId!)).limit(1);
+        if (!asset) return null;
+        const [custody] = await db.select({
+          employeeId: employees.id,
+          employeeName: sql<string>`concat_ws(' ', ${employees.firstName}, ${employees.lastName})`,
+          assignedDate: assignments.assignedDate,
+        }).from(assignments).leftJoin(employees, eq(employees.id, assignments.employeeId))
+          .where(and(eq(assignments.assetId, asset.id), isNull(assignments.returnedDate)))
+          .orderBy(desc(assignments.assignedDate)).limit(1);
+        const [latestReceipt] = await db.select({
+          type: assetHandovers.type,
+          acknowledged: assetHandovers.acknowledged,
+          createdAt: assetHandovers.createdAt,
+        }).from(assetHandovers).where(eq(assetHandovers.assetId, asset.id))
+          .orderBy(desc(assetHandovers.createdAt)).limit(1);
+        return { ...asset, currentCustody: custody ?? null, latestReceipt: latestReceipt ?? null };
+      })() : null;
+      const [portServices, statusHistory] = await Promise.all([
+        db.select().from(serverPortServices).where(and(
+          eq(serverPortServices.serverId, server.id), eq(serverPortServices.isActive, true),
+        ))
+          .orderBy(asc(serverPortServices.port), asc(serverPortServices.direction)),
+        db.select().from(serverStatusHistory).where(eq(serverStatusHistory.serverId, server.id))
+          .orderBy(desc(serverStatusHistory.occurredAt)),
+      ]);
+      const blastRadius = await getServerBlastRadius(db, server.id);
+      res.json({
+        server,
+        parent: parent ?? null,
+        linkedAsset,
+        hostedVirtualMachines: children.map(child => ({
+          ...child,
+          hostedApplications: appsByServer.get(child.id) ?? [],
+        })),
+        hostedApplications: appsByServer.get(server.id) ?? [],
+        criticalApplications: blastRadius.criticalApplications,
+        portServices,
+        statusHistory,
+      });
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to load infrastructure topology");
+    }
+  });
+
+  app.get("/api/servers/by-asset/:assetId", requireAuth, requireModule("cmdb"), requireAnyPermission("asset_update", "cmdb_view", "system_admin"), async (req, res) => {
+    try {
+      const rows = await db.select({
+        id: servers.id, hostname: servers.hostname, ciType: servers.ciType,
+        status: servers.status, environment: servers.environment, location: servers.location,
+      }).from(servers).where(eq(servers.linkedAssetId, req.params.assetId)).orderBy(asc(servers.hostname));
+      res.json(rows);
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to load linked infrastructure");
     }
   });
 

@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/pagination";
 
 const ITEMS_PER_PAGE = 10;
+type LinkedInfrastructure = { id: string; hostname: string; ciType: string | null; status: string; environment: string; location: string | null };
 
 export default function Assets() {
   const { user } = useAuth();
@@ -59,6 +60,15 @@ export default function Assets() {
 
   const { data: departments } = useQuery<Department[]>({ queryKey: ["/api/departments"], enabled: canManageAssets });
   const { data: locations } = useQuery<Location[]>({ queryKey: ["/api/locations"], enabled: canManageAssets });
+  const { data: linkedInfrastructure = [] } = useQuery<LinkedInfrastructure[]>({
+    queryKey: ["/api/servers/by-asset", selectedAsset?.id],
+    enabled: Boolean(selectedAsset),
+    queryFn: async () => {
+      const response = await fetch(`/api/servers/by-asset/${selectedAsset!.id}`);
+      if (!response.ok) throw new Error("Could not load linked infrastructure");
+      return response.json();
+    },
+  });
 
   const bulkUpdateMutation = useMutation({
     mutationFn: async (payload: { assetIds: string[]; updates: Record<string, string | null> }) => {
@@ -587,6 +597,15 @@ export default function Assets() {
               </DialogDescription>
             </DialogHeader>
             <div className="overflow-y-auto flex-1 pr-1">
+              {selectedAsset && linkedInfrastructure.length > 0 && <section className="mb-4 rounded-lg border p-4" aria-label="Linked infrastructure">
+                <h3 className="mb-2 text-sm font-semibold">Linked infrastructure</h3>
+                <ul className="space-y-1 text-sm">
+                  {linkedInfrastructure.map(server => <li key={server.id}>
+                    <a className="font-medium text-primary underline-offset-4 hover:underline" href={`/servers?search=${encodeURIComponent(server.hostname)}`}>{server.hostname}</a>
+                    <span className="ms-2 text-muted-foreground">{server.ciType?.replaceAll("_", " ") ?? "Infrastructure"} · {server.status}</span>
+                  </li>)}
+                </ul>
+              </section>}
               <AssetForm
                 asset={selectedAsset}
                 onSuccess={handleFormSuccess}

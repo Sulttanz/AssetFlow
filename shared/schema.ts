@@ -1,5 +1,5 @@
 import { sql, relations } from "drizzle-orm";
-import { pgTable, pgSequence, text, varchar, date, decimal, timestamp, integer, serial, boolean, real, unique, index, uniqueIndex, jsonb, check, primaryKey } from "drizzle-orm/pg-core";
+import { pgTable, pgSequence, text, varchar, date, decimal, timestamp, integer, serial, boolean, real, unique, index, uniqueIndex, jsonb, check, primaryKey, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { catalogFieldSchema, type CatalogField } from "./service-catalog";
@@ -1514,16 +1514,72 @@ export const servers = pgTable("servers", {
   osPlatform: text("os_platform").notNull(),
   environment: text("environment").notNull(),
   purpose: text("purpose"),
+  ciType: text("ci_type"),
+  parentServerId: varchar("parent_server_id").references((): AnyPgColumn => servers.id, { onDelete: "restrict" }),
+  hypervisorPlatform: text("hypervisor_platform"),
+  linkedAssetId: varchar("linked_asset_id").references(() => assets.id, { onDelete: "restrict" }),
   cpuRamSpecs: text("cpu_ram_specs"),
   location: text("location"),
   status: text("status").notNull().default("online"),
+  offlineReasonCategory: text("offline_reason_category"),
+  offlineReasonNotes: text("offline_reason_notes"),
+  backupRequired: boolean("backup_required"),
+  backupRequiredReason: text("backup_required_reason"),
+  backupMethod: text("backup_method"),
+  backupScheduleRpo: text("backup_schedule_rpo"),
+  storageLocationTarget: text("storage_location_target"),
+  backupRetention: text("backup_retention"),
+  lastBackupNote: text("last_backup_note"),
+  criticalityRating: text("criticality_rating"),
+  criticalityRationale: text("criticality_rationale"),
+  rto: text("rto"),
+  rpo: text("rpo"),
   createdAt: timestamp("created_at").notNull().default(sql`now()`),
   updatedAt: timestamp("updated_at").notNull().default(sql`now()`),
 }, table => [
   uniqueIndex("servers_hostname_ci_unique").on(sql`lower(btrim(${table.hostname}))`),
   index("servers_environment_status_idx").on(table.environment, table.status),
+  index("servers_parent_server_idx").on(table.parentServerId),
+  index("servers_linked_asset_idx").on(table.linkedAssetId),
+  index("servers_ci_type_idx").on(table.ciType),
 ]);
 export type Server = typeof servers.$inferSelect;
+
+export const serverStatusHistory = pgTable("server_status_history", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  serverId: varchar("server_id").notNull().references(() => servers.id, { onDelete: "restrict" }),
+  previousStatus: text("previous_status"),
+  newStatus: text("new_status").notNull(),
+  reasonCategory: text("reason_category"),
+  reasonNotes: text("reason_notes").notNull(),
+  actorUserId: varchar("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+  actorSnapshot: text("actor_snapshot").notNull(),
+  occurredAt: timestamp("occurred_at").notNull().default(sql`now()`),
+}, table => [
+  index("server_status_history_server_date_idx").on(table.serverId, table.occurredAt),
+]);
+export type ServerStatusHistory = typeof serverStatusHistory.$inferSelect;
+
+export const serverPortServices = pgTable("server_port_services", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  serverId: varchar("server_id").notNull().references(() => servers.id, { onDelete: "restrict" }),
+  port: integer("port").notNull(),
+  protocol: text("protocol").notNull(),
+  direction: text("direction").notNull(),
+  serviceApplication: text("service_application").notNull(),
+  allowedSourceZone: text("allowed_source_zone"),
+  notes: text("notes"),
+  isActive: boolean("is_active").notNull().default(true),
+  deactivatedAt: timestamp("deactivated_at"),
+  createdAt: timestamp("created_at").notNull().default(sql`now()`),
+  updatedAt: timestamp("updated_at").notNull().default(sql`now()`),
+}, table => [
+  check("server_port_services_port_range_check", sql`${table.port} BETWEEN 1 AND 65535`),
+  check("server_port_services_protocol_check", sql`${table.protocol} IN ('tcp', 'udp')`),
+  check("server_port_services_direction_check", sql`${table.direction} IN ('inbound', 'outbound')`),
+  index("server_port_services_server_idx").on(table.serverId),
+]);
+export type ServerPortService = typeof serverPortServices.$inferSelect;
 
 export const applicationServerLinks = pgTable("application_server_links", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -2311,14 +2367,40 @@ export const insertServerSchema = createInsertSchema(servers, {
   osPlatform: z.string().trim().min(1).max(120),
   environment: z.enum(["production", "staging", "development"]),
   purpose: z.preprocess(
-    value => typeof value === "string" && !value.trim() ? null : value,
+    value => typeof value === "string" && (!value.trim() || value.trim().toLocaleLowerCase("en-US") === "unspecified") ? null : value,
     z.string().trim().max(120).nullable(),
   ).optional(),
+  ciType: z.string().trim().max(120).nullable().optional(),
+  parentServerId: z.string().uuid().nullable().optional(),
+  hypervisorPlatform: z.string().trim().max(120).nullable().optional(),
+  linkedAssetId: z.string().uuid().nullable().optional(),
   cpuRamSpecs: z.string().trim().max(1000).nullable().optional(),
   location: z.string().trim().max(255).nullable().optional(),
-  status: z.enum(["online", "maintenance", "offline"]),
+  status: z.enum(["online", "maintenance", "offline", "degraded"]),
+  offlineReasonCategory: z.string().trim().max(120).nullable().optional(),
+  offlineReasonNotes: z.string().trim().max(4000).nullable().optional(),
+  backupRequired: z.boolean().nullable().optional(),
+  backupRequiredReason: z.string().trim().max(2000).nullable().optional(),
+  backupMethod: z.string().trim().min(1).max(120).nullable().optional(),
+  backupScheduleRpo: z.string().trim().max(500).nullable().optional(),
+  storageLocationTarget: z.string().trim().max(500).nullable().optional(),
+  backupRetention: z.string().trim().max(500).nullable().optional(),
+  lastBackupNote: z.string().trim().max(2000).nullable().optional(),
+  criticalityRating: z.string().trim().min(1).max(40).nullable().optional(),
+  criticalityRationale: z.string().trim().max(4000).nullable().optional(),
+  rto: z.string().trim().max(120).nullable().optional(),
+  rpo: z.string().trim().max(120).nullable().optional(),
 }).omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertServer = z.infer<typeof insertServerSchema>;
+export const insertServerPortServiceSchema = createInsertSchema(serverPortServices, {
+  port: z.number().int().min(1).max(65535),
+  protocol: z.enum(["tcp", "udp"]),
+  direction: z.enum(["inbound", "outbound"]),
+  serviceApplication: z.string().trim().min(1).max(255),
+  allowedSourceZone: z.string().trim().max(255).nullable().optional(),
+  notes: z.string().trim().max(2000).nullable().optional(),
+}).omit({ id: true, serverId: true, createdAt: true, updatedAt: true });
+export type InsertServerPortService = z.infer<typeof insertServerPortServiceSchema>;
 export const insertConfigurationDocumentSchema = createInsertSchema(configurationDocuments, {
   documentType: z.string().trim().min(1).max(120),
   version: z.number().int().positive(),

@@ -16,7 +16,9 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { useLanguage } from "@/hooks/use-language";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { canToggleBuiltinDropdownAvailability } from "@shared/builtin-dropdowns";
 
 const categories = [
   { value: "assetCategory", label: "Asset Categories", group: "Asset governance" },
@@ -36,6 +38,9 @@ const categories = [
   { value: "service_category", label: "Service Catalog Category", group: "Service & configuration" },
   { value: "os_platform", label: "Operating System Platform", group: "Service & configuration" },
   { value: "server_purpose", label: "Server Purpose / Role", group: "Service & configuration" },
+  { value: "infrastructure_ci_type", label: "Infrastructure CI Type", group: "Service & configuration" },
+  { value: "offline_reason_category", label: "Server Offline Reason", group: "Service & configuration" },
+  { value: "server_backup_method", label: "Server Backup Method", group: "Service & configuration" },
   { value: "configuration_document_type", label: "Configuration Document Type", group: "Service & configuration" },
   { value: "ticketCategory", label: "Ticket Category", group: "Service & configuration" },
   { value: "criticality", label: "Criticality", group: "Risk & compliance" },
@@ -71,6 +76,7 @@ type ManagedDropdownOption = DropdownOption & { isSystem?: boolean; description?
 
 export default function DropdownManagement() {
   const { toast } = useToast();
+  const { t } = useLanguage();
   const [selectedCategory, setSelectedCategory] = useState("assetCategory");
   const [groupSearch, setGroupSearch] = useState("");
   const [search, setSearch] = useState("");
@@ -115,6 +121,7 @@ export default function DropdownManagement() {
   }, [options]);
   const currentGroup = categories.find(category => category.value === selectedCategory);
   const categoryLabels = new Map(assetCategories.map(category => [category.value, category.label]));
+  const canToggleSystemOptions = canToggleBuiltinDropdownAvailability(selectedCategory);
 
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/dropdowns/options"] });
@@ -223,7 +230,7 @@ export default function DropdownManagement() {
             <CardContent className="max-h-[28rem] space-y-1 overflow-y-auto pt-0">
               {filteredGroups.map((category, index) => (
                 <div key={category.value}>
-                  {(index === 0 || filteredGroups[index - 1].group !== category.group) && <p className="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{category.group}</p>}
+                  {(index === 0 || filteredGroups[index - 1].group !== category.group) && <p className="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{t(category.group)}</p>}
                   <button
                     type="button"
                     onClick={() => { setSelectedCategory(category.value); setSearch(""); }}
@@ -231,7 +238,7 @@ export default function DropdownManagement() {
                     data-testid={`group-${category.value}`}
                     className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-start text-sm transition-colors ${selectedCategory === category.value ? "bg-primary/10 font-medium text-primary" : "text-foreground hover:bg-muted"}`}
                   >
-                    <span>{category.label}</span>
+                    <span>{t(category.label)}</span>
                     {selectedCategory === category.value && <span className="h-1.5 w-1.5 rounded-full bg-primary" />}
                   </button>
                 </div>
@@ -244,13 +251,13 @@ export default function DropdownManagement() {
             <CardHeader className="gap-4 border-b sm:flex-row sm:items-start sm:justify-between">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <CardTitle className="text-lg">{currentGroup?.label}</CardTitle>
+                  <CardTitle className="text-lg">{currentGroup ? t(currentGroup.label) : ""}</CardTitle>
                   <Badge variant="outline" className="font-mono text-[11px]">{selectedCategory}</Badge>
                 </div>
                 <p className="mt-1 text-sm text-muted-foreground">{options.length} configured {options.length === 1 ? "value" : "values"} · includes inactive entries</p>
                 {selectedCategory === "assetType" && <p className="mt-2 text-xs text-muted-foreground">Types can be assigned to a parent asset category. Unlinked legacy values remain available.</p>}
               </div>
-              <Button onClick={openNew} className="shrink-0" data-testid="button-add-option"><Plus className="me-2 h-4 w-4" />Add to {currentGroup?.label}</Button>
+              <Button onClick={openNew} className="shrink-0" data-testid="button-add-option"><Plus className="me-2 h-4 w-4" />{t("Add to")} {currentGroup ? t(currentGroup.label) : ""}</Button>
             </CardHeader>
             <CardContent className="space-y-4 pt-5">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -304,7 +311,9 @@ export default function DropdownManagement() {
                   </TableBody>
                 </Table>
               </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">Built-in and in-use values are protected from deletion and deactivation. Their label, description, and display order can still be maintained.</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">{t(canToggleSystemOptions
+                ? "Built-in identities cannot be renamed or deleted. Unused infrastructure options can be disabled; options referenced by records or history remain protected."
+                : "Built-in and in-use values are protected from deletion and deactivation. Their label, description, and display order can still be maintained.")}</p>
             </CardContent>
           </Card>
         </section>
@@ -313,27 +322,29 @@ export default function DropdownManagement() {
       <Dialog open={dialogOpen} onOpenChange={open => { setDialogOpen(open); if (!open) setEditing(null); }}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg" aria-describedby="option-dialog-description" data-testid="dialog-add-option">
           <DialogHeader>
-            <DialogTitle>{editing ? "Edit reference value" : `Add to ${currentGroup?.label}`}</DialogTitle>
-            <DialogDescription id="option-dialog-description">Maintain the stable value and the label administrators see in this workspace.</DialogDescription>
+            <DialogTitle>{editing ? t("Edit reference value") : `${t("Add to")} ${currentGroup ? t(currentGroup.label) : ""}`}</DialogTitle>
+            <DialogDescription id="option-dialog-description">{t("Maintain the stable value and the label administrators see in this workspace.")}</DialogDescription>
           </DialogHeader>
-          {editing?.isSystem && <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Built-in protection is managed by the system. This entry cannot be deactivated, deleted, or moved to another value or parent.</div>}
+          {editing?.isSystem && <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">{t(canToggleBuiltinDropdownAvailability(editing.category)
+            ? "The built-in value and category cannot be renamed or deleted. You can disable it only when no server record or history refers to it."
+            : "Built-in protection is managed by the system. This entry cannot be deactivated, deleted, or moved to another value or parent.")}</div>}
           <Form {...form}>
             <form onSubmit={form.handleSubmit(submit)} className="space-y-4">
-              <FormField control={form.control} name="value" render={({ field }) => <FormItem><FormLabel>Value</FormLabel><FormControl><Input {...field} disabled={!!editing?.isSystem} placeholder="Stable code, e.g. laptop" data-testid="input-value" /></FormControl><FormMessage /></FormItem>} />
-              <FormField control={form.control} name="label" render={({ field }) => <FormItem><FormLabel>Display label</FormLabel><FormControl><Input {...field} placeholder="Name shown in forms" data-testid="input-label" /></FormControl><FormMessage /></FormItem>} />
-              {selectedCategory === "assetType" && <FormField control={form.control} name="parentValue" render={({ field }) => <FormItem><FormLabel>Parent asset category</FormLabel><FormControl><SearchableCombobox
+              <FormField control={form.control} name="value" render={({ field }) => <FormItem><FormLabel>{t("Value")}</FormLabel><FormControl><Input {...field} disabled={!!editing?.isSystem} placeholder={t("Stable code, e.g. laptop")} data-testid="input-value" /></FormControl><FormMessage /></FormItem>} />
+              <FormField control={form.control} name="label" render={({ field }) => <FormItem><FormLabel>{t("Display label")}</FormLabel><FormControl><Input {...field} placeholder={t("Name shown in forms")} data-testid="input-label" /></FormControl><FormMessage /></FormItem>} />
+              {selectedCategory === "assetType" && <FormField control={form.control} name="parentValue" render={({ field }) => <FormItem><FormLabel>{t("Parent asset category")}</FormLabel><FormControl><SearchableCombobox
                 options={assetCategories.map(category => ({ value: category.value, label: category.label, description: category.description ?? undefined }))}
-                value={field.value ?? ""} onChange={field.onChange} placeholder="Unlinked legacy type" searchPlaceholder="Search asset categories…" ariaLabel="Parent asset category"
+                 value={field.value ?? ""} onChange={field.onChange} placeholder={t("Unlinked legacy type")} searchPlaceholder={t("Search asset categories…")} ariaLabel={t("Parent asset category")}
                 disabled={!!editing?.isSystem}
-              /></FormControl><p className="text-xs text-muted-foreground">New types require a parent category. Existing unlinked legacy types remain supported.</p><FormMessage /></FormItem>} />}
-              <FormField control={form.control} name="description" render={({ field }) => <FormItem><FormLabel>Description / scope note <span className="font-normal text-muted-foreground">(optional)</span></FormLabel><FormControl><Textarea {...field} value={field.value ?? ""} rows={3} placeholder="Clarify when this value should be used." /></FormControl><FormMessage /></FormItem>} />
+               /></FormControl><p className="text-xs text-muted-foreground">{t("New types require a parent category. Existing unlinked legacy types remain supported.")}</p><FormMessage /></FormItem>} />}
+              <FormField control={form.control} name="description" render={({ field }) => <FormItem><FormLabel>{t("Description / scope note")} <span className="font-normal text-muted-foreground">({t("optional")})</span></FormLabel><FormControl><Textarea {...field} value={field.value ?? ""} rows={3} placeholder={t("Clarify when this value should be used.")} /></FormControl><FormMessage /></FormItem>} />
               <div className="grid grid-cols-[1fr_auto] items-center gap-4">
-                <FormField control={form.control} name="displayOrder" render={({ field }) => <FormItem><FormLabel>Display order</FormLabel><FormControl><Input type="number" min="0" step="1" value={field.value} onChange={event => field.onChange(Number(event.target.value))} /></FormControl><FormMessage /></FormItem>} />
-                <FormField control={form.control} name="isActive" render={({ field }) => <FormItem className="flex items-center gap-3 pt-7"><FormControl><Switch checked={field.value} onCheckedChange={field.onChange} disabled={!!editing?.isSystem && !!editing.isActive} /></FormControl><FormLabel className="!mt-0">Active</FormLabel></FormItem>} />
+                <FormField control={form.control} name="displayOrder" render={({ field }) => <FormItem><FormLabel>{t("Display order")}</FormLabel><FormControl><Input type="number" min="0" step="1" value={field.value} onChange={event => field.onChange(Number(event.target.value))} /></FormControl><FormMessage /></FormItem>} />
+                <FormField control={form.control} name="isActive" render={({ field }) => <FormItem className="flex items-center gap-3 pt-7"><FormControl><Switch checked={field.value} onCheckedChange={field.onChange} disabled={!!editing?.isSystem && !!editing.isActive && !canToggleBuiltinDropdownAvailability(editing.category)} /></FormControl><FormLabel className="!mt-0">{t("Active")}</FormLabel></FormItem>} />
               </div>
               <DialogFooter className="pt-2">
-                <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
-                <Button type="submit" disabled={busy}>{busy ? "Saving…" : editing ? "Save changes" : "Add value"}</Button>
+                <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>{t("Cancel")}</Button>
+                <Button type="submit" disabled={busy}>{busy ? t("Saving…") : editing ? t("Save changes") : t("Add value")}</Button>
               </DialogFooter>
             </form>
           </Form>

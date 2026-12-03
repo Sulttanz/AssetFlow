@@ -1,3 +1,6 @@
+import { STANDARD_SERVER_PURPOSES } from "./server-purpose";
+import { normalizeLookupKey } from "./dropdown-utils";
+
 /** Stable value keys are persisted by domain records. Never rename them to improve a label. */
 export interface BuiltinDropdown {
   category: string;
@@ -7,6 +10,14 @@ export interface BuiltinDropdown {
   description?: string;
   parentValue?: string;
 }
+
+const BUILTIN_AVAILABILITY_TOGGLE_CATEGORIES = new Set([
+  "os_platform", "server_purpose", "infrastructure_ci_type", "offline_reason_category",
+  "server_backup_method",
+]);
+
+export const canToggleBuiltinDropdownAvailability = (category: string) =>
+  BUILTIN_AVAILABILITY_TOGGLE_CATEGORIES.has(normalizeLookupKey(category));
 
 const group = (category: string, values: Array<string | [string, string]>): BuiltinDropdown[] =>
   values.map((entry, displayOrder) => ({
@@ -68,6 +79,22 @@ export const BUILTIN_DROPDOWNS: BuiltinDropdown[] = [
   ...group("asset_condition", ["New", "Excellent", "Fair", "Needs Repair"]),
   ...group("application_category", [["business", "Business"], ["finance", "Finance"], ["collaboration", "Collaboration"], ["security", "Security"], ["infrastructure", "Infrastructure"], ["customer_service", "Customer Service"]]),
   ...group("os_platform", [["windows_server", "Windows Server"], ["ubuntu_server", "Ubuntu Server"], ["red_hat_enterprise_linux", "Red Hat Enterprise Linux"], ["debian", "Debian"], ["vmware_esxi", "VMware ESXi"], ["azure_linux", "Azure Linux"]]),
+  ...group("server_purpose", [["unspecified", "Unspecified"], ...STANDARD_SERVER_PURPOSES.map(option => [option.value, option.label] as [string, string])]),
+  ...group("infrastructure_ci_type", [
+    ["physical_host", "Physical Host"], ["virtual_machine", "Virtual Machine"], ["cloud_instance", "Cloud Instance"],
+    ["firewall", "Firewall"], ["core_switch", "Core Switch"], ["access_switch", "Access Switch"],
+    ["access_point", "Access Point"], ["nvr", "NVR"], ["pbx", "PBX"], ["ups", "UPS"],
+    ["workstation", "Workstation"], ["other", "Other"],
+  ]),
+  ...group("offline_reason_category", [
+    ["planned_maintenance", "Planned Maintenance"], ["hardware_failure", "Hardware Failure"],
+    ["power_ups_outage", "Power / UPS Outage"], ["network_storage_issue", "Network / Storage Issue"],
+    ["decommissioned", "Decommissioned"], ["other", "Other"],
+  ]),
+  ...group("server_backup_method", [
+    ["agent_image", "Agent / Image"], ["hypervisor_snapshot", "Hypervisor Snapshot"],
+    ["database_dump", "Database Dump"], ["file_sync", "File / Sync"], ["none", "None"],
+  ]),
   ...group("configuration_document_type", [["architecture", "Architecture"], ["runbook", "Runbook"], ["network_diagram", "Network Diagram"], ["configuration", "Configuration"], ["backup", "Backup"], ["license", "License"], ["security_assessment", "Security Assessment"], ["other", "Other"]]),
   ...group("vendor_category", ["Hardware Supplier", "Software Vendor", "Telecom/ISP", "Cloud Provider", "Managed Services"]),
   ...group("contract_type", ["SLA Support", "Software License", "Hardware Warranty", "ISP Link"]),

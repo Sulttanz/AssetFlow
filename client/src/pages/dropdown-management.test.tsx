@@ -17,6 +17,8 @@ vi.mock("@tanstack/react-query", async original => ({
           { id: "laptop", value: "laptop", label: "Laptop", category: "assetType", parentValue: "End-User Computing", isSystem: true, isActive: true, description: "Portable employee computers" },
           { id: "kiosk", value: "kiosk", label: "Custom kiosk", category: "assetType", parentValue: null, isSystem: false, isActive: true, description: "Reception terminals" },
         ]
+        : group === "server_purpose"
+          ? [{ id: "database-purpose", value: "database", label: "Database", category: "server_purpose", isSystem: true, isActive: true }]
         : [] };
   },
 }));
@@ -71,5 +73,13 @@ describe("governed Dropdown Management", () => {
     expect((screen.getByTestId("input-value") as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByTestId("input-label") as HTMLInputElement).disabled).toBe(false);
     expect((screen.getByRole("combobox", { name: "Parent asset category" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows seeded server purposes and allows safe availability management", () => {
+    render(<DropdownManagement />);
+    fireEvent.click(screen.getByTestId("group-server_purpose"));
+    expect(screen.getByText("Database")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Database" }));
+    expect((screen.getByRole("switch", { name: "Active" }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

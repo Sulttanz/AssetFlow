@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { eq, getTableColumns, getTableName, is } from "drizzle-orm";
+import { eq, getTableColumns, getTableName, is, sql } from "drizzle-orm";
 import { PgTable } from "drizzle-orm/pg-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as schema from "@shared/schema";
@@ -26,6 +26,10 @@ describe("built-in reference-data definitions", () => {
     }
     expect(BUILTIN_DROPDOWNS.filter(row => row.category === "status").map(row => row.value))
       .toEqual(["available", "assigned", "maintenance", "reserved", "retired", "disposed", "lost"]);
+    expect(BUILTIN_DROPDOWNS.filter(row => row.category === "server_purpose").map(row => row.value))
+      .toEqual(["unspecified", "database", "application", "file", "proxy", "monitoring", "backup", "other", "soc"]);
+    expect(BUILTIN_DROPDOWNS.filter(row => row.category === "infrastructure_ci_type").map(row => row.value))
+      .toEqual(["physical_host", "virtual_machine", "cloud_instance", "firewall", "core_switch", "access_switch", "access_point", "nvr", "pbx", "ups", "workstation", "other"]);
   });
 
   it("checks only real schema tables and columns for in-use protection", () => {
@@ -124,6 +128,30 @@ describe.runIf(integrationEnabled)("built-in defaults and guards in isolated Pos
       .toMatchObject({ isSystem: true, isActive: null, label: "Legacy unavailable reservation" });
     expect(await mutateGovernedDropdown(database, legacyNull.id, { label: "Presentation only" }))
       .toMatchObject({ isSystem: true, isActive: null });
+  });
+
+  it("synchronizes infrastructure defaults and permits safe availability changes", async () => {
+    await ensureBuiltinDropdowns(database);
+    const purposes = await database.select().from(schema.dropdownOptions)
+      .where(sql`lower(btrim(${schema.dropdownOptions.category})) = 'server_purpose'`);
+    expect(purposes.map(row => row.value)).toContain("soc");
+    expect(purposes.map(row => row.value)).toContain("unspecified");
+    expect(new Set(purposes.map(row => dropdownIdentity(row.category, row.value))).size).toBe(purposes.length);
+
+    const [soc] = purposes.filter(row => row.value === "soc");
+    expect(await mutateGovernedDropdown(database, soc.id, { isActive: false })).toMatchObject({ isActive: false });
+    await ensureBuiltinDropdowns(database);
+    expect((await database.select().from(schema.dropdownOptions).where(eq(schema.dropdownOptions.id, soc.id)))[0].isActive).toBe(false);
+    expect(await mutateGovernedDropdown(database, soc.id, { isActive: true })).toMatchObject({ isActive: true });
+
+    const [databasePurpose] = purposes.filter(row => row.value === "database");
+    const [server] = await database.insert(schema.servers).values({
+      hostname: `dropdown-reference-${randomUUID()}`, osPlatform: "test", environment: "production",
+      purpose: databasePurpose.value,
+    }).returning();
+    await expect(mutateGovernedDropdown(database, databasePurpose.id, { isActive: false })).rejects.toThrow(/in use/);
+    expect((await database.select().from(schema.servers).where(eq(schema.servers.id, server.id)))[0].purpose)
+      .toBe(databasePurpose.value);
   });
 
   it("blocks built-in deletion, renaming, reparenting, and deactivation but permits presentation edits", async () => {

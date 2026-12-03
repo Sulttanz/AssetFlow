@@ -7,6 +7,7 @@ export const STANDARD_SERVER_PURPOSES = [
   { value: "monitoring", label: "Monitoring" },
   { value: "backup", label: "Backup" },
   { value: "other", label: "Other" },
+  { value: "soc", label: "SOC" },
 ] as const;
 
 export type StandardServerPurpose = typeof STANDARD_SERVER_PURPOSES[number]["value"];
