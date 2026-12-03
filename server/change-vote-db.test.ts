@@ -1062,6 +1062,73 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("preserves the submission time when a draft update commits after submission", async () => {
+    const userId = randomUUID();
+    const changeId = randomUUID();
+    const previousSubmission = new Date("2025-01-01T00:00:00.000Z");
+
+    await db.insert(users).values({
+      id: userId, username: `manager-${userId}`, email: `${userId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Concurrent status update",
+      type: "standard", status: "rejected", risk: "low", submittedAt: previousSubmission,
+    });
+
+    const update = (body: Record<string, unknown>) => fetch(`${baseUrl}/api/changes/${changeId}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-test-user": userId },
+      body: JSON.stringify(body),
+    });
+
+    let operationCount = 0;
+    let releaseBothOperations!: () => void;
+    const bothOperationsStarted = new Promise<void>(resolve => { releaseBothOperations = resolve; });
+    let releaseSecond!: () => void;
+    const firstCommitted = new Promise<void>(resolve => { releaseSecond = resolve; });
+    const originalUpdate = storage.updateChangeWithCabStatusGuard.bind(storage);
+    const updateSpy = vi.spyOn(storage, "updateChangeWithCabStatusGuard").mockImplementation(async (...args) => {
+      const operation = ++operationCount;
+      if (operation === 2) releaseBothOperations();
+      await bothOperationsStarted;
+      if (operation === 2) await firstCommitted;
+
+      try {
+        return await originalUpdate(...args);
+      } finally {
+        if (operation === 1) releaseSecond();
+      }
+    });
+
+    try {
+      const responses = await Promise.all([
+        update({ status: "submitted" }),
+      // Simulate a stale form submitting its old lifecycle timestamp.
+      update({ status: "draft", submittedAt: previousSubmission.toISOString() }),
+      ]);
+      expect(responses.map(response => response.status)).toEqual([200, 200]);
+      const responseChanges = await Promise.all(
+        responses.map(response => response.json() as Promise<{ status: string; submittedAt: string }>),
+      );
+
+      expect(responseChanges[0].status).toBe("submitted");
+      expect(new Date(responseChanges[0].submittedAt).getTime()).toBeGreaterThan(previousSubmission.getTime());
+      expect(responseChanges[1]).toMatchObject({
+        status: "draft",
+        submittedAt: responseChanges[0].submittedAt,
+      });
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange.status).toBe("draft");
+      expect(savedChange.submittedAt?.getTime()).toBe(new Date(responseChanges[0].submittedAt).getTime());
+    } finally {
+      updateSpy.mockRestore();
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, userId));
+    }
+  }, 15_000);
+
   it.each([
     { scenario: "without a client timestamp", submittedAt: undefined },
     { scenario: "ignoring a backdated client timestamp", submittedAt: "2000-01-01T00:00:00.000Z" },

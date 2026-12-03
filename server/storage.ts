@@ -5036,8 +5036,13 @@ export class DatabaseStorage implements IStorage {
       const resultingStatus = guardedChange.status ?? change.status ?? current.status;
       if (resultingStatus === "submitted" && current.status === "submitted") {
         guardedChange = { ...guardedChange, submittedAt: current.submittedAt };
-      } else if (resultingStatus === "submitted" && change.submittedAt === undefined) {
+      } else if (resultingStatus === "submitted") {
         guardedChange = { ...guardedChange, submittedAt: new Date() };
+      } else {
+        // submittedAt is lifecycle data, not an editable form field. Keep the
+        // value read under this row lock so a stale status update cannot reset
+        // a submission that committed while the request was in flight.
+        guardedChange = { ...guardedChange, submittedAt: current.submittedAt };
       }
       if ((resultingStatus === "approved" || resultingStatus === "in_progress") && effectiveCabRequired) {
         approvals ??= await tx.select({ decision: changeApprovals.decision })
