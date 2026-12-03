@@ -4888,9 +4888,10 @@ export class DatabaseStorage implements IStorage {
     },
   ) {
     return db.transaction(async tx => {
-      // CAB votes lock this same parent row before changing a decision. Locking
-      // it here makes the status check and write observe one authoritative vote
-      // state, rather than the route's potentially stale preflight read.
+      // CAB votes and competing guarded updates serialize on this parent row.
+      // Each risk/type escalation must derive its resulting fields, history
+      // append, and review version from the latest committed change, not the
+      // route's potentially stale preflight read.
       const [current] = await tx.select({
         status: changes.status,
         cabRequired: changes.cabRequired,

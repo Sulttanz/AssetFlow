@@ -315,6 +315,124 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("retains both risk and type escalations when their PostgreSQL transactions race", async () => {
+    const managerId = randomUUID();
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    const decidedAt = new Date("2026-11-01T12:00:00.000Z");
+    await db.insert(users).values([
+      {
+        id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Manager",
+      },
+      {
+        id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Approver",
+      },
+    ]);
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Concurrent risk and type escalations",
+      type: "standard", risk: "low", status: "submitted", cabRequired: true,
+      cabReviewVersion: 1,
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId, changeId, approverId, originalApproverId: approverId,
+      approverLabel: "CAB Approver", decision: "approved",
+      comments: "Approved before escalation", decidedAt, reviewVersion: 1,
+    });
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const blocker = await appPool.connect();
+    const requests: Promise<Response>[] = [];
+    let transactionOpen = false;
+    try {
+      await blocker.query("BEGIN");
+      transactionOpen = true;
+      const locked = await blocker.query(
+        'SELECT id FROM "changes" WHERE id = $1 FOR UPDATE',
+        [changeId],
+      );
+      expect(locked.rowCount).toBe(1);
+
+      const escalate = (update: { risk?: string; type?: string }) => fetch(`${baseUrl}/api/changes/${changeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": managerId },
+        body: JSON.stringify(update),
+      });
+      requests.push(escalate({ risk: "high" }), escalate({ type: "emergency" }));
+
+      // Ensure both requests reached PostgreSQL's parent-row lock before
+      // releasing it; Promise.all alone would not prove a real transaction race.
+      await vi.waitFor(async () => {
+        const result = await appPool.query<{ waiting: number }>(`
+          SELECT COUNT(*)::int AS waiting
+          FROM pg_stat_activity AS activity
+          WHERE activity.datname = current_database()
+            AND activity.state = 'active'
+            AND activity.wait_event_type = 'Lock'
+            AND activity.query ILIKE '%FOR UPDATE%'
+            AND activity.query ILIKE '%"changes"%'
+            AND EXISTS (
+              SELECT 1 FROM pg_locks
+              WHERE pid = activity.pid AND relation = $1::regclass
+            )
+        `, [`"${schema}".changes`]);
+        expect(result.rows[0].waiting).toBe(2);
+      }, { timeout: 5_000, interval: 10 });
+
+      await blocker.query("COMMIT");
+      transactionOpen = false;
+      const responses = await Promise.all(requests);
+      expect(responses.map(response => response.status)).toEqual([200, 200]);
+      const bodies = await Promise.all(responses.map(response => response.json()));
+      expect(bodies.map((body: { cabReviewVersion: number }) => body.cabReviewVersion).sort())
+        .toEqual([2, 3]);
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange).toMatchObject({
+        type: "emergency", risk: "high", status: "submitted", cabRequired: true,
+        cabReviewVersion: 3, approvedAt: null,
+      });
+      expect(savedChange.cabEscalationHistory).toHaveLength(2);
+      const [firstEscalation, secondEscalation] = savedChange.cabEscalationHistory;
+      expect(firstEscalation).toMatchObject({
+        previousRisk: "low", previousType: "standard",
+        previousReviewVersion: 1, reviewVersion: 2,
+      });
+      expect(
+        (firstEscalation.resultingRisk === "high" && firstEscalation.resultingType === "standard") ||
+        (firstEscalation.resultingRisk === "low" && firstEscalation.resultingType === "emergency"),
+      ).toBe(true);
+      expect(secondEscalation).toMatchObject({
+        previousRisk: firstEscalation.resultingRisk,
+        previousType: firstEscalation.resultingType,
+        resultingRisk: "high", resultingType: "emergency",
+        previousReviewVersion: 2, reviewVersion: 3,
+      });
+
+      const [savedApproval] = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.id, approvalId));
+      expect(savedApproval).toMatchObject({
+        decision: "pending", comments: null, decidedAt: null, reviewVersion: 3,
+      });
+      expect(savedApproval.decisionHistory).toEqual([
+        expect.objectContaining({
+          decision: "approved", comments: "Approved before escalation",
+          decidedAt: decidedAt.toISOString(), reviewVersion: 1,
+          supersededAt: expect.any(String),
+        }),
+      ]);
+    } finally {
+      if (transactionOpen) await blocker.query("ROLLBACK");
+      blocker.release();
+      await Promise.allSettled(requests);
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+  }, 15_000);
+
   it.each([
     ["create", "server"],
     ["create", "asset"],
