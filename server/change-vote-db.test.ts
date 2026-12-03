@@ -1113,6 +1113,77 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it.each([0, 1])(
+    "removes a submitted project change when reviewer setup fails after %i saved approvals",
+    async savedApprovalCount => {
+      const requesterId = randomUUID();
+      const approverIds = [randomUUID(), randomUUID()];
+      const projectId = randomUUID();
+      await db.insert(users).values([requesterId, ...approverIds].map(id => ({
+        id, username: `project-review-${id}`, email: `${id}@example.invalid`,
+        password: "test-only", firstName: "Project", lastName: "Reviewer",
+      })));
+      const [endUserRole] = await db.select({ id: roles.id }).from(roles).where(eq(roles.name, "end_user"));
+      const [adminRole] = await db.select({ id: roles.id }).from(roles).where(eq(roles.name, "system_admin"));
+      expect(endUserRole).toBeDefined();
+      expect(adminRole).toBeDefined();
+      await db.insert(userRoles).values([
+        { userId: requesterId, roleId: endUserRole!.id },
+        ...approverIds.map(userId => ({ userId, roleId: adminRole!.id })),
+      ]);
+      await db.insert(projects).values({
+        id: projectId, name: `Failed reviewer setup ${projectId}`, title: "Failed reviewer setup",
+      });
+      await db.insert(projectTeamMembers).values({ projectId, userId: requesterId });
+
+      let createdChangeId: string | undefined;
+      let failureInjected = false;
+      const savedApprovalIds: string[] = [];
+      const originalAssignment = storage.createChangeApproval.bind(storage);
+      const assignmentSpy = vi.spyOn(storage, "createChangeApproval").mockImplementation(async approval => {
+        createdChangeId = approval.changeId;
+        // Reach real persisted state before injecting the setup failure.
+        const [submittedChange] = await db.select().from(changes).where(eq(changes.id, approval.changeId));
+        expect(submittedChange).toMatchObject({
+          projectId, requestedById: requesterId, status: "submitted", cabRequired: true,
+        });
+        const existingApprovals = await db.select().from(changeApprovals)
+          .where(eq(changeApprovals.changeId, approval.changeId));
+        expect(existingApprovals).toHaveLength(savedApprovalIds.length);
+        if (savedApprovalIds.length === savedApprovalCount) {
+          failureInjected = true;
+          throw new Error("Simulated project reviewer setup failure");
+        }
+        const saved = await originalAssignment(approval);
+        expect(saved.decision).toBe("pending");
+        savedApprovalIds.push(saved.id);
+        return saved;
+      });
+
+      try {
+        const response = await fetch(`${baseUrl}/api/changes`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-test-user": requesterId },
+          body: JSON.stringify({
+            title: "Project change with failed reviewer setup", type: "standard", risk: "low", projectId,
+          }),
+        });
+        expect(response.status).toBe(500);
+        expect(await response.json()).toMatchObject({ message: "Failed to create change" });
+        expect(failureInjected).toBe(true);
+        expect(assignmentSpy).toHaveBeenCalledTimes(savedApprovalCount + 1);
+        expect(savedApprovalIds).toHaveLength(savedApprovalCount);
+        expect(createdChangeId).toBeDefined();
+        expect(await db.select().from(changes).where(eq(changes.id, createdChangeId!))).toEqual([]);
+        expect(await db.select().from(changes).where(eq(changes.projectId, projectId))).toEqual([]);
+        expect(await db.select().from(changeApprovals)
+          .where(eq(changeApprovals.changeId, createdChangeId!))).toEqual([]);
+      } finally {
+        assignmentSpy.mockRestore();
+      }
+    },
+  );
+
   it.each([
     { status: "approved", timestamp: "approvedAt" },
     { status: "in_progress", timestamp: "actualStart" },
