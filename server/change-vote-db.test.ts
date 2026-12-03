@@ -4185,7 +4185,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
   });
 
   it.each(["approved", "in_progress"] as const)(
-    "blocks a manual %s transition while a disabled approver's vote is pending",
+    "blocks a manual %s transition while a disabled approver's vote has no decision",
     async status => {
       const managerId = randomUUID();
       const approverId = randomUUID();
@@ -4203,13 +4203,15 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       });
       await db.insert(changeApprovals).values({
         id: approvalId, changeId, approverId, originalApproverId: approverId,
-        approverLabel: "CAB Approver", decision: "pending",
+        approverLabel: "CAB Approver", decision: null,
       });
 
       const disabledApprover = await storage.updateUser(approverId, { isActive: false });
       expect(disabledApprover?.isActive).toBe(false);
-      const [pendingBefore] = await db.select().from(changeApprovals)
+      const [changeBefore] = await db.select().from(changes).where(eq(changes.id, changeId));
+      const [approvalBefore] = await db.select().from(changeApprovals)
         .where(eq(changeApprovals.id, approvalId));
+      expect(approvalBefore.decision).toBeNull();
       const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
       const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
 
@@ -4223,10 +4225,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         expect(await response.json()).toMatchObject({ code: "CAB_PENDING" });
 
         const [unchangedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
-        expect(unchangedChange).toMatchObject({ status: "submitted", approvedAt: null });
+        expect(unchangedChange).toEqual(changeBefore);
         const [unchangedApproval] = await db.select().from(changeApprovals)
           .where(eq(changeApprovals.id, approvalId));
-        expect(unchangedApproval).toEqual(pendingBefore);
+        expect(unchangedApproval).toEqual(approvalBefore);
       } finally {
         permissionSpy.mockRestore();
         auditSpy.mockRestore();
