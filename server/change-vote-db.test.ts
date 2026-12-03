@@ -3825,6 +3825,103 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     },
   );
 
+  it("releases waiting CAB votes when account deactivation rolls back", async () => {
+    const approverId = randomUUID();
+    const changeIds = [randomUUID(), randomUUID()];
+    const approvalIds = changeIds.map(() => randomUUID());
+    await db.insert(users).values({
+      id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+      password: "test-only", firstName: "CAB", lastName: "Approver",
+    });
+    await db.insert(changes).values(changeIds.map((id, index) => ({
+      id, changeNumber: `TEST-${id}`, title: `Deactivation rollback CAB vote ${index + 1}`,
+      status: "submitted", cabRequired: true,
+    })));
+    await db.insert(changeApprovals).values(changeIds.map((changeId, index) => ({
+      id: approvalIds[index], changeId, approverId, originalApproverId: approverId,
+      approverLabel: "CAB Approver", decision: "pending",
+    })));
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions")
+      .mockResolvedValue(["change_approve", "change_manage", "ticket_view_all"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const castVote = (index: number) => fetch(
+      `${baseUrl}/api/changes/${changeIds[index]}/approvals/${approvalIds[index]}`,
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": approverId },
+        body: JSON.stringify({ decision: "approved" }),
+      },
+    );
+    const deactivationClient = await appPool.connect();
+    const inFlightVotes: Promise<Response>[] = [];
+    let transactionOpen = false;
+
+    try {
+      await deactivationClient.query("BEGIN");
+      transactionOpen = true;
+      await deactivationClient.query(
+        'UPDATE "users" SET "is_active" = FALSE WHERE "id" = $1',
+        [approverId],
+      );
+
+      inFlightVotes.push(castVote(0), castVote(1));
+      const lockWaitDeadline = Date.now() + 5_000;
+      let waitingVoteCount = 0;
+      while (Date.now() < lockWaitDeadline) {
+        const result = await appPool.query<{ waiting: string }>(`
+          SELECT COUNT(*)::text AS waiting
+          FROM pg_stat_activity
+          WHERE wait_event_type = 'Lock'
+            AND state = 'active'
+            AND query ILIKE '%FOR UPDATE%'
+            AND query ILIKE '%users%'
+        `);
+        waitingVoteCount = Number(result.rows[0]?.waiting ?? 0);
+        if (waitingVoteCount >= 2) break;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(waitingVoteCount).toBeGreaterThanOrEqual(2);
+
+      await deactivationClient.query("ROLLBACK");
+      transactionOpen = false;
+      const voteResponses = await Promise.all(inFlightVotes);
+      expect(voteResponses.map(response => response.status)).toEqual([200, 200]);
+    } catch (error) {
+      if (transactionOpen) {
+        await deactivationClient.query("ROLLBACK");
+        transactionOpen = false;
+      }
+      await Promise.allSettled(inFlightVotes);
+      throw error;
+    } finally {
+      if (transactionOpen) await deactivationClient.query("ROLLBACK");
+      deactivationClient.release();
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+
+    const [savedUser] = await db.select().from(users).where(eq(users.id, approverId));
+    expect(savedUser.isActive).toBe(true);
+
+    const savedApprovals = await Promise.all(approvalIds.map(async id => {
+      const [approval] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, id));
+      return approval;
+    }));
+    for (const approval of savedApprovals) {
+      expect(approval).toMatchObject({ decision: "approved", approverId, removedAt: null });
+      expect(approval.decidedAt).toBeInstanceOf(Date);
+    }
+
+    const savedChanges = await Promise.all(changeIds.map(async id => {
+      const [change] = await db.select().from(changes).where(eq(changes.id, id));
+      return change;
+    }));
+    for (const change of savedChanges) {
+      expect(change).toMatchObject({ status: "approved" });
+      expect(change.approvedAt).toBeInstanceOf(Date);
+    }
+  }, 15_000);
+
   it("does not commit a CAB vote after PostgreSQL commits account deletion first", async () => {
     const approverId = randomUUID();
     const changeId = randomUUID();
