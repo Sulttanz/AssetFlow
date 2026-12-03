@@ -5936,6 +5936,142 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     15_000,
   );
 
+  it("rolls back CAB decisions and review history when an escalation transaction fails, then retries", async () => {
+    const managerId = randomUUID();
+    const approverIds = [randomUUID(), randomUUID()];
+    const approvalIds = [randomUUID(), randomUUID()];
+    const changeId = randomUUID();
+    const triggerName = `fail_cab_escalation_${randomUUID().replaceAll("-", "")}`;
+    const functionName = `${triggerName}_fn`;
+    const decidedAt = new Date("2026-11-02T12:00:00.000Z");
+    const priorHistory = {
+      decision: "rejected",
+      comments: "Earlier review record",
+      decidedAt: "2026-10-20T12:00:00.000Z",
+      supersededAt: "2026-10-21T12:00:00.000Z",
+      reviewVersion: 1,
+      reason: "Prior CAB assignment history",
+    };
+    await db.insert(users).values([
+      {
+        id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Manager",
+      },
+      ...approverIds.map(id => ({
+        id, username: `approver-${id}`, email: `${id}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Approver",
+      })),
+    ]);
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Atomic CAB escalation",
+      type: "standard", risk: "medium", status: "approved", cabRequired: true,
+      cabReviewVersion: 2, approvedAt: decidedAt, requestedById: managerId,
+      cabEscalationHistory: [{
+        escalatedAt: "2026-10-21T12:00:00.000Z",
+        actorId: managerId, actorLabel: "CAB Manager",
+        previousRisk: "low", resultingRisk: "medium",
+        previousType: "standard", resultingType: "standard",
+        previousReviewVersion: 1, reviewVersion: 2,
+      }],
+    });
+    await db.insert(changeApprovals).values(approvalIds.map((id, index) => ({
+      id, changeId, approverId: approverIds[index], originalApproverId: approverIds[index],
+      approverLabel: "CAB Approver", decision: "approved",
+      comments: `Approved before escalation ${index + 1}`, decidedAt, reviewVersion: 2,
+      decisionHistory: [priorHistory],
+    })));
+
+    const [changeBefore] = await db.select().from(changes).where(eq(changes.id, changeId));
+    const approvalsBefore = await Promise.all(approvalIds.map(async id =>
+      (await db.select().from(changeApprovals).where(eq(changeApprovals.id, id)))[0],
+    ));
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const escalate = () => fetch(`${baseUrl}/api/changes/${changeId}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-test-user": managerId },
+      body: JSON.stringify({ risk: "high" }),
+    });
+
+    try {
+      await setupPool.query(`
+        CREATE FUNCTION "${schema}"."${functionName}"() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        DECLARE
+          reset_approvals integer;
+        BEGIN
+          IF NEW.id = '${changeId}' AND NEW.risk = 'high' THEN
+            SELECT COUNT(*)::int INTO reset_approvals
+            FROM "${schema}".change_approvals
+            WHERE change_id = '${changeId}'
+              AND removed_at IS NULL
+              AND decision = 'pending'
+              AND review_version = 3
+              AND jsonb_array_length(decision_history) = 2;
+            IF reset_approvals <> 2 THEN
+              RAISE EXCEPTION 'fixture did not reach the post-CAB-reset update';
+            END IF;
+            RAISE EXCEPTION 'fixture escalation transaction failure';
+          END IF;
+          RETURN NEW;
+        END
+        $$
+      `);
+      await setupPool.query(`
+        CREATE TRIGGER "${triggerName}"
+        BEFORE UPDATE OF risk ON "${schema}".changes
+        FOR EACH ROW EXECUTE FUNCTION "${schema}"."${functionName}"()
+      `);
+
+      const failedResponse = await escalate();
+      expect(failedResponse.status).toBe(500);
+      expect(await db.select().from(changes).where(eq(changes.id, changeId)))
+        .toEqual([changeBefore]);
+      const approvalsAfterFailure = await Promise.all(approvalIds.map(async id =>
+        (await db.select().from(changeApprovals).where(eq(changeApprovals.id, id)))[0],
+      ));
+      expect(approvalsAfterFailure).toEqual(approvalsBefore);
+
+      await setupPool.query(`DROP TRIGGER "${triggerName}" ON "${schema}".changes`);
+      const retryResponse = await escalate();
+      expect(retryResponse.status).toBe(200);
+      expect(await retryResponse.json()).toMatchObject({
+        id: changeId, risk: "high", status: "submitted", cabRequired: true,
+        cabReviewVersion: 3, cabReviewReset: true,
+      });
+
+      const [changeAfterRetry] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(changeAfterRetry).toMatchObject({
+        risk: "high", status: "submitted", cabRequired: true,
+        cabReviewVersion: 3, approvedAt: null,
+      });
+      expect(changeAfterRetry.cabEscalationHistory).toHaveLength(2);
+      const approvalsAfterRetry = await Promise.all(approvalIds.map(async id =>
+        (await db.select().from(changeApprovals).where(eq(changeApprovals.id, id)))[0],
+      ));
+      approvalsAfterRetry.forEach((approval, index) => {
+        expect(approval).toMatchObject({
+          decision: "pending", comments: null, decidedAt: null, reviewVersion: 3,
+          decisionHistory: [
+            priorHistory,
+            expect.objectContaining({
+              decision: "approved",
+              comments: `Approved before escalation ${index + 1}`,
+              decidedAt: decidedAt.toISOString(),
+              reviewVersion: 2,
+              supersededAt: expect.any(String),
+            }),
+          ],
+        });
+      });
+    } finally {
+      await setupPool.query(`DROP TRIGGER IF EXISTS "${triggerName}" ON "${schema}".changes`);
+      await setupPool.query(`DROP FUNCTION IF EXISTS "${schema}"."${functionName}"()`);
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+  }, 15_000);
+
   it("starts a fresh CAB review after rejection and requires unanimous new votes", async () => {
     const managerId = randomUUID();
     const approverIds = [randomUUID(), randomUUID()];
