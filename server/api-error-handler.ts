@@ -52,6 +52,7 @@ export function respondWithApiError(
   error: unknown,
   operation: string,
   fallbackMessage = operation,
+  relatedRecordConflictMessage?: string,
 ) {
   const requestId = randomUUID();
   console.error(`[API ${requestId}] ${operation} failed:`, error);
@@ -76,7 +77,13 @@ export function respondWithApiError(
     return sendJsonError(res, 409, "DUPLICATE_RECORD", "A record with one or more of these values already exists.", requestId);
   }
   if (databaseError.code === "23503") {
-    return sendJsonError(res, 409, "RELATED_RECORD_CONFLICT", "A related record is missing or is still in use.", requestId);
+    return sendJsonError(
+      res,
+      409,
+      "RELATED_RECORD_CONFLICT",
+      relatedRecordConflictMessage ?? "A related record is missing or is still in use.",
+      requestId,
+    );
   }
   if (databaseError.code === "23502") {
     const column = databaseError.column?.replaceAll("_", " ");

@@ -13,6 +13,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useToast } from "@/hooks/use-toast";
 import { insertDepartmentSchema, type DepartmentWithDetails, type Employee, type Location } from "@shared/schema";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { getApiErrorMessage } from "@/lib/api-error-message";
 import { z } from "zod";
 import { useLanguage } from "@/hooks/use-language";
 import { DirectorySearch } from "@/components/directory/directory-search";
@@ -120,8 +121,16 @@ export default function Departments() {
       queryClient.invalidateQueries({ queryKey: ["/api/departments"] });
       toast({ title: "Success", description: "Department deleted successfully" });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete department", variant: "destructive" });
+    onError: (error) => {
+      toast({
+        title: "Error",
+        description: getApiErrorMessage(
+          error,
+          "Failed to delete department. Please try again.",
+          "You do not have permission to delete this department.",
+        ),
+        variant: "destructive",
+      });
     },
   });
 

@@ -1,7 +1,7 @@
 - [Tier 1 security fixes](tier1-security-fixes.md) — session store (connect-pg-simple via Neon pool), rate limiting, path traversal, cascade restrict, logging cleanup.
 - [Build security gate](build-security-policy.md) — production builds block high/critical runtime advisories; dev-only advisories remain outside the publishing gate.
 - [Account session locking](account-session-locking.md) — coordinate session creation and account deactivation with the same per-user PostgreSQL advisory lock.
-- [PO delete protection pattern](po-delete-protection.md) — deletion of records with derived/dependent data should block by default, offer admin unlink-not-delete override with explicit confirmation.
+- [Dependent-record deletion](po-delete-protection.md) — protect derived data; locations and departments explain restrictive links but never gain force-delete or unlink-on-delete behavior.
 - [drizzle-kit push interactive prompt](drizzle-push-interactive-prompt.md) — hangs on unique-constraint prompt even with --force; rename the DB constraint to match Drizzle's expected name to fix.
 - [Schema push after adding tables](schema-push-new-tables.md) — new Drizzle tables added to shared/schema.ts won't exist in the actual DB until `npm run db:push` is run; e2e tests will hit 500s until then.
 - [Sidebar nav collapse pattern](sidebar-collapsible-sections.md) — sidebar section headers and nested submenu items use independent collapse state; keep both levels separate when adding new sections.

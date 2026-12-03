@@ -14,3 +14,9 @@ When a parent record (e.g. Purchase Order) has spawned dependent records (e.g. A
 **Why:** User explicitly chose "block + admin override that unlinks instead of destroys" over silent cascade-delete or hard block with no escape hatch — preserves data integrity while giving admins a real out.
 
 **How to apply:** Reuse this two-step confirmation + unlink-not-delete shape for any other parent/derived-record relationship in this app (e.g. contracts→assets, budgets→purchase orders) where deletion of the parent could strand or destroy dependent data.
+
+**Directory exception:** Locations and departments keep their existing blocked-delete behavior when restrictive foreign-key links exist. Explain the dependency safely and require admins to reassign or remove links; do not add force-delete, unlink-on-delete, or cascade behavior.
+
+**Why:** Directory deletion must preserve the existing authorization, records, and delete semantics; a clearer error is the requested fix, not an override.
+
+**How to apply:** Use this exception for location and department delete flows even when a linked record makes deletion inconvenient.

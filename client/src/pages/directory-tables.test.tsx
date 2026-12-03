@@ -5,11 +5,14 @@ import Locations from "./locations";
 import { applyMobileTableLayout } from "@/lib/mobile-table-layout";
 import { LanguageProvider } from "@/hooks/use-language";
 
-const mocks = vi.hoisted(() => ({ mutate: vi.fn() }));
-vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+const mocks = vi.hoisted(() => ({ mutate: vi.fn(), toast: vi.fn(), mutationOptions: [] as any[] }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("@tanstack/react-query", async original => ({
   ...await original<typeof import("@tanstack/react-query")>(),
-  useMutation: () => ({ mutate: mocks.mutate, isPending: false }),
+  useMutation: (options: any) => {
+    mocks.mutationOptions.push(options);
+    return { mutate: mocks.mutate, isPending: false };
+  },
   useQuery: ({ queryKey }: { queryKey: string[] }) => ({
     isLoading: false,
     data: queryKey[0] === "/api/departments"
@@ -29,7 +32,7 @@ beforeAll(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
 afterEach(() => {
-  cleanup(); mocks.mutate.mockReset(); document.documentElement.dir = "ltr";
+  cleanup(); mocks.mutate.mockReset(); mocks.toast.mockReset(); mocks.mutationOptions.length = 0; document.documentElement.dir = "ltr";
   document.documentElement.lang = "en"; delete document.documentElement.dataset.theme;
   localStorage.removeItem("assetflow-language");
 });
@@ -65,6 +68,56 @@ describe("directory row views", () => {
     fireEvent.click(within(firstRow).getByRole("button", { name: /edit/i }));
     expect(screen.getByRole("heading", { name: "Edit Location" })).not.toBeNull();
     expect(screen.getByRole("combobox", { name: "Select location manager" })).not.toBeNull();
+  });
+  it.each([
+    {
+      Component: Locations,
+      name: "locations",
+      id: "loc-1",
+      row: "row-location-loc-1",
+      dependencyMessage: "This location is still linked to assets. Reassign or remove those links before deleting it.",
+      forbiddenMessage: "You do not have permission to delete this location.",
+    },
+    {
+      Component: Departments,
+      name: "departments",
+      id: "dept-1",
+      row: "row-department-dept-1",
+      dependencyMessage: "This department is still linked to assets, purchase orders, budgets, or other records. Reassign or remove those links before deleting it.",
+      forbiddenMessage: "You do not have permission to delete this department.",
+    },
+  ])("$name shows a useful message when a linked record prevents deletion", ({ Component, id, row, dependencyMessage }) => {
+    render(<Component />);
+    fireEvent.click(within(screen.getByTestId(row)).getByRole("button", { name: /delete/i }));
+    expect(mocks.mutate).toHaveBeenCalledWith(id);
+    mocks.mutationOptions.at(-1)?.onError?.(new Error(`409: ${JSON.stringify({ message: dependencyMessage })}`));
+    expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Error",
+      description: dependencyMessage,
+      variant: "destructive",
+    }));
+  });
+  it.each([
+    {
+      Component: Locations,
+      name: "locations",
+      row: "row-location-loc-1",
+      forbiddenMessage: "You do not have permission to delete this location.",
+    },
+    {
+      Component: Departments,
+      name: "departments",
+      row: "row-department-dept-1",
+      forbiddenMessage: "You do not have permission to delete this department.",
+    },
+  ])("$name explains when the user is not allowed to delete", ({ Component, row, forbiddenMessage }) => {
+    render(<Component />);
+    fireEvent.click(within(screen.getByTestId(row)).getByRole("button", { name: /delete/i }));
+    mocks.mutationOptions.at(-1)?.onError?.(new Error("403: Forbidden"));
+    expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
+      description: forbiddenMessage,
+      variant: "destructive",
+    }));
   });
   it.each([
     ["  RIYADH   hq ", "loc-1"], ["LOC-35", "loc-35"], ["king fahd", "loc-1"],

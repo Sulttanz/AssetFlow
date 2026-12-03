@@ -13,6 +13,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useToast } from "@/hooks/use-toast";
 import { insertLocationSchema, type LocationWithDetails, type Employee } from "@shared/schema";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { getApiErrorMessage } from "@/lib/api-error-message";
 import { z } from "zod";
 import { useLanguage } from "@/hooks/use-language";
 import { DirectorySearch } from "@/components/directory/directory-search";
@@ -119,8 +120,16 @@ export default function Locations() {
       queryClient.invalidateQueries({ queryKey: ["/api/locations"] });
       toast({ title: "Success", description: "Location deleted successfully" });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete location", variant: "destructive" });
+    onError: (error) => {
+      toast({
+        title: "Error",
+        description: getApiErrorMessage(
+          error,
+          "Failed to delete location. Please try again.",
+          "You do not have permission to delete this location.",
+        ),
+        variant: "destructive",
+      });
     },
   });
 

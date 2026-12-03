@@ -7105,7 +7105,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.status(204).send();
     } catch (error) {
-      respondWithApiError(res, error, "Failed to delete location");
+      respondWithApiError(
+        res,
+        error,
+        "Failed to delete location",
+        "Failed to delete location",
+        "This location is still linked to assets, budgets, or other records. Reassign or remove those links before deleting it.",
+      );
     }
   });
 
@@ -7177,7 +7183,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.status(204).send();
     } catch (error) {
-      respondWithApiError(res, error, "Failed to delete department");
+      respondWithApiError(
+        res,
+        error,
+        "Failed to delete department",
+        "Failed to delete department",
+        "This department is still linked to assets, purchase orders, budgets, or other records. Reassign or remove those links before deleting it.",
+      );
     }
   });
 
