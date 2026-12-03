@@ -1487,12 +1487,17 @@ export const dataMigrationBatches = pgTable("data_migration_batches", {
 export const cmdbApplications = pgTable("cmdb_applications", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   name: text("name").notNull(),
+  description: text("description"),
   category: text("category").notNull(),
   vendor: text("vendor"),
   businessOwner: varchar("business_owner").references(() => employees.id, { onDelete: "set null" }),
   technicalOwner: varchar("technical_owner").references(() => employees.id, { onDelete: "set null" }),
   hostingType: text("hosting_type").notNull(),
+  applicationUrl: text("application_url"),
+  authenticationMethod: text("authentication_method"),
+  dataClassification: text("data_classification"),
   criticalityRating: text("criticality_rating").notNull().default("P3"),
+  criticalityRationale: text("criticality_rationale"),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at").notNull().default(sql`now()`),
   updatedAt: timestamp("updated_at").notNull().default(sql`now()`),
@@ -2288,10 +2293,15 @@ export const insertAssetSchema = createInsertSchema(assets, {
 }).omit({ id: true });
 export const insertCmdbApplicationSchema = createInsertSchema(cmdbApplications, {
   name: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(5000).nullable().optional(),
   category: z.string().trim().min(1).max(120),
   vendor: z.string().trim().max(200).nullable().optional(),
   hostingType: z.enum(["saas", "on_prem", "hybrid"]),
+  applicationUrl: z.string().trim().max(2048).nullable().optional(),
+  authenticationMethod: z.enum(["ad_ldap", "entra_saml_sso", "local_auth", "other"]).nullable().optional(),
+  dataClassification: z.enum(["public", "internal", "confidential", "restricted"]).nullable().optional(),
   criticalityRating: z.enum(["P1", "P2", "P3", "P4"]),
+  criticalityRationale: z.string().trim().max(4000).nullable().optional(),
   status: z.enum(["active", "inactive", "retired"]),
 }).omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertCmdbApplication = z.infer<typeof insertCmdbApplicationSchema>;

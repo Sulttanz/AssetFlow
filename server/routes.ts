@@ -4382,19 +4382,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
         category: z.string().trim().max(120).optional(),
         hostingType: z.enum(["all", "saas", "on_prem", "hybrid"]).default("all"),
         status: z.enum(["all", "active", "inactive", "retired"]).default("all"),
+        criticalOnly: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
       }).safeParse(req.query);
       if (!parsed.success) return res.status(400).json({ message: "Invalid application filters", errors: parsed.error.issues });
-      const { page, pageSize, search, category, hostingType, status } = parsed.data;
+      const { page, pageSize, search, category, hostingType, status, criticalOnly } = parsed.data;
       const conditions = [];
       if (category) conditions.push(eq(cmdbApplications.category, category));
       if (hostingType !== "all") conditions.push(eq(cmdbApplications.hostingType, hostingType));
       if (status !== "all") conditions.push(eq(cmdbApplications.status, status));
+      if (criticalOnly) conditions.push(eq(cmdbApplications.criticalityRating, "P1"));
       if (search) {
         const term = `%${search}%`;
         conditions.push(or(
           ilike(cmdbApplications.name, term),
+          ilike(cmdbApplications.description, term),
           ilike(cmdbApplications.category, term),
           ilike(cmdbApplications.vendor, term),
+          ilike(cmdbApplications.applicationUrl, term),
+          ilike(cmdbApplications.authenticationMethod, term),
+          ilike(cmdbApplications.dataClassification, term),
+          ilike(cmdbApplications.criticalityRationale, term),
           sql`EXISTS (SELECT 1 FROM employees e WHERE e.id = ${cmdbApplications.businessOwner} AND concat_ws(' ', e.first_name, e.last_name) ILIKE ${term})`,
           sql`EXISTS (SELECT 1 FROM employees e WHERE e.id = ${cmdbApplications.technicalOwner} AND concat_ws(' ', e.first_name, e.last_name) ILIKE ${term})`,
         )!);
@@ -4404,6 +4411,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         db.select({
           id: cmdbApplications.id,
           name: cmdbApplications.name,
+          description: cmdbApplications.description,
           category: cmdbApplications.category,
           vendor: cmdbApplications.vendor,
           businessOwner: cmdbApplications.businessOwner,
@@ -4411,7 +4419,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
           technicalOwner: cmdbApplications.technicalOwner,
           technicalOwnerName: employeeDirectoryEnabled ? sql<string | null>`(SELECT concat_ws(' ', first_name, last_name) FROM employees WHERE id = ${cmdbApplications.technicalOwner})` : sql<string | null>`NULL`,
           hostingType: cmdbApplications.hostingType,
+          applicationUrl: cmdbApplications.applicationUrl,
+          authenticationMethod: cmdbApplications.authenticationMethod,
+          dataClassification: cmdbApplications.dataClassification,
           criticalityRating: cmdbApplications.criticalityRating,
+          criticalityRationale: cmdbApplications.criticalityRationale,
           status: cmdbApplications.status,
           createdAt: cmdbApplications.createdAt,
           updatedAt: cmdbApplications.updatedAt,

@@ -31,6 +31,58 @@ describe("CMDB register schemas", () => {
     expect(result.success).toBe(false);
   });
 
+  it("accepts nullable enterprise application metadata and validates its controlled fields", () => {
+    const result = insertCmdbApplicationSchema.safeParse({
+      name: "Payroll Platform",
+      description: "Payroll processing for regional teams.",
+      category: "finance",
+      hostingType: "saas",
+      applicationUrl: "https://payroll.example.test",
+      authenticationMethod: "entra_saml_sso",
+      dataClassification: "confidential",
+      criticalityRating: "P1",
+      criticalityRationale: "Supports payroll close and employee compensation.",
+      status: "active",
+    });
+    expect(result.success).toBe(true);
+    expect(insertCmdbApplicationSchema.safeParse({
+      name: "Legacy application",
+      category: "business",
+      hostingType: "on_prem",
+      criticalityRating: "P3",
+      status: "active",
+      applicationUrl: null,
+      authenticationMethod: null,
+      dataClassification: null,
+      description: null,
+      criticalityRationale: null,
+    }).success).toBe(true);
+    expect(insertCmdbApplicationSchema.safeParse({
+      name: "Invalid authentication",
+      category: "business",
+      hostingType: "saas",
+      authenticationMethod: "unsupported",
+      criticalityRating: "P3",
+      status: "active",
+    }).success).toBe(false);
+    expect(insertCmdbApplicationSchema.safeParse({
+      name: "Invalid classification",
+      category: "business",
+      hostingType: "saas",
+      dataClassification: "top_secret",
+      criticalityRating: "P3",
+      status: "active",
+    }).success).toBe(false);
+    expect(insertCmdbApplicationSchema.safeParse({
+      name: "Overlong description",
+      category: "business",
+      hostingType: "saas",
+      description: "d".repeat(5001),
+      criticalityRating: "P3",
+      status: "active",
+    }).success).toBe(false);
+  });
+
   it("accepts infrastructure records and rejects unsupported environment or status values", () => {
     expect(insertServerSchema.safeParse({
       hostname: "srv-prod-01",
