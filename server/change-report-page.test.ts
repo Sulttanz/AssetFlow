@@ -18,6 +18,7 @@ describe("change report page projection", () => {
       status: "completed",
       priority: "medium",
       risk: "low",
+      cabEscalationHistory: [],
       scheduledStart: null,
       scheduledEnd: null,
       createdAt: new Date("2026-10-01T10:00:00.000Z"),
@@ -117,6 +118,17 @@ describe("change report page projection", () => {
       status: "approved",
       priority: "high",
       risk: "critical",
+      cabEscalationHistory: [{
+        escalatedAt: "2026-10-02T12:30:00.000Z",
+        actorId: "manager-1",
+        actorLabel: "CAB Manager",
+        previousRisk: "low",
+        resultingRisk: "critical",
+        previousType: "normal",
+        resultingType: "emergency",
+        previousReviewVersion: 1,
+        reviewVersion: 2,
+      }],
       scheduledStart: new Date("2026-10-05T10:00:00.000Z"),
       scheduledEnd: new Date("2026-10-05T11:00:00.000Z"),
       createdAt: new Date("2026-10-01T10:00:00.000Z"),
@@ -234,7 +246,7 @@ describe("change report page projection", () => {
     expect(pageQuery?.joins).toHaveLength(2);
     expect(pageQuery?.keys).toEqual([
       "id", "changeNumber", "title", "type", "status", "priority", "risk",
-      "scheduledStart", "scheduledEnd", "createdAt", "requestedByLabel", "assignedToLabel",
+      "cabEscalationHistory", "scheduledStart", "scheduledEnd", "createdAt", "requestedByLabel", "assignedToLabel",
     ]);
     expect(pageQuery?.keys).not.toContain("description");
     expect(dialect.sqlToQuery(

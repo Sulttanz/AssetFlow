@@ -12,6 +12,7 @@ export const CHANGE_REPORT_EXPORT_FIELD_KEYS = [
   "affectedServices",
   "affectedAssets",
   "approvals",
+  "cabReviewResets",
   "scheduledStart",
   "scheduledEnd",
   "createdAt",

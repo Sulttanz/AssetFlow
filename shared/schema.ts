@@ -3566,6 +3566,7 @@ export type ChangeReportRow = Pick<
   "id" | "changeNumber" | "title" | "type" | "status" | "priority" | "risk" |
   "scheduledStart" | "scheduledEnd" | "createdAt"
 > & {
+  cabEscalationHistory?: Change["cabEscalationHistory"];
   requestedByLabel: string | null;
   assignedToLabel: string | null;
   activeApprovalCount: number;

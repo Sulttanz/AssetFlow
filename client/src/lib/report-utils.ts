@@ -17,6 +17,7 @@ export const CHANGE_REPORT_EXPORT_FIELDS = [
   { key: "affectedServices", label: "Affected Services", width: 32 },
   { key: "affectedAssets", label: "Affected Assets", width: 36 },
   { key: "approvals", label: "Approvals", width: 24 },
+  { key: "cabReviewResets", label: "CAB Review Resets", width: 48 },
   { key: "scheduledStart", label: "Scheduled Start", width: 16 },
   { key: "scheduledEnd", label: "Scheduled End", width: 16 },
   { key: "createdAt", label: "Created", width: 14 },
@@ -41,15 +42,15 @@ export interface ChangeReportFilters {
 export const CHANGE_REPORT_EXPORT_PRESETS: Record<string, ChangeReportExportFieldKey[]> = {
   Excel: [
     "changeNumber", "title", "type", "status", "priority", "risk", "requestedBy",
-    "assignedTo", "affectedServices", "affectedAssets", "scheduledStart", "scheduledEnd", "createdAt",
+    "assignedTo", "affectedServices", "affectedAssets", "cabReviewResets", "scheduledStart", "scheduledEnd", "createdAt",
   ],
   PDF: [
     "changeNumber", "title", "type", "status", "risk", "requestedBy",
-    "affectedServices", "affectedAssets", "createdAt",
+    "affectedServices", "affectedAssets", "cabReviewResets", "createdAt",
   ],
   Print: [
     "changeNumber", "title", "type", "status", "priority", "risk", "affectedServices",
-    "affectedAssets", "approvals", "requestedBy", "scheduledStart", "createdAt",
+    "affectedAssets", "approvals", "cabReviewResets", "requestedBy", "scheduledStart", "createdAt",
   ],
 };
 
@@ -175,6 +176,11 @@ export function getChangeReportExportValue(
     case "affectedAssets": return change.impactSummary?.assets.join(", ") || "None";
     case "approvals": return change.activeApprovalCount > 0
       ? `${change.approvedCount} approved, ${change.pendingCount} pending`
+      : "None";
+    case "cabReviewResets": return change.cabEscalationHistory?.length
+      ? change.cabEscalationHistory.map(event =>
+          `${formatDateTime(event.escalatedAt)} · Review ${event.reviewVersion} · Risk: ${event.previousRisk ?? "low"} → ${event.resultingRisk ?? "low"} · Type: ${event.previousType} → ${event.resultingType}`,
+        ).join("\n")
       : "None";
     case "scheduledStart": return change.scheduledStart ? formatDate(change.scheduledStart) : "N/A";
     case "scheduledEnd": return change.scheduledEnd ? formatDate(change.scheduledEnd) : "N/A";

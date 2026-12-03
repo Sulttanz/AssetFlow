@@ -73,6 +73,17 @@ const history = Array.from({ length: 51 }, (_, index) => ({
     ]
     : index === 50 ? [makeApproval("last-page-null", null)] : [],
   removedApprovals: index === 0 ? [makeApproval("removed-pending", "pending", "2026-10-02T00:00:00.000Z")] : [],
+  cabEscalationHistory: index === 0 ? [{
+    escalatedAt: "2026-10-02T12:30:00.000Z",
+    actorId: "manager-1",
+    actorLabel: "CAB Manager",
+    previousRisk: "low",
+    resultingRisk: "high",
+    previousType: "normal",
+    resultingType: "emergency",
+    previousReviewVersion: 1,
+    reviewVersion: 2,
+  }] : [],
 }));
 
 function summaryValue(label: string) {
@@ -86,9 +97,10 @@ function summaryValue(label: string) {
 describe("change report page", () => {
   let queryClient: QueryClient;
   let requests: string[];
-  let reportRows: Array<Omit<typeof history[number], "scheduledStart" | "impactSummary"> & {
+  let reportRows: Array<Omit<typeof history[number], "scheduledStart" | "impactSummary" | "cabEscalationHistory"> & {
     scheduledStart?: string | null;
     impactSummary?: { services: string[]; assets: string[] };
+    cabEscalationHistory?: typeof history[number]["cabEscalationHistory"];
   }>;
   let reportSummary: typeof globalSummary;
   let failExportPage: number | null;
@@ -633,6 +645,29 @@ describe("change report page", () => {
     }
   });
 
+  it.each(["Excel", "PDF", "Print"])("includes dated CAB reset details in %s exports", async exportType => {
+    const user = userEvent.setup();
+    reportRows = [history[0]];
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: exportType }));
+
+    const expected = "02-10-2026 12:30:00 · Review 2 · Risk: low → high · Type: normal → emergency";
+    if (exportType === "Excel") {
+      await waitFor(() => expect(exportToExcel).toHaveBeenCalledOnce());
+      expect(vi.mocked(exportToExcel).mock.calls[0][0][0].cabReviewResets).toBe(expected);
+    } else if (exportType === "PDF") {
+      await waitFor(() => expect(exportToPDF).toHaveBeenCalledOnce());
+      const [rows, headers] = vi.mocked(exportToPDF).mock.calls[0];
+      expect(rows[0][headers.indexOf("CAB Review Resets")]).toBe(expected);
+    } else {
+      await waitFor(() => expect(printMock).toHaveBeenCalledOnce());
+      expect(screen.getByRole("columnheader", { name: "CAB Review Resets" })).toBeTruthy();
+      expect(screen.getByText(expected)).toBeTruthy();
+    }
+  });
+
   it("passes a long active search through to the PDF filter summary", async () => {
     const longSearch = "Database maintenance window ".repeat(20).trim();
     reportRows = [{ ...history[0], title: longSearch }];
@@ -700,11 +735,11 @@ describe("change report page", () => {
 
     const expectedKeys = [
       "changeNumber", "type", "title", "status", "risk", "requestedBy",
-      "affectedServices", "affectedAssets", "createdAt", "approvals",
+      "affectedServices", "affectedAssets", "cabReviewResets", "createdAt", "approvals",
     ];
     const expectedLabels = [
       "Change #", "Type", "Title", "Status", "Risk", "Requested By",
-      "Affected Services", "Affected Assets", "Created", "Approvals",
+      "Affected Services", "Affected Assets", "CAB Review Resets", "Created", "Approvals",
     ];
     await user.click(screen.getByRole("button", { name: exportType }));
 
@@ -725,6 +760,7 @@ describe("change report page", () => {
         affectedAssets: "None",
         createdAt: formatDate(history[8].createdAt),
         approvals: "None",
+        cabReviewResets: "None",
       });
     } else if (exportType === "PDF") {
       await waitFor(() => expect(exportToPDF).toHaveBeenCalledOnce());
@@ -734,7 +770,7 @@ describe("change report page", () => {
       expect(vi.mocked(exportToPDF).mock.calls[0][1]).toEqual(expectedLabels);
       expect(vi.mocked(exportToPDF).mock.calls[0][0][0]).toEqual([
         "CHG-9", "normal", "Report change 9", "requested", "low", "N/A",
-        "None", "None", formatDate(history[8].createdAt), "None",
+        "None", "None", "None", formatDate(history[8].createdAt), "None",
       ]);
     } else {
       await waitFor(() => expect(printMock).toHaveBeenCalledOnce());
@@ -743,7 +779,7 @@ describe("change report page", () => {
       expect(within(table).getAllByRole("columnheader").map(header => header.textContent)).toEqual(expectedLabels);
       expect(within(table).getAllByRole("cell").slice(0, expectedLabels.length).map(cell => cell.textContent)).toEqual([
         "CHG-9", "normal", "Report change 9", "requested", "low", "N/A",
-        "None", "None", formatDate(history[8].createdAt), "None",
+        "None", "None", "None", formatDate(history[8].createdAt), "None",
       ]);
     }
   });
@@ -766,7 +802,7 @@ describe("change report page", () => {
     await waitFor(() => expect(window.localStorage.getItem("change-report-export-fields:viewer-1")).toBe(
       JSON.stringify([
         "changeNumber", "type", "title", "status", "risk", "requestedBy",
-        "affectedServices", "affectedAssets", "createdAt", "approvals",
+        "affectedServices", "affectedAssets", "cabReviewResets", "createdAt", "approvals",
       ]),
     ));
     firstViewer.unmount();
@@ -792,7 +828,7 @@ describe("change report page", () => {
     await waitFor(() => expect(exportToExcel).toHaveBeenCalledOnce());
     expect(vi.mocked(exportToExcel).mock.calls[0][1].map(column => column.key)).toEqual([
       "changeNumber", "type", "title", "status", "risk", "requestedBy",
-      "affectedServices", "affectedAssets", "createdAt", "approvals",
+      "affectedServices", "affectedAssets", "cabReviewResets", "createdAt", "approvals",
     ]);
     returningViewer.unmount();
   });

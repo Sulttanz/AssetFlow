@@ -4728,6 +4728,7 @@ export class DatabaseStorage implements IStorage {
         status: changes.status,
         priority: changes.priority,
         risk: changes.risk,
+        cabEscalationHistory: changes.cabEscalationHistory,
         scheduledStart: changes.scheduledStart,
         scheduledEnd: changes.scheduledEnd,
         createdAt: changes.createdAt,
