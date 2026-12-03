@@ -13010,6 +13010,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await publishCabChange();
       res.status(201).json(approval);
     } catch (error: any) {
+      if (error?.code === "CAB_CHANGE_FAILED") {
+        return res.status(409).json({
+          message: "CAB approvers cannot be added after a change has failed.",
+          code: "CAB_CHANGE_FAILED",
+        });
+      }
       if (error?.code === "CAB_CHANGE_ALREADY_APPROVED") {
         return res.status(409).json({
           message: "CAB approvers cannot be added after a change is approved or started. Reopen the change before assigning another approver.",

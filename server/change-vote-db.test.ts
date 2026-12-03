@@ -4265,6 +4265,57 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("rejects a new CAB assignment when the change has failed", async () => {
+    const managerId = randomUUID();
+    const existingApproverId = randomUUID();
+    const newApproverId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    await db.insert(users).values([
+      { id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Manager" },
+      { id: existingApproverId, username: `approver-${existingApproverId}`, email: `${existingApproverId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Approver" },
+      { id: newApproverId, username: `approver-${newApproverId}`, email: `${newApproverId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Approver" },
+    ]);
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Failed change",
+      status: "failed", actualEnd: new Date(),
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId, changeId, approverId: existingApproverId, originalApproverId: existingApproverId,
+      approverLabel: "CAB Approver", decision: "pending",
+    });
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+
+    try {
+      const response = await fetch(`${baseUrl}/api/changes/${changeId}/approvals`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-user": managerId },
+        body: JSON.stringify({ approverId: newApproverId }),
+      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        code: "CAB_CHANGE_FAILED",
+        message: "CAB approvers cannot be added after a change has failed.",
+      });
+      const assignments = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.changeId, changeId));
+      const activeAssignments = assignments.filter(assignment => !assignment.removedAt);
+      expect(activeAssignments).toHaveLength(1);
+      expect(activeAssignments[0]).toMatchObject({
+        id: approvalId, approverId: existingApproverId, decision: "pending",
+      });
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange).toMatchObject({ status: "failed" });
+    } finally {
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+  });
+
   it.each([
     { isActive: true, expectedStatus: 201 },
     { isActive: false, expectedStatus: 409 },

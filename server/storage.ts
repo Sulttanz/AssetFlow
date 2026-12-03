@@ -5020,6 +5020,11 @@ export class DatabaseStorage implements IStorage {
       }).from(changes)
         .where(eq(changes.id, approval.changeId)).for("update");
       if (!change) throw new Error("Change not found");
+      if (change.status === "failed") {
+        throw Object.assign(new Error("CAB approvers cannot be added after a change has failed"), {
+          code: "CAB_CHANGE_FAILED",
+        });
+      }
       if (change.status === "approved" || change.status === "in_progress") {
         throw Object.assign(new Error("CAB approvers cannot be added after a change is approved or started"), {
           code: "CAB_CHANGE_ALREADY_APPROVED",
