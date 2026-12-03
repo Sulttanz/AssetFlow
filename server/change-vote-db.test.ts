@@ -1420,6 +1420,114 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it.each(["complete", "cancel"] as const)(
+    "preserves the first committed %s when completion and cancellation race",
+    async firstAction => {
+      const managerId = randomUUID();
+      const changeId = randomUUID();
+
+      await db.insert(users).values({
+        id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "Change", lastName: "Manager",
+      });
+      await db.insert(changes).values({
+        id: changeId, changeNumber: `TEST-${changeId}`, title: "Concurrent completion and cancellation",
+        type: "standard", status: "in_progress", risk: "low",
+      });
+
+      const originalGuard = storage.updateChangeWithCabStatusGuard.bind(storage);
+      const actionReachedGuard: Record<"complete" | "cancel", () => void> = {
+        complete: () => {},
+        cancel: () => {},
+      };
+      const allowAction: Record<"complete" | "cancel", () => void> = {
+        complete: () => {},
+        cancel: () => {},
+      };
+      const actionCommitted: Record<"complete" | "cancel", () => void> = {
+        complete: () => {},
+        cancel: () => {},
+      };
+      const reachedPromises = {
+        complete: new Promise<void>(resolve => { actionReachedGuard.complete = resolve; }),
+        cancel: new Promise<void>(resolve => { actionReachedGuard.cancel = resolve; }),
+      };
+      const allowedPromises = {
+        complete: new Promise<void>(resolve => { allowAction.complete = resolve; }),
+        cancel: new Promise<void>(resolve => { allowAction.cancel = resolve; }),
+      };
+      const committedPromises = {
+        complete: new Promise<void>(resolve => { actionCommitted.complete = resolve; }),
+        cancel: new Promise<void>(resolve => { actionCommitted.cancel = resolve; }),
+      };
+      const actionForStatus = (status: unknown): "complete" | "cancel" | undefined =>
+        status === "completed" ? "complete" : status === "cancelled" ? "cancel" : undefined;
+      const guardSpy = vi.spyOn(storage, "updateChangeWithCabStatusGuard").mockImplementation(async (id, update, options) => {
+        const action = id === changeId ? actionForStatus(update.status) : undefined;
+        if (!action) return originalGuard(id, update, options);
+
+        actionReachedGuard[action]();
+        await allowedPromises[action];
+        try {
+          return await originalGuard(id, update, options);
+        } finally {
+          actionCommitted[action]();
+        }
+      });
+
+      const request = (action: "complete" | "cancel") => fetch(`${baseUrl}/api/changes/${changeId}/${action}`, {
+        method: "POST",
+        headers: { "x-test-user": managerId },
+      });
+      const requests = {
+        complete: request("complete"),
+        cancel: request("cancel"),
+      };
+      const competingAction = firstAction === "complete" ? "cancel" : "complete";
+
+      try {
+        await Promise.all([reachedPromises.complete, reachedPromises.cancel]);
+
+        allowAction[firstAction]();
+        const firstResponse = await requests[firstAction];
+        expect(firstResponse.status).toBe(200);
+        const firstBody = await firstResponse.json() as { status: string; actualEnd: string | null };
+        await committedPromises[firstAction];
+
+        const [afterFirstCommit] = await db.select().from(changes).where(eq(changes.id, changeId));
+        if (firstAction === "complete") {
+          expect(firstBody.status).toBe("completed");
+          expect(firstBody.actualEnd).toBeTruthy();
+          expect(afterFirstCommit.status).toBe("completed");
+          expect(afterFirstCommit.actualEnd).toBeInstanceOf(Date);
+          expect(new Date(firstBody.actualEnd!).getTime()).toBe(afterFirstCommit.actualEnd!.getTime());
+        } else {
+          expect(firstBody.status).toBe("cancelled");
+          expect(firstBody.actualEnd).toBeNull();
+          expect(afterFirstCommit.status).toBe("cancelled");
+          expect(afterFirstCommit.actualEnd).toBeNull();
+        }
+
+        allowAction[competingAction]();
+        const competingResponse = await requests[competingAction];
+        expect(competingResponse.status).toBe(400);
+        await competingResponse.json();
+
+        const [afterBothActions] = await db.select().from(changes).where(eq(changes.id, changeId));
+        expect(afterBothActions.status).toBe(afterFirstCommit.status);
+        expect(afterBothActions.actualEnd?.getTime() ?? null).toBe(afterFirstCommit.actualEnd?.getTime() ?? null);
+      } finally {
+        allowAction.complete();
+        allowAction.cancel();
+        await Promise.allSettled(Object.values(requests));
+        guardSpy.mockRestore();
+        await db.delete(changes).where(eq(changes.id, changeId));
+        await db.delete(users).where(eq(users.id, managerId));
+      }
+    },
+    15_000,
+  );
+
   it("rejects dedicated completion before work starts without changing the saved change", async () => {
     const userId = randomUUID();
     const changeId = randomUUID();

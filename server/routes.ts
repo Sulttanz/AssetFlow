@@ -12542,7 +12542,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const ch = await storage.getChange(req.params.id);
       if (!ch) return res.status(404).json({ message: "Change not found" });
       if (["completed","cancelled"].includes(ch.status)) return res.status(400).json({ message: "Cannot cancel a completed or already cancelled change" });
-      await storage.updateChange(req.params.id, { status: "cancelled" } as any);
+      const result = await storage.updateChangeWithCabStatusGuard(
+        req.params.id,
+        { status: "cancelled" },
+        { disallowedCurrentStatuses: ["completed", "cancelled"] },
+      );
+      if (result.statusInvalid) {
+        return res.status(400).json({ message: "Cannot cancel a completed or already cancelled change" });
+      }
+      if (!result.change) return res.status(404).json({ message: "Change not found" });
       res.json(await storage.getChange(req.params.id));
     } catch (e) { console.error(e); respondWithApiError(res, e, "Failed to cancel change"); }
   });

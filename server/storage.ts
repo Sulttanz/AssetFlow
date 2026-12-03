@@ -451,6 +451,7 @@ export interface IStorage {
   updateChange(id: string, change: Partial<InsertChange>): Promise<Change | undefined>;
   updateChangeWithCabStatusGuard(id: string, change: Partial<InsertChange>, options?: ChangeSaveOptions & {
     allowedCurrentStatuses?: string[];
+    disallowedCurrentStatuses?: string[];
     ensureDefaultStages?: boolean;
     escalationActor?: { id: string; label?: string | null };
   }): Promise<{
@@ -2985,8 +2986,20 @@ export class MemStorage implements IStorage {
     this.changes.set(id, updated);
     return updated;
   }
-  async updateChangeWithCabStatusGuard(id: string, change: Partial<InsertChange>, options?: ChangeSaveOptions) {
+  async updateChangeWithCabStatusGuard(
+    id: string,
+    change: Partial<InsertChange>,
+    options?: ChangeSaveOptions & { allowedCurrentStatuses?: string[]; disallowedCurrentStatuses?: string[] },
+  ) {
     if (options?.syncTargets) throw new Error("Transactional change targets require database storage");
+    const current = this.changes.get(id);
+    if (!current) return { change: undefined, cabPending: false };
+    if (
+      (options?.allowedCurrentStatuses && !options.allowedCurrentStatuses.includes(current.status)) ||
+      options?.disallowedCurrentStatuses?.includes(current.status)
+    ) {
+      return { change: undefined, cabPending: false, statusInvalid: true };
+    }
     return { change: await this.updateChange(id, change), cabPending: false };
   }
   async deleteChange(id: string): Promise<boolean> { return this.changes.delete(id); }
@@ -4883,6 +4896,7 @@ export class DatabaseStorage implements IStorage {
     change: Partial<InsertChange>,
     options?: ChangeSaveOptions & {
       allowedCurrentStatuses?: string[];
+      disallowedCurrentStatuses?: string[];
       ensureDefaultStages?: boolean;
       escalationActor?: { id: string; label?: string | null };
     },
@@ -4905,6 +4919,9 @@ export class DatabaseStorage implements IStorage {
       }).from(changes).where(eq(changes.id, id)).for("update");
       if (!current) return { change: undefined, cabPending: false };
       if (options?.allowedCurrentStatuses && !options.allowedCurrentStatuses.includes(current.status)) {
+        return { change: undefined, cabPending: false, statusInvalid: true };
+      }
+      if (options?.disallowedCurrentStatuses?.includes(current.status)) {
         return { change: undefined, cabPending: false, statusInvalid: true };
       }
       await requireActiveChangeAssignee(tx, change.assignedToId);
