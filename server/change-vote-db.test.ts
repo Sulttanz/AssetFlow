@@ -1082,22 +1082,18 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       body: JSON.stringify(body),
     });
 
-    let operationCount = 0;
-    let releaseBothOperations!: () => void;
-    const bothOperationsStarted = new Promise<void>(resolve => { releaseBothOperations = resolve; });
-    let releaseSecond!: () => void;
-    const firstCommitted = new Promise<void>(resolve => { releaseSecond = resolve; });
+    let releaseDraftUpdate!: () => void;
+    const submissionCommitted = new Promise<void>(resolve => { releaseDraftUpdate = resolve; });
     const originalUpdate = storage.updateChangeWithCabStatusGuard.bind(storage);
     const updateSpy = vi.spyOn(storage, "updateChangeWithCabStatusGuard").mockImplementation(async (...args) => {
-      const operation = ++operationCount;
-      if (operation === 2) releaseBothOperations();
-      await bothOperationsStarted;
-      if (operation === 2) await firstCommitted;
+      const [updatedChangeId, update] = args;
+      const isTargetChange = updatedChangeId === changeId;
+      if (isTargetChange && update.status === "draft") await submissionCommitted;
 
       try {
         return await originalUpdate(...args);
       } finally {
-        if (operation === 1) releaseSecond();
+        if (isTargetChange && update.status === "submitted") releaseDraftUpdate();
       }
     });
 
@@ -1385,6 +1381,37 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       expect(savedChange.status).toBe("completed");
       expect(savedChange.actualEnd).toBeInstanceOf(Date);
       expect(new Date(responseChange.actualEnd).getTime()).toBe(savedChange.actualEnd!.getTime());
+    } finally {
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, userId));
+    }
+  });
+
+  it("rejects dedicated completion before work starts without changing the saved change", async () => {
+    const userId = randomUUID();
+    const changeId = randomUUID();
+    const actualEnd = new Date("2026-10-03T10:00:00.000Z");
+
+    await db.insert(users).values({
+      id: userId, username: `manager-${userId}`, email: `${userId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Completion before start",
+      type: "standard", status: "approved", risk: "low", actualEnd,
+    });
+
+    try {
+      const response = await fetch(`${baseUrl}/api/changes/${changeId}/complete`, {
+        method: "POST",
+        headers: { "x-test-user": userId },
+      });
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ message: "Change must be in progress to complete" });
+      expect(savedChange.status).toBe("approved");
+      expect(savedChange.actualEnd).toEqual(actualEnd);
     } finally {
       await db.delete(changes).where(eq(changes.id, changeId));
       await db.delete(users).where(eq(users.id, userId));
