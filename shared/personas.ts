@@ -12,7 +12,7 @@ export type PersonaUserLike = {
 
 const ITAM_PAGE_PREFIXES = [
   "/dashboard", "/assets", "/my-assets", "/consumables", "/inventory", "/assignments",
-  "/maintenance", "/asset-requests", "/asset-disposal", "/asset-audits", "/asset-handovers",
+  "/maintenance", "/asset-disposal", "/asset-audits", "/asset-handovers",
   "/service-contracts", "/locations", "/departments", "/vendors",
   "/reports", "/reports/hardware-lifecycle", "/reports/consumables-stock",
 ];
@@ -165,15 +165,15 @@ function isTicketApiAllowed(path: string, method: string): boolean {
 const IT_AGENT_API_PREFIXES = [
   "/incidents", "/service-requests", "/tickets", "/problems", "/catalog", "/service-catalog",
   "/knowledge-base", "/kb", "/kb-articles", "/assets", "/assignments", "/maintenance",
-  "/maintenance-schedules", "/maintenance-records", "/asset-bookings", "/asset-handovers",
-  "/asset-disposal", "/asset-requests", "/asset-audits", "/consumables",
+  "/maintenance-schedules", "/maintenance-records", "/asset-handovers",
+  "/asset-disposal", "/asset-audits", "/consumables",
   "/warehouses", "/inventory", "/vendors", "/locations", "/departments",
   "/assignment-groups",
 ];
 
 const ASSET_MANAGER_API_PREFIXES = [
   "/assets", "/assignments", "/maintenance", "/maintenance-schedules", "/maintenance-records",
-  "/asset-bookings", "/asset-handovers", "/asset-disposal", "/asset-requests", "/asset-audits",
+  "/asset-handovers", "/asset-disposal", "/asset-audits",
   "/consumables", "/warehouses", "/inventory", "/vendors", "/locations", "/departments",
   "/contracts", "/service-contracts", "/reports/hardware-lifecycle", "/reports/consumables-stock",
   "/reports/asset-summary", "/reports/lifecycle", "/reports/assignments", "/reports/maintenance",

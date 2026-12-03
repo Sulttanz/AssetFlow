@@ -91,4 +91,30 @@ describe("asset spreadsheet compliance round-trip", () => {
     expect(result).toMatchObject({ code: "IMPORT_FLOW_RETIRED" });
     expect(saved).toHaveLength(0);
   });
+
+  it("returns not found for retired booking and asset-request APIs", async () => {
+    const retiredEndpoints: Array<{ method: string; path: string; body?: unknown }> = [
+      { method: "GET", path: "/api/asset-bookings" },
+      { method: "POST", path: "/api/asset-bookings", body: {} },
+      { method: "GET", path: "/api/asset-bookings/booking-1" },
+      { method: "PUT", path: "/api/asset-bookings/booking-1", body: {} },
+      { method: "DELETE", path: "/api/asset-bookings/booking-1" },
+      { method: "GET", path: "/api/asset-requests" },
+      { method: "POST", path: "/api/asset-requests", body: {} },
+      { method: "GET", path: "/api/asset-requests/request-1" },
+      { method: "PUT", path: "/api/asset-requests/request-1", body: {} },
+      { method: "POST", path: "/api/asset-requests/request-1/approve", body: {} },
+      { method: "POST", path: "/api/asset-requests/request-1/reject", body: {} },
+      { method: "POST", path: "/api/asset-requests/request-1/fulfill", body: {} },
+    ];
+
+    for (const endpoint of retiredEndpoints) {
+      const response = await fetch(`${baseUrl}${endpoint.path}`, {
+        method: endpoint.method,
+        headers: { "content-type": "application/json" },
+        body: endpoint.body === undefined ? undefined : JSON.stringify(endpoint.body),
+      });
+      expect(response.status, `${endpoint.method} ${endpoint.path}`).toBe(404);
+    }
+  });
 });

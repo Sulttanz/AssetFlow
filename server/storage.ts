@@ -19,15 +19,15 @@ import {
   type InsertBudget, type InsertMaintenanceSchedule, type InsertMaintenanceRecord,
   type InsertUser, type InsertRole, type InsertPermission, type InsertUserRole,
   type InsertRolePermission, type InsertSystemSetting, type InsertAuditLog, type InsertSetting,
-  type Contract, type AssetBooking, type AssetDisposalRecord, type AssetAuditSession, type AssetAuditItem, type AssetRelationship, type AssetRequest,
-  type InsertContract, type InsertAssetBooking, type InsertAssetDisposalRecord, type InsertAssetAuditSession, type InsertAssetAuditItem, type InsertAssetRelationship, type InsertAssetRequest,
+  type Contract, type AssetDisposalRecord, type AssetAuditSession, type AssetAuditItem, type AssetRelationship,
+  type InsertContract, type InsertAssetDisposalRecord, type InsertAssetAuditSession, type InsertAssetAuditItem, type InsertAssetRelationship,
   type AssetWithAssignment, type AssignmentWithDetails, type LocationWithDetails,
   type DepartmentWithDetails, type VendorWithDetails, type EmployeeWithDetails, type PurchaseOrderWithDetails,
   type MaintenanceRecordWithDetails, type MaintenanceScheduleWithDetails, type UserWithDetails, type RoleWithDetails,
   type Ticket, type InsertTicket, type TicketComment, type InsertTicketComment, type TicketWithDetails, type TicketCommentWithAuthor,
   assets, employees, assignments, locations, departments, vendors, purchaseOrders, purchaseOrderItems, 
   budgets, maintenanceSchedules, maintenanceRecords, users, roles, permissions, userRoles, rolePermissions, systemSettings, auditLogs, settings, dropdownOptions, moduleSettings,
-  contracts, assetBookings, assetDisposalRecords, assetAuditSessions, assetAuditItems, assetRelationships, assetRequests,
+  contracts, assetDisposalRecords, assetAuditSessions, assetAuditItems, assetRelationships,
   tickets, ticketComments, slaPolicies, kbArticles, problems, problemIncidents, incidents, serviceRequests, catalogItems, changes, changeApprovals, projectTasks,
   TICKET_PRIORITY_MATRIX, TICKET_SLA_HOURS,
 } from "@shared/schema";
@@ -344,13 +344,6 @@ export interface IStorage {
   updateContract(id: string, contract: Partial<InsertContract>): Promise<Contract | undefined>;
   deleteContract(id: string): Promise<boolean>;
 
-  // Asset Bookings
-  getAssetBookings(): Promise<AssetBooking[]>;
-  getAssetBooking(id: string): Promise<AssetBooking | undefined>;
-  createAssetBooking(booking: InsertAssetBooking): Promise<AssetBooking>;
-  updateAssetBooking(id: string, booking: Partial<InsertAssetBooking>): Promise<AssetBooking | undefined>;
-  deleteAssetBooking(id: string): Promise<boolean>;
-
   // Asset Disposal
   getAssetDisposalRecords(): Promise<AssetDisposalRecord[]>;
   createAssetDisposalRecord(record: InsertAssetDisposalRecord): Promise<AssetDisposalRecord>;
@@ -368,12 +361,6 @@ export interface IStorage {
   getAssetRelationships(assetId: string): Promise<AssetRelationship[]>;
   createAssetRelationship(relationship: InsertAssetRelationship): Promise<AssetRelationship>;
   deleteAssetRelationship(id: string): Promise<boolean>;
-
-  // Asset Requests
-  getAssetRequests(): Promise<AssetRequest[]>;
-  getAssetRequest(id: string): Promise<AssetRequest | undefined>;
-  createAssetRequest(request: InsertAssetRequest): Promise<AssetRequest>;
-  updateAssetRequest(id: string, request: Partial<InsertAssetRequest>): Promise<AssetRequest | undefined>;
 
   // Tickets (ITSM)
   getIncidents(): Promise<Incident[]>;
@@ -511,12 +498,10 @@ export class MemStorage implements IStorage {
   private maintenanceSchedules: Map<string, MaintenanceSchedule>;
   private maintenanceRecords: Map<string, MaintenanceRecord>;
   private contracts: Map<string, Contract>;
-  private assetBookings: Map<string, AssetBooking>;
   private assetDisposalRecords: Map<string, AssetDisposalRecord>;
   private assetAuditSessions: Map<string, AssetAuditSession>;
   private assetAuditItems: Map<string, AssetAuditItem>;
   private assetRelationships: Map<string, AssetRelationship>;
-  private assetRequests: Map<string, AssetRequest>;
   private dropdownOptions: Map<string, DropdownOption>;
   private incidents: Map<string, Incident>;
   private serviceRequests: Map<string, ServiceRequest>;
@@ -549,12 +534,10 @@ export class MemStorage implements IStorage {
     this.maintenanceSchedules = new Map();
     this.maintenanceRecords = new Map();
     this.contracts = new Map();
-    this.assetBookings = new Map();
     this.assetDisposalRecords = new Map();
     this.assetAuditSessions = new Map();
     this.assetAuditItems = new Map();
     this.assetRelationships = new Map();
-    this.assetRequests = new Map();
     this.dropdownOptions = new Map();
     this.incidents = new Map();
     this.serviceRequests = new Map();
@@ -1841,43 +1824,6 @@ export class MemStorage implements IStorage {
     return this.contracts.delete(id);
   }
 
-  // Asset Bookings
-  async getAssetBookings(): Promise<AssetBooking[]> {
-    return Array.from(this.assetBookings.values());
-  }
-
-  async getAssetBooking(id: string): Promise<AssetBooking | undefined> {
-    return this.assetBookings.get(id);
-  }
-
-  async createAssetBooking(booking: InsertAssetBooking): Promise<AssetBooking> {
-    const id = randomUUID();
-    const newBooking: AssetBooking = {
-      ...booking,
-      id,
-      requestedBy: booking.requestedBy ?? null,
-      purpose: booking.purpose ?? null,
-      status: booking.status ?? "pending",
-      approvedBy: booking.approvedBy ?? null,
-      notes: booking.notes ?? null,
-      createdAt: new Date()
-    };
-    this.assetBookings.set(id, newBooking);
-    return newBooking;
-  }
-
-  async updateAssetBooking(id: string, updateData: Partial<InsertAssetBooking>): Promise<AssetBooking | undefined> {
-    const booking = this.assetBookings.get(id);
-    if (!booking) return undefined;
-    const updatedBooking = { ...booking, ...updateData };
-    this.assetBookings.set(id, updatedBooking);
-    return updatedBooking;
-  }
-
-  async deleteAssetBooking(id: string): Promise<boolean> {
-    return this.assetBookings.delete(id);
-  }
-
   // Asset Disposal
   async getAssetDisposalRecords(): Promise<AssetDisposalRecord[]> {
     return Array.from(this.assetDisposalRecords.values());
@@ -1997,43 +1943,6 @@ export class MemStorage implements IStorage {
 
   async deleteAssetRelationship(id: string): Promise<boolean> {
     return this.assetRelationships.delete(id);
-  }
-
-  // Asset Requests
-  async getAssetRequests(): Promise<AssetRequest[]> {
-    return Array.from(this.assetRequests.values());
-  }
-
-  async getAssetRequest(id: string): Promise<AssetRequest | undefined> {
-    return this.assetRequests.get(id);
-  }
-
-  async createAssetRequest(request: InsertAssetRequest): Promise<AssetRequest> {
-    const id = randomUUID();
-    const newRequest: AssetRequest = {
-      ...request,
-      id,
-      requestedBy: request.requestedBy ?? null,
-      assetCategory: request.assetCategory ?? null,
-      priority: request.priority ?? "medium",
-      status: request.status ?? "pending",
-      reviewedBy: request.reviewedBy ?? null,
-      reviewedAt: request.reviewedAt ?? null,
-      reviewNotes: request.reviewNotes ?? null,
-      assignedAssetId: request.assignedAssetId ?? null,
-      neededByDate: request.neededByDate ?? null,
-      createdAt: new Date()
-    };
-    this.assetRequests.set(id, newRequest);
-    return newRequest;
-  }
-
-  async updateAssetRequest(id: string, updateData: Partial<InsertAssetRequest>): Promise<AssetRequest | undefined> {
-    const request = this.assetRequests.get(id);
-    if (!request) return undefined;
-    const updatedRequest = { ...request, ...updateData };
-    this.assetRequests.set(id, updatedRequest);
-    return updatedRequest;
   }
 
   async getIncidents(): Promise<Incident[]> { return Array.from(this.incidents.values()); }
@@ -3068,12 +2977,10 @@ export class MemStorage implements IStorage {
     this.maintenanceSchedules.clear();
     this.maintenanceRecords.clear();
     this.contracts.clear();
-    this.assetBookings.clear();
     this.assetDisposalRecords.clear();
     this.assetAuditSessions.clear();
     this.assetAuditItems.clear();
     this.assetRelationships.clear();
-    this.assetRequests.clear();
     this.auditLogs.clear();
     }
     this.incidents.clear();
@@ -4040,31 +3947,6 @@ export class DatabaseStorage implements IStorage {
     return result.rowCount !== null && result.rowCount > 0;
   }
 
-  // Asset Bookings
-  async getAssetBookings(): Promise<AssetBooking[]> {
-    return await db.select().from(assetBookings);
-  }
-
-  async getAssetBooking(id: string): Promise<AssetBooking | undefined> {
-    const result = await db.select().from(assetBookings).where(eq(assetBookings.id, id));
-    return result[0] || undefined;
-  }
-
-  async createAssetBooking(booking: InsertAssetBooking): Promise<AssetBooking> {
-    const result = await db.insert(assetBookings).values(booking).returning();
-    return result[0];
-  }
-
-  async updateAssetBooking(id: string, booking: Partial<InsertAssetBooking>): Promise<AssetBooking | undefined> {
-    const result = await db.update(assetBookings).set(booking).where(eq(assetBookings.id, id)).returning();
-    return result[0] || undefined;
-  }
-
-  async deleteAssetBooking(id: string): Promise<boolean> {
-    const result = await db.delete(assetBookings).where(eq(assetBookings.id, id));
-    return result.rowCount !== null && result.rowCount > 0;
-  }
-
   // Asset Disposal
   async getAssetDisposalRecords(): Promise<AssetDisposalRecord[]> {
     return await db.select().from(assetDisposalRecords);
@@ -4137,26 +4019,6 @@ export class DatabaseStorage implements IStorage {
   async deleteAssetRelationship(id: string): Promise<boolean> {
     const result = await db.delete(assetRelationships).where(eq(assetRelationships.id, id));
     return result.rowCount !== null && result.rowCount > 0;
-  }
-
-  // Asset Requests
-  async getAssetRequests(): Promise<AssetRequest[]> {
-    return await db.select().from(assetRequests);
-  }
-
-  async getAssetRequest(id: string): Promise<AssetRequest | undefined> {
-    const result = await db.select().from(assetRequests).where(eq(assetRequests.id, id));
-    return result[0] || undefined;
-  }
-
-  async createAssetRequest(request: InsertAssetRequest): Promise<AssetRequest> {
-    const result = await db.insert(assetRequests).values(request).returning();
-    return result[0];
-  }
-
-  async updateAssetRequest(id: string, request: Partial<InsertAssetRequest>): Promise<AssetRequest | undefined> {
-    const result = await db.update(assetRequests).set(request).where(eq(assetRequests.id, id)).returning();
-    return result[0] || undefined;
   }
 
   async getIncidents(): Promise<Incident[]> {

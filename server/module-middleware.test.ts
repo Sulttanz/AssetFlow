@@ -1,5 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
+import { getTableName } from "drizzle-orm";
+import { getTableConfig } from "drizzle-orm/pg-core";
+import { assetBookings, assetRequests } from "@shared/schema";
+import { RESET_BUSINESS_TABLES } from "@shared/system-data-reset";
 
 const getModuleSetting = vi.hoisted(() => vi.fn());
 vi.mock("./storage", () => ({
@@ -50,6 +54,8 @@ describe("module API guard", () => {
 
   it("maps module API namespaces including older endpoint families", () => {
     expect(moduleForApiPath("/assets/asset-1/relationships")).toBe("asset_management");
+    expect(moduleForApiPath("/asset-bookings")).toBeUndefined();
+    expect(moduleForApiPath("/asset-requests")).toBeUndefined();
     expect(moduleForApiPath("/maintenance-schedules")).toBe("asset_management");
     expect(moduleForApiPath("/reports/changes")).toBe("itsm");
     expect(moduleForApiPath("/risks")).toBe("risk_management");
@@ -64,6 +70,22 @@ describe("module API guard", () => {
     expect(moduleForApiPath("/reports/kb-articles")).toBeUndefined();
     expect(moduleForApiPath("/reports/personnel")).toBeUndefined();
     expect(moduleForApiPath("/module-status")).toBeUndefined();
+  });
+
+  it("keeps the retired features' historical tables and reset classifications", () => {
+    expect(getTableName(assetBookings)).toBe("asset_bookings");
+    expect(getTableConfig(assetBookings).columns.map(column => column.name)).toEqual([
+      "id", "asset_id", "requested_by", "start_date", "end_date", "purpose",
+      "status", "approved_by", "notes", "created_at",
+    ]);
+    expect(getTableName(assetRequests)).toBe("asset_requests");
+    expect(getTableConfig(assetRequests).columns.map(column => column.name)).toEqual([
+      "id", "requested_by", "asset_type", "asset_category", "justification", "priority",
+      "status", "reviewed_by", "reviewed_at", "review_notes", "assigned_asset_id",
+      "needed_by_date", "created_at",
+    ]);
+    expect(RESET_BUSINESS_TABLES).toContain("asset_bookings");
+    expect(RESET_BUSINESS_TABLES).toContain("asset_requests");
   });
 
   it("gates service-contract requests through Asset Management while preserving financial contracts", () => {

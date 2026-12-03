@@ -27,7 +27,6 @@ import {
   ChevronRight,
   Upload,
   Trash2,
-  CalendarRange,
   ClipboardList,
   FileSignature,
   ClipboardCheck,
@@ -225,8 +224,6 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
         { name: "Assignments", href: "/assignments", icon: LinkIcon, current: location === "/assignments" },
         { name: "Asset Handovers", href: "/asset-handovers", icon: FileSignature, current: location === "/asset-handovers" || location.startsWith("/asset-handovers/"), permission: ["assignment_create", "assignment_return", "assignment_update", "asset_view", "system_admin"] },
         { name: "Asset Disposal", href: "/asset-disposal", icon: Trash2, current: location === "/asset-disposal" },
-        { name: "Bookings", href: "/bookings", icon: CalendarRange, current: location === "/bookings" },
-        { name: "Asset Requests", href: "/asset-requests", icon: ClipboardList, current: location === "/asset-requests" },
       ]
     },
     {

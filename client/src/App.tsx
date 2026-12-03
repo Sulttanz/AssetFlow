@@ -80,11 +80,9 @@ const AssignmentHistoryReport = lazy(() => import("@/pages/reports/assignment-hi
 const DataMigrationCenter = lazy(() => import("@/pages/data-migration-center"));
 const Settings = lazy(() => import("@/pages/settings"));
 const AssetDisposal = lazy(() => import("@/pages/asset-disposal"));
-const AssetBookings = lazy(() => import("@/pages/asset-bookings"));
 const Contracts = lazy(() => import("@/pages/contracts"));
 const ServiceContracts = lazy(() => import("@/components/service-contracts/service-contracts-register"));
 const AssetAudits = lazy(() => import("@/pages/asset-audits"));
-const AssetRequests = lazy(() => import("@/pages/asset-requests"));
 const ProblemsReport = lazy(() => import("@/pages/reports/problems"));
 const ChangesReport = lazy(() => import("@/pages/reports/changes"));
 const KnowledgeBaseReport = lazy(() => import("@/pages/reports/knowledge-base"));
@@ -218,12 +216,10 @@ function Router() {
                   <ProtectedRoute path="/migration" component={DataMigrationCenter} />
                   <ProtectedRoute path="/settings" component={Settings} />
                   <ProtectedRoute path="/asset-disposal" component={AssetDisposal} requiredModule="asset_management" />
-                  <ProtectedRoute path="/bookings" component={AssetBookings} requiredModule="asset_management" />
                   <ProtectedRoute path="/contracts" component={Contracts} requiredModule="asset_management" requiredAnyPermission={["finance_view", "purchase_order_create", "purchase_order_update", "system_admin"]} />
                   <ProtectedRoute path="/finance/contracts" component={Contracts} requiredModule="asset_management" requiredAnyPermission={["finance_view", "purchase_order_create", "purchase_order_update", "system_admin"]} />
                   <ProtectedRoute path="/service-contracts" component={ServiceContracts} requiredModule="asset_management" requiredAnyPermission={["asset_view", "asset_update", "system_admin"]} />
                   <ProtectedRoute path="/asset-audits" component={AssetAudits} requiredModule="asset_management" />
-                  <ProtectedRoute path="/asset-requests" component={AssetRequests} requiredModule="asset_management" />
                   <ProtectedRoute path="/incidents/new" component={NewIncidentPage} requiredModule="itsm" />
                   <ProtectedRoute path="/service-requests/new" component={NewServiceRequestPage} requiredModule="itsm" />
                   <ProtectedRoute path="/changes/new" component={NewChangePage} requiredModule="itsm" />

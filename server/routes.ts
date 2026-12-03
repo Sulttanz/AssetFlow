@@ -25,7 +25,7 @@ import {
   insertPurchaseOrderSchema, insertPurchaseOrderItemSchema, insertBudgetSchema, insertMaintenanceScheduleSchema, 
   insertMaintenanceRecordSchema, maintenanceRecordSubmissionSchema, insertUserSchema, insertRoleSchema,
   insertPermissionSchema, insertUserRoleSchema, insertSystemSettingSchema, insertDropdownOptionSchema,
-  insertContractSchema, insertAssetBookingSchema, insertAssetDisposalRecordSchema, insertAssetAuditSessionSchema, insertAssetAuditItemSchema, insertAssetRelationshipSchema, insertAssetRequestSchema,
+  insertContractSchema, insertAssetDisposalRecordSchema, insertAssetAuditSessionSchema, insertAssetAuditItemSchema, insertAssetRelationshipSchema,
   insertServiceContractSchema, updateServiceContractSchema, serviceContracts, systemNotifications,
   insertTicketSchema, insertTicketCommentSchema, insertTicketAttachmentSchema,
   assetAttachments, ticketAttachments, changes, changeBlackouts, changeApprovals, changeReportLayouts, users, employees, employeeAccessRights, employeeOffboardingClearances, auditLogs, assets, assignments, contracts, softwareLicenseAllocations, dropdownOptions,
@@ -172,9 +172,7 @@ const MODULE_API_PREFIXES: Array<[string, string]> = [
     "/maintenance",
     "/maintenance-schedules",
     "/maintenance-records",
-    "/asset-bookings",
     "/asset-disposal",
-    "/asset-requests",
     "/asset-audits",
     "/asset-handovers",
     "/network-topology",
@@ -1548,64 +1546,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Asset Bookings routes
-  app.get("/api/asset-bookings", requireAuth, requireModule('asset_management'), async (req, res) => {
-    try {
-      const bookings = await storage.getAssetBookings();
-      res.json(bookings);
-    } catch (error) {
-      respondWithApiError(res, error, "Failed to fetch bookings");
-    }
-  });
-
-  app.post("/api/asset-bookings", requireAuth, requireModule('asset_management'), async (req, res) => {
-    try {
-      const validatedData = insertAssetBookingSchema.parse(req.body);
-      const booking = await storage.createAssetBooking(validatedData);
-      await logAudit(req.user?.id, 'CREATE', 'asset_bookings', booking.id, `Booking for ${booking.assetId}`, null, booking, req);
-      res.status(201).json(booking);
-    } catch (error) {
-      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid booking data", errors: error.issues });
-      respondWithApiError(res, error, "Failed to create booking");
-    }
-  });
-
-  app.get("/api/asset-bookings/:id", requireAuth, async (req, res) => {
-    try {
-      const booking = await storage.getAssetBooking(req.params.id);
-      if (!booking) return res.status(404).json({ message: "Booking not found" });
-      res.json(booking);
-    } catch (error) {
-      respondWithApiError(res, error, "Failed to fetch booking");
-    }
-  });
-
-  app.put("/api/asset-bookings/:id", requireAuth, async (req, res) => {
-    try {
-      const validatedData = insertAssetBookingSchema.partial().parse(req.body);
-      const oldBooking = await storage.getAssetBooking(req.params.id);
-      const booking = await storage.updateAssetBooking(req.params.id, validatedData);
-      if (!booking) return res.status(404).json({ message: "Booking not found" });
-      await logAudit(req.user?.id, 'UPDATE', 'asset_bookings', booking.id, `Booking for ${booking.assetId}`, oldBooking, booking, req);
-      res.json(booking);
-    } catch (error) {
-      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid booking data", errors: error.issues });
-      respondWithApiError(res, error, "Failed to update booking");
-    }
-  });
-
-  app.delete("/api/asset-bookings/:id", requireAuth, async (req, res) => {
-    try {
-      const booking = await storage.getAssetBooking(req.params.id);
-      const deleted = await storage.deleteAssetBooking(req.params.id);
-      if (!deleted) return res.status(404).json({ message: "Booking not found" });
-      if (booking) await logAudit(req.user?.id, 'DELETE', 'asset_bookings', booking.id, `Booking for ${booking.assetId}`, booking, null, req);
-      res.status(204).send();
-    } catch (error) {
-      respondWithApiError(res, error, "Failed to delete booking");
-    }
-  });
-
   // Asset Disposal routes
   app.get("/api/asset-disposal", requireAuth, requireModule('asset_management'), async (req, res) => {
     try {
@@ -1777,28 +1717,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(204).send();
     } catch (error) {
       respondWithApiError(res, error, "Failed to delete relationship");
-    }
-  });
-
-  // Asset Requests routes
-  app.get("/api/asset-requests", requireAuth, requireModule('asset_management'), async (req, res) => {
-    try {
-      const requests = await storage.getAssetRequests();
-      res.json(requests);
-    } catch (error) {
-      respondWithApiError(res, error, "Failed to fetch asset requests");
-    }
-  });
-
-  app.post("/api/asset-requests", requireAuth, requireModule('asset_management'), async (req, res) => {
-    try {
-      const validatedData = insertAssetRequestSchema.parse(req.body);
-      const request = await storage.createAssetRequest(validatedData);
-      await logAudit(req.user?.id, 'CREATE', 'asset_requests', request.id, `Request for ${request.assetType}`, null, request, req);
-      res.status(201).json(request);
-    } catch (error) {
-      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid request data", errors: error.issues });
-      respondWithApiError(res, error, "Failed to create asset request");
     }
   });
 
@@ -3502,74 +3420,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(tickets);
     } catch (error) {
       respondWithApiError(res, error, "Failed to fetch ticket report data");
-    }
-  });
-
-  app.get("/api/asset-requests/:id", requireAuth, async (req, res) => {
-    try {
-      const request = await storage.getAssetRequest(req.params.id);
-      if (!request) return res.status(404).json({ message: "Request not found" });
-      res.json(request);
-    } catch (error) {
-      respondWithApiError(res, error, "Failed to fetch request");
-    }
-  });
-
-  app.put("/api/asset-requests/:id", requireAuth, async (req, res) => {
-    try {
-      const validatedData = insertAssetRequestSchema.partial().parse(req.body);
-      const oldRequest = await storage.getAssetRequest(req.params.id);
-      const request = await storage.updateAssetRequest(req.params.id, validatedData);
-      if (!request) return res.status(404).json({ message: "Request not found" });
-      await logAudit(req.user?.id, 'UPDATE', 'asset_requests', request.id, `Request for ${request.assetType}`, oldRequest, request, req);
-      res.json(request);
-    } catch (error) {
-      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid request data", errors: error.issues });
-      respondWithApiError(res, error, "Failed to update request");
-    }
-  });
-
-  app.post("/api/asset-requests/:id/approve", requireAuth, requirePermission('system_admin'), async (req, res) => {
-    try {
-      const request = await storage.updateAssetRequest(req.params.id, {
-        status: 'approved',
-        reviewedBy: req.user?.id,
-        reviewedAt: new Date()
-      });
-      if (!request) return res.status(404).json({ message: "Request not found" });
-      res.json(request);
-    } catch (error) {
-      respondWithApiError(res, error, "Failed to approve request");
-    }
-  });
-
-  app.post("/api/asset-requests/:id/reject", requireAuth, requirePermission('system_admin'), async (req, res) => {
-    try {
-      const { reason } = req.body;
-      const request = await storage.updateAssetRequest(req.params.id, {
-        status: 'rejected',
-        reviewedBy: req.user?.id,
-        reviewedAt: new Date(),
-        reviewNotes: reason
-      });
-      if (!request) return res.status(404).json({ message: "Request not found" });
-      res.json(request);
-    } catch (error) {
-      respondWithApiError(res, error, "Failed to reject request");
-    }
-  });
-
-  app.post("/api/asset-requests/:id/fulfill", requireAuth, requirePermission('system_admin'), async (req, res) => {
-    try {
-      const { assetId } = req.body;
-      const request = await storage.updateAssetRequest(req.params.id, {
-        status: 'fulfilled',
-        assignedAssetId: assetId
-      });
-      if (!request) return res.status(404).json({ message: "Request not found" });
-      res.json(request);
-    } catch (error) {
-      respondWithApiError(res, error, "Failed to fulfill request");
     }
   });
 

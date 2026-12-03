@@ -37,6 +37,18 @@ describe("persona access policy", () => {
     expect(isPersonaApiAllowed(["end_user"], [], "/system/clear-data", "POST")).toBe(false);
   });
 
+  it("removes retired asset booking and request access without reducing asset access", () => {
+    for (const path of ["/bookings", "/asset-requests"]) {
+      expect(isPersonaPageAllowed(["asset_manager"], [], path)).toBe(false);
+    }
+    for (const path of ["/asset-bookings", "/asset-requests"]) {
+      expect(isPersonaApiAllowed(["asset_manager"], [], path, "GET")).toBe(false);
+      expect(isPersonaApiAllowed(["asset_manager"], [], path, "POST")).toBe(false);
+    }
+    expect(isPersonaPageAllowed(["asset_manager"], [], "/assets")).toBe(true);
+    expect(isPersonaApiAllowed(["asset_manager"], [], "/assets", "GET")).toBe(true);
+  });
+
   it("allows agents to read the incident catalog while limiting catalog edits to managers", () => {
     expect(isPersonaPageAllowed(["it_manager"], [], "/incident-catalog")).toBe(true);
     expect(isPersonaApiAllowed(["it_manager"], [], "/incident-catalog", "GET")).toBe(true);

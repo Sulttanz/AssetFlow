@@ -13,7 +13,7 @@ export class DropdownProtectionError extends Error {
 /** Value-based references are not foreign keys: both legacy fields must be checked. */
 export const DROPDOWN_REFERENCES: Record<string, Array<[string, string]>> = {
   assetcategory: [["assets", "category"]],
-  assettype: [["assets", "type"], ["asset_requests", "asset_type"]],
+  assettype: [["assets", "type"]],
   status: [["assets", "status"]],
   assetcondition: [["assets", "condition"], ["assets", "asset_condition"], ["maintenance_records", "condition"]],
   criticality: [["assets", "criticality_rating"]],
