@@ -1541,6 +1541,74 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("keeps actualEnd unchanged when dedicated and manual completions race", async () => {
+    const managerId = randomUUID();
+    const changeId = randomUUID();
+
+    await db.insert(users).values({
+      id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Concurrent completion routes",
+      type: "standard", status: "in_progress", risk: "low",
+    });
+
+    const originalGuard = storage.updateChangeWithCabStatusGuard.bind(storage);
+    let dedicatedReachedGuard!: () => void;
+    let releaseDedicated!: () => void;
+    const dedicatedGuardReached = new Promise<void>(resolve => { dedicatedReachedGuard = resolve; });
+    const allowDedicatedGuard = new Promise<void>(resolve => { releaseDedicated = resolve; });
+    const guardSpy = vi.spyOn(storage, "updateChangeWithCabStatusGuard").mockImplementation(async (id, update, options) => {
+      if (id === changeId && options?.allowedCurrentStatuses?.includes("in_progress")) {
+        dedicatedReachedGuard();
+        await allowDedicatedGuard;
+      }
+      return originalGuard(id, update, options);
+    });
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+
+    let dedicatedRequest: Promise<Response> | undefined;
+    try {
+      dedicatedRequest = fetch(`${baseUrl}/api/changes/${changeId}/complete`, {
+        method: "POST",
+        headers: { "x-test-user": managerId },
+      });
+      await dedicatedGuardReached;
+
+      const manualResponse = await fetch(`${baseUrl}/api/changes/${changeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": managerId },
+        body: JSON.stringify({ status: "completed" }),
+      });
+      expect(manualResponse.status).toBe(200);
+      const manualChange = await manualResponse.json() as { actualEnd: string };
+      const firstActualEnd = new Date(manualChange.actualEnd);
+      expect(firstActualEnd.getTime()).toBeGreaterThan(0);
+
+      const [afterManualCompletion] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(afterManualCompletion.actualEnd?.getTime()).toBe(firstActualEnd.getTime());
+
+      releaseDedicated();
+      const dedicatedResponse = await dedicatedRequest;
+      expect(dedicatedResponse.status).toBe(400);
+      expect(await dedicatedResponse.json()).toMatchObject({
+        message: "Change must be in progress to complete",
+      });
+
+      const [afterBothRequests] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(afterBothRequests.status).toBe("completed");
+      expect(afterBothRequests.actualEnd?.getTime()).toBe(firstActualEnd.getTime());
+    } finally {
+      releaseDedicated();
+      if (dedicatedRequest) await Promise.allSettled([dedicatedRequest]);
+      permissionSpy.mockRestore();
+      guardSpy.mockRestore();
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, managerId));
+    }
+  }, 15_000);
+
 
   it.each(["pending", null] as const)(
     "accepts exactly one of two competing votes when the original decision is %s",

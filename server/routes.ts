@@ -12524,7 +12524,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const ch = await storage.getChange(req.params.id);
       if (!ch) return res.status(404).json({ message: "Change not found" });
       if (ch.status !== "in_progress") return res.status(400).json({ message: "Change must be in progress to complete" });
-      await storage.updateChange(req.params.id, { status: "completed", actualEnd: new Date() } as any);
+      const result = await storage.updateChangeWithCabStatusGuard(
+        req.params.id,
+        { status: "completed" },
+        { allowedCurrentStatuses: ["in_progress"] },
+      );
+      if (result.statusInvalid) {
+        return res.status(400).json({ message: "Change must be in progress to complete" });
+      }
+      if (!result.change) return res.status(404).json({ message: "Change not found" });
       res.json(await storage.getChange(req.params.id));
     } catch (e) { console.error(e); respondWithApiError(res, e, "Failed to complete change"); }
   });
