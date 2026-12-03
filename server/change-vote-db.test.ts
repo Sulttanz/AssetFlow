@@ -1420,6 +1420,75 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it.each([
+    { status: "completed", decision: "approved" },
+    { status: "completed", decision: "rejected" },
+    { status: "cancelled", decision: "approved" },
+    { status: "cancelled", decision: "rejected" },
+  ] as const)("audits a late $decision vote on a $status change", async ({ status, decision }) => {
+    const voterId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    const voterLabel = "Late CAB Voter";
+
+    await db.insert(users).values({
+      id: voterId, username: `late-voter-${voterId}`, email: `${voterId}@example.invalid`,
+      password: "test-only", firstName: "Late", lastName: "CAB Voter",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Late CAB vote audit",
+      type: "standard", status, risk: "low",
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId, changeId, approverId: voterId, originalApproverId: voterId,
+      approverLabel: voterLabel, decision: "pending",
+    });
+
+    try {
+      const response = await fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": voterId },
+        body: JSON.stringify({ decision, comments: "Recorded after closure" }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        decision,
+        lateVote: true,
+        changeStatus: status,
+      });
+
+      const [savedApproval] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
+      expect(savedApproval.decision).toBe(decision);
+      expect(savedApproval.decidedAt).toBeInstanceOf(Date);
+
+      const [audit] = await db.select().from(auditLogs).where(eq(auditLogs.recordId, approvalId));
+      expect(audit).toMatchObject({
+        userId: voterId,
+        action: "UPDATE",
+        tableName: "change_approvals",
+        recordId: approvalId,
+        recordName: `CAB approver ${voterLabel} on change ${changeId}`,
+      });
+      expect(audit.timestamp).toBeInstanceOf(Date);
+      expect(JSON.parse(audit.oldValues!)).toMatchObject({ decision: "pending" });
+      expect(JSON.parse(audit.newValues!)).toMatchObject({
+        changeId,
+        approverId: voterId,
+        approverLabel: voterLabel,
+        decision,
+        comments: "Recorded after closure",
+        decidedAt: savedApproval.decidedAt!.toISOString(),
+      });
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange.status).toBe(status);
+    } finally {
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, voterId));
+    }
+  });
+
   it.each(["complete", "cancel"] as const)(
     "preserves the first committed %s when completion and cancellation race",
     async firstAction => {

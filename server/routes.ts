@@ -12795,6 +12795,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
+      const previousVote = { decision: existing.decision, comments: existing.comments };
       const approval = await storage.updateChangeApproval(
         req.params.changeId,
         req.params.approvalId,
@@ -12812,6 +12813,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
         return res.status(409).json({ message: "This CAB approval was already voted on or removed" });
       }
+
+      await logAudit(
+        user.id,
+        "UPDATE",
+        "change_approvals",
+        approval.id,
+        `CAB approver ${existing.approverLabel || existing.originalApproverId} on change ${req.params.changeId}`,
+        previousVote,
+        {
+          changeId: req.params.changeId,
+          approverId: existing.originalApproverId,
+          approverLabel: existing.approverLabel,
+          decision: approval.decision,
+          comments: approval.comments,
+          decidedAt: approval.decidedAt,
+        },
+        req,
+      );
 
       await publishCabChange();
       const currentChange = await storage.getChange(req.params.changeId);

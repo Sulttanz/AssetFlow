@@ -14,6 +14,7 @@ const store = vi.hoisted(() => ({
   getChange: vi.fn(),
   updateChangeApproval: vi.fn(),
   updateChange: vi.fn(),
+  createAuditLog: vi.fn(),
 }));
 const database = vi.hoisted(() => ({
   select: vi.fn(),
@@ -51,6 +52,8 @@ type Vote = {
   id: string;
   changeId: string;
   approverId: string | null;
+  originalApproverId: string;
+  approverLabel: string;
   decision: string | null;
   comments: string | null;
   decidedAt: Date | null;
@@ -106,7 +109,12 @@ describe("CAB change routes", () => {
     });
     store.getUserPermissions.mockResolvedValue([]);
     store.getUserRoles.mockResolvedValue([]);
-    votes = [{ id: "vote-1", changeId: "change-1", approverId: "alice", decision: "pending", comments: null, decidedAt: null }];
+    votes = [{
+      id: "vote-1", changeId: "change-1", approverId: "alice",
+      originalApproverId: "alice", approverLabel: "Alice Approver",
+      decision: "pending", comments: null, decidedAt: null,
+    }];
+    store.createAuditLog.mockResolvedValue(undefined);
     store.getModuleSetting.mockResolvedValue(undefined);
     store.updateModuleSetting.mockResolvedValue({ moduleKey: "itsm", enabled: true });
     store.getChangeApprovals.mockImplementation(async (changeId: string) => votes.filter(v => v.changeId === changeId));
@@ -350,6 +358,30 @@ describe("CAB change routes", () => {
       expect(votes[0].decision).toBe("rejected");
     },
   );
+
+  it.each(["approved", "rejected"] as const)("audits a successful %s CAB vote", async decision => {
+    const result = await cast(decision);
+
+    expect(result.status).toBe(200);
+    expect(store.createAuditLog).toHaveBeenCalledTimes(1);
+    const audit = store.createAuditLog.mock.calls[0][0];
+    expect(audit).toMatchObject({
+      userId: "alice",
+      action: "UPDATE",
+      tableName: "change_approvals",
+      recordId: "vote-1",
+      recordName: "CAB approver Alice Approver on change change-1",
+    });
+    expect(JSON.parse(audit.oldValues)).toMatchObject({ decision: "pending" });
+    expect(JSON.parse(audit.newValues)).toMatchObject({
+      changeId: "change-1",
+      approverId: "alice",
+      approverLabel: "Alice Approver",
+      decision,
+      comments: "Reviewed",
+      decidedAt: votes[0].decidedAt!.toISOString(),
+    });
+  });
 
   it("returns 400 for an invalid decision without saving anything", async () => {
     expect((await cast("abstain")).status).toBe(400);
