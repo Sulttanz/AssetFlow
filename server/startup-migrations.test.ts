@@ -287,6 +287,7 @@ describe("on-prem startup migrations", () => {
       "20261204_procurement_catalog_stock_adjustments.sql",
       "20261214_app_release_history.sql",
       "20261215_system_update_jobs.sql",
+      "20270101_access_governance_workflow.sql",
     ]) {
       const migration = await readFile(path.resolve(process.cwd(), "migrations/onprem", name), "utf8");
       expect(() => assertAdditiveMigration(migration, name)).not.toThrow();

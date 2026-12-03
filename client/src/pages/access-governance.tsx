@@ -1,53 +1,43 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Search, ShieldOff, Pencil, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import { Download, History, Loader2, Printer, Search, ShieldOff } from "lucide-react";
 import { ACCESS_TYPE_LABELS, ACCESS_TYPES, type AccessType } from "@shared/access-governance";
+import {
+  ACCESS_ENTITLEMENT_TIER_LABELS,
+  ACCESS_ENTITLEMENT_TIERS,
+  type AccessEntitlementTier,
+} from "@shared/access-governance-workflow";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { formatDateDisplay } from "@/lib/date-utils";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
+import { useLanguage } from "@/hooks/use-language";
 import Header from "@/components/layout/header";
 import { SearchablePicker, type PickerOption } from "@/components/access-governance/searchable-picker";
+import { AccessRequestWizard, type AccessCatalogItem } from "@/components/access-governance/request-wizard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { CalendarDateField } from "@/components/ui/calendar-date-field";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { Label } from "@/components/ui/label";
 
 type Employee = {
   id: string;
   employeeId: string | null;
   firstName: string;
   lastName: string;
-  email: string;
+  email: string | null;
   department: string | null;
+  departmentDetails?: { name: string } | null;
   status: string;
 };
 
-type AccessCatalogItem = {
-  key: string;
-  id: string;
-  name: string;
-  label: string;
-  accessType: AccessType;
-  source: "application" | "server" | "asset" | "dropdown";
-};
-
+type AccessStatus = "pending_approval" | "pending_provisioning" | "active" | "rejected" | "revoked" | "expired";
 type AccessRecord = {
   id: string;
   employeeId: string;
@@ -60,10 +50,24 @@ type AccessRecord = {
   businessJustification: string;
   grantDate: string;
   expiresAt: string | null;
+  status: AccessStatus;
+  grantType: "permanent" | "time_bound";
   expiryState: "active" | "expiring" | "expired" | "revoked";
-  status: "active" | "revoked" | "expired";
-  revokedAt: string | null;
+  criticalSystem: boolean;
+  systemOwner: string | null;
+  systemOwnerEmployeeIds: string[];
+  reviewDue: boolean;
+  nextReviewAt: string | null;
+  lastCertifiedAt: string | null;
+  ticketReference: string | null;
+  sodOverrideReason: string | null;
+  requestedAt: string | null;
+  requestedByUserId: string | null;
+  approvedAt: string | null;
+  provisionedAt: string | null;
+  provisioningEvidence: string | null;
   revocationReason: string | null;
+  revokedAt: string | null;
   employee: Employee;
 };
 
@@ -72,15 +76,56 @@ type AccessResponse = {
   total: number;
   page: number;
   pageSize: number;
-  expirySummary?: { expiring: number; expired: number };
+  expirySummary: {
+    expiring: number;
+    expired: number;
+    pendingApproval: number;
+    pendingProvisioning: number;
+    reviewDue: number;
+  };
 };
 
-type PrivilegeOption = { id: string; value: string; label: string; isActive: boolean };
-type ViewMode = "employee" | "system";
-type StatusFilter = "all" | "active" | "expiring" | "expired" | "expiry_review" | "revoked";
-type PageSize = 20 | 50;
+type AccessEvent = {
+  id: string;
+  eventType: string;
+  actorSnapshot: string;
+  reason: string;
+  payload: Record<string, unknown>;
+  occurredAt: string;
+};
 
-const accessTypeLabels = ACCESS_TYPE_LABELS;
+type SodRule = {
+  id: string;
+  tierA: AccessEntitlementTier;
+  tierB: AccessEntitlementTier;
+  description: string;
+  isActive: boolean;
+};
+
+type RevocationChecklistItem = {
+  employeeId: string;
+  employeeName: string;
+  department: string | null;
+  trigger: "asset_return" | "offboarding";
+  triggerDate: string | null;
+  handoverNumber: string | null;
+  assetName: string | null;
+  openAccessRights: Array<{ id: string; applicationName: string; status: string }>;
+};
+
+type StatusFilter =
+  | "all"
+  | "pending_approval"
+  | "pending_provisioning"
+  | "active"
+  | "expiring_soon"
+  | "expired_overdue"
+  | "review_due"
+  | "revoked"
+  | "rejected";
+type ActionMode = "approve" | "reject" | "provision" | "revoke" | "certify" | "renew";
+type ActionState = { record: AccessRecord; mode: ActionMode } | null;
+type PageSize = 20 | 50;
 
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url, { credentials: "include" });
@@ -91,491 +136,690 @@ async function fetchJson<T>(url: string): Promise<T> {
   return response.json();
 }
 
+function csvCell(value: unknown) {
+  const text = value == null ? "" : String(value);
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function eventTimestamp(value: string, language: "en" | "ar") {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const time = date.toLocaleTimeString(language === "ar" ? "ar-SA" : "en-GB", { hour: "2-digit", minute: "2-digit" });
+  return `${formatDateDisplay(value)} ${time}`;
+}
+
 export default function AccessGovernance() {
   const { toast } = useToast();
   const { user } = useAuth();
-  const canManageAccess = !!user?.permissions?.includes("employee_update");
-  const [view, setView] = useState<ViewMode>("employee");
-  const [employeeFilter, setEmployeeFilter] = useState("all");
+  const { t, language } = useLanguage();
+  const permissions = user?.permissions ?? [];
+  const canRequest = permissions.includes("access_request_create") || permissions.includes("employee_update") || permissions.includes("system_admin");
+  const canApprove = permissions.includes("access_request_approve") || permissions.includes("system_admin");
+  const canProvision = permissions.includes("access_request_provision") || permissions.includes("system_admin");
+  const canRevoke = permissions.includes("access_request_revoke") || permissions.includes("employee_update") || permissions.includes("system_admin");
+  const canCertify = permissions.includes("access_review_certify") || permissions.includes("system_admin");
+  const userEmployeeId = (user as any)?.employeeId as string | undefined;
+  const canManageRules = permissions.includes("access_sod_rule_manage") || permissions.includes("system_admin");
+
+  const initialParams = new URLSearchParams(window.location.search);
+  const [employeeFilter, setEmployeeFilter] = useState(initialParams.get("employeeId") ?? "all");
   const [systemFilter, setSystemFilter] = useState("all");
-  const [accessTypeFilter, setAccessTypeFilter] = useState<"all" | AccessType>("all");
+  const [departmentFilter, setDepartmentFilter] = useState("all");
+  const [privilegeFilter, setPrivilegeFilter] = useState<"all" | AccessEntitlementTier>("all");
+  const [grantTypeFilter, setGrantTypeFilter] = useState<"all" | "permanent" | "time_bound">("all");
+  const [criticalFilter, setCriticalFilter] = useState<"all" | "critical" | "noncritical">("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => {
-    const requested = new URLSearchParams(window.location.search).get("status");
-    return requested === "active" || requested === "expiring" || requested === "expired" || requested === "expiry_review" || requested === "revoked"
-      ? requested
+    const status = initialParams.get("status");
+    return status && ["pending_approval", "pending_provisioning", "active", "expiring_soon", "expired_overdue", "review_due", "revoked", "rejected"].includes(status)
+      ? status as StatusFilter
       : "all";
   });
-  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
+  const [expiryAfter, setExpiryAfter] = useState("");
+  const [expiryBefore, setExpiryBefore] = useState("");
+  const [search, setSearch] = useState(initialParams.get("search") ?? "");
   const [pageSize, setPageSize] = useState<PageSize>(20);
   const [page, setPage] = useState(1);
-  const [editingRecord, setEditingRecord] = useState<AccessRecord | null>(null);
-  const [nextPrivilege, setNextPrivilege] = useState("");
-  const [nextExpiresAt, setNextExpiresAt] = useState("");
-  const [businessJustification, setBusinessJustification] = useState("");
-  const [revokingRecord, setRevokingRecord] = useState<AccessRecord | null>(null);
-  const [revokeReason, setRevokeReason] = useState("");
-
-  const { data: employees = [], isLoading: employeesLoading } = useQuery<Employee[]>({
-    queryKey: ["/api/employees"],
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [actionState, setActionState] = useState<ActionState>(null);
+  const [actionReason, setActionReason] = useState("");
+  const [historyRecord, setHistoryRecord] = useState<AccessRecord | null>(null);
+  const [sodRuleDialogOpen, setSodRuleDialogOpen] = useState(false);
+  const [newRule, setNewRule] = useState<{ tierA: AccessEntitlementTier; tierB: AccessEntitlementTier; description: string }>({
+    tierA: "read_only",
+    tierB: "admin_privileged",
+    description: "",
   });
+
+  const { data: employees = [], isLoading: employeesLoading } = useQuery<Employee[]>({ queryKey: ["/api/employees"] });
   const { data: catalog = [], isLoading: catalogLoading } = useQuery<AccessCatalogItem[]>({
     queryKey: ["/api/access-governance/catalog"],
   });
-  const { data: privilegeOptions = [] } = useQuery<PrivilegeOption[]>({
-    queryKey: ["/api/dropdowns/options/access_privilege_level"],
+  const { data: rules = [] } = useQuery<SodRule[]>({ queryKey: ["/api/access-governance/sod-rules"] });
+  const { data: revocationChecklist = [] } = useQuery<RevocationChecklistItem[]>({
+    queryKey: ["/api/access-governance/revocation-checklist"],
   });
 
-  const catalogPickerOptions = useMemo<PickerOption[]>(() => [
-    { value: "all", label: "All systems and legacy records" },
+  const catalogOptions = useMemo<PickerOption[]>(() => [
+    { value: "all", label: t("All targets and historical grants") },
     ...catalog.map(item => ({
       value: item.key,
       label: item.label,
-      description: accessTypeLabels[item.accessType],
+      description: item.criticalSystem ? t("Critical system") : item.source === "server" ? t("Infrastructure server") : t("CMDB application"),
     })),
-  ], [catalog]);
-  const employeePickerOptions = useMemo<PickerOption[]>(() => [
-    { value: "all", label: "All employees" },
+  ], [catalog, t]);
+  const employeeOptions = useMemo<PickerOption[]>(() => [
+    { value: "all", label: t("All employees") },
     ...employees.map(employee => ({
       value: employee.id,
       label: `${employee.firstName} ${employee.lastName}`,
-      description: [employee.employeeId, employee.email, employee.status === "disabled" ? "Disabled" : ""].filter(Boolean).join(" · "),
+      description: [employee.employeeId, employee.departmentDetails?.name ?? employee.department, employee.status === "disabled" ? t("Disabled") : ""].filter(Boolean).join(" · "),
     })),
-  ], [employees]);
+  ], [employees, t]);
+  const departmentOptions = useMemo(() => Array.from(new Set(employees.map(employee => (employee.departmentDetails?.name ?? employee.department)?.trim()).filter((value): value is string => Boolean(value)))).sort(), [employees]);
   const selectedCatalog = catalog.find(item => item.key === systemFilter);
 
   const queryUrl = useMemo(() => {
-    const params = new URLSearchParams({
-      page: String(page),
-      pageSize: String(pageSize),
-      status: statusFilter,
-    });
+    const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), status: statusFilter });
     if (search.trim()) params.set("search", search.trim());
-    if (accessTypeFilter !== "all") params.set("accessType", accessTypeFilter);
-    if (view === "employee" && employeeFilter !== "all") params.set("employeeId", employeeFilter);
-    if (view === "system" && selectedCatalog) {
+    if (employeeFilter !== "all") params.set("employeeId", employeeFilter);
+    if (selectedCatalog) {
       params.set("catalogSource", selectedCatalog.source);
       params.set("catalogItemId", selectedCatalog.id);
     }
+    if (departmentFilter !== "all") params.set("department", departmentFilter);
+    if (privilegeFilter !== "all") params.set("privilegeTier", privilegeFilter);
+    if (grantTypeFilter !== "all") params.set("grantType", grantTypeFilter);
+    if (criticalFilter !== "all") params.set("criticalSystem", criticalFilter);
+    if (expiryAfter) params.set("expiryAfter", expiryAfter);
+    if (expiryBefore) params.set("expiryBefore", expiryBefore);
     return `/api/access-governance?${params.toString()}`;
-  }, [accessTypeFilter, employeeFilter, page, pageSize, search, selectedCatalog, statusFilter, view]);
+  }, [criticalFilter, departmentFilter, employeeFilter, expiryAfter, expiryBefore, grantTypeFilter, page, pageSize, privilegeFilter, search, selectedCatalog, statusFilter]);
 
   const { data, isLoading, isError, error } = useQuery<AccessResponse>({
     queryKey: ["/api/access-governance", queryUrl],
     queryFn: () => fetchJson<AccessResponse>(queryUrl),
   });
+  const { data: events = [] } = useQuery<AccessEvent[]>({
+    queryKey: ["/api/access-governance/events", historyRecord?.id],
+    queryFn: () => fetchJson<AccessEvent[]>(`/api/access-governance/${historyRecord!.id}/events`),
+    enabled: Boolean(historyRecord),
+  });
 
-  useEffect(() => {
-    setPage(1);
-  }, [view, employeeFilter, systemFilter, accessTypeFilter, statusFilter, search, pageSize]);
+  useEffect(() => setPage(1), [
+    employeeFilter, systemFilter, departmentFilter, privilegeFilter, grantTypeFilter,
+    criticalFilter, statusFilter, expiryAfter, expiryBefore, search, pageSize,
+  ]);
 
-  const invalidateGovernance = async (employeeId: string) => {
+  const invalidateGovernance = async (employeeId?: string) => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["/api/access-governance"] }),
-      queryClient.invalidateQueries({ queryKey: [`/api/employees/${employeeId}/access-rights`] }),
-      queryClient.invalidateQueries({ queryKey: [`/api/employees/${employeeId}/offboarding-review`] }),
+      queryClient.invalidateQueries({ queryKey: ["/api/access-governance/revocation-checklist"] }),
+      ...(employeeId ? [
+        queryClient.invalidateQueries({ queryKey: [`/api/employees/${employeeId}/access-rights`] }),
+        queryClient.invalidateQueries({ queryKey: [`/api/employees/${employeeId}/offboarding-review`] }),
+      ] : []),
     ]);
   };
 
-  const updatePrivilegeMutation = useMutation({
-    mutationFn: ({ record, privilegeLevel, expiresAt, businessJustification }: { record: AccessRecord; privilegeLevel: string; expiresAt: string; businessJustification: string }) =>
-      apiRequest("PUT", `/api/employees/${record.employeeId}/access-rights/${record.id}`, {
-        privilegeLevel,
-        expiresAt: expiresAt || null,
-        businessJustification,
-      }),
-    onSuccess: async (_result, variables) => {
-      await invalidateGovernance(variables.record.employeeId);
-      setEditingRecord(null);
-      toast({ title: "Privilege updated" });
+  const actionMutation = useMutation({
+    mutationFn: async ({ record, mode, reason }: { record: AccessRecord; mode: ActionMode; reason: string }) => {
+      const endpoint = mode === "revoke" || mode === "renew"
+        ? `/api/employees/${record.employeeId}/access-rights/${record.id}/${mode === "renew" ? "extend" : "revoke"}`
+        : `/api/access-governance/${record.id}/${mode}`;
+      const body = mode === "provision" ? { evidence: reason } :
+        mode === "renew" ? { days: 90, businessJustification: reason } : { reason };
+      const response = await apiRequest("POST", endpoint, body);
+      return response.json();
+    },
+    onSuccess: async () => {
+      const employeeId = actionState?.record.employeeId;
+      await invalidateGovernance(employeeId);
+      const finishedAction = actionState?.mode;
+      setActionState(null);
+      setActionReason("");
+      toast({ title: finishedAction ? t(`${finishedAction[0].toUpperCase()}${finishedAction.slice(1)} recorded`) : t("Access action recorded") });
     },
     onError: (mutationError: Error) => toast({
-      title: "Could not update privilege",
+      title: t("Could not update access grant"),
       description: mutationError.message,
       variant: "destructive",
     }),
   });
 
-  const revokeMutation = useMutation({
-    mutationFn: ({ record, reason }: { record: AccessRecord; reason: string }) =>
-      apiRequest("POST", `/api/employees/${record.employeeId}/access-rights/${record.id}/revoke`, { reason }),
-    onSuccess: async (_result, variables) => {
-      await invalidateGovernance(variables.record.employeeId);
-      setRevokingRecord(null);
-      setRevokeReason("");
-      toast({ title: "Access revoked", description: "The historical entitlement remains in the audit record." });
+  const ruleCreateMutation = useMutation({
+    mutationFn: async () => {
+      const response = await apiRequest("POST", "/api/access-governance/sod-rules", newRule);
+      return response.json();
     },
-    onError: (mutationError: Error) => toast({
-      title: "Could not revoke access",
-      description: mutationError.message,
-      variant: "destructive",
-    }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["/api/access-governance/sod-rules"] });
+      setNewRule({ tierA: "read_only", tierB: "admin_privileged", description: "" });
+      setSodRuleDialogOpen(false);
+      toast({ title: t("SoD rule added") });
+    },
+    onError: (mutationError: Error) => toast({ title: t("Could not add SoD rule"), description: mutationError.message, variant: "destructive" }),
   });
-
-  const extendMutation = useMutation({
-    mutationFn: ({ record, days }: { record: AccessRecord; days: number }) =>
-      apiRequest("POST", `/api/employees/${record.employeeId}/access-rights/${record.id}/extend`, {
-        days,
-        businessJustification: record.businessJustification,
-      }),
-    onSuccess: async (_result, variables) => {
-      await invalidateGovernance(variables.record.employeeId);
-      toast({ title: "Access extended", description: "The extension and review reason were added to the immutable audit trail." });
+  const ruleUpdateMutation = useMutation({
+    mutationFn: async ({ rule, isActive }: { rule: SodRule; isActive: boolean }) => {
+      const response = await apiRequest("PATCH", `/api/access-governance/sod-rules/${rule.id}`, { isActive });
+      return response.json();
     },
-    onError: (mutationError: Error) => toast({
-      title: "Could not extend access",
-      description: mutationError.message,
-      variant: "destructive",
-    }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/access-governance/sod-rules"] }),
+    onError: (mutationError: Error) => toast({ title: t("Could not update SoD rule"), description: mutationError.message, variant: "destructive" }),
   });
 
   const total = data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const first = total === 0 ? 0 : (page - 1) * pageSize + 1;
   const last = Math.min(page * pageSize, total);
+  const statusLabel = (record: AccessRecord) => {
+    if (record.status === "pending_approval") return t("Pending Approval");
+    if (record.status === "pending_provisioning") return t("Pending Provisioning");
+    if (record.status === "rejected") return t("Rejected");
+    if (record.status === "revoked") return t("Revoked");
+    if (record.status === "expired" || record.expiryState === "expired") return t("Expired / Overdue");
+    if (record.expiryState === "expiring") return t("Expiring Soon");
+    return t("Active");
+  };
+  const statusVariant = (record: AccessRecord) => {
+    if (record.status === "rejected" || record.status === "expired" || record.expiryState === "expired") return "destructive" as const;
+    if (record.status === "pending_approval" || record.status === "pending_provisioning" || record.expiryState === "expiring" || record.reviewDue) return "outline" as const;
+    if (record.status === "active") return "default" as const;
+    return "secondary" as const;
+  };
+  const openAction = (record: AccessRecord, mode: ActionMode) => {
+    setActionState({ record, mode });
+    setActionReason("");
+  };
+
+  const exportCsv = async () => {
+    try {
+      const filterParams = new URLSearchParams(queryUrl.split("?")[1] ?? "");
+      filterParams.set("pageSize", "50");
+      const firstPage = await fetchJson<AccessResponse>(`/api/access-governance?${new URLSearchParams(filterParams).toString()}`);
+      const allRecords = [...firstPage.records];
+      for (let nextPage = 2; nextPage <= Math.ceil(firstPage.total / 50); nextPage += 1) {
+        filterParams.set("page", String(nextPage));
+        const response = await fetchJson<AccessResponse>(`/api/access-governance?${filterParams.toString()}`);
+        allRecords.push(...response.records);
+      }
+      const columns = [
+        t("Employee"), t("Department"), t("Target"), t("Entitlement tier"), t("Grant type"),
+        t("System owner"), t("Start date"), t("Expiry date"), t("Status"), t("Critical system"),
+        t("Ticket or change reference"), t("Business justification"),
+      ];
+      const rows = allRecords.map(record => [
+        `${record.employee.firstName} ${record.employee.lastName}`,
+        record.employee.department ?? record.employee.departmentDetails?.name ?? "",
+        record.applicationName,
+        ACCESS_ENTITLEMENT_TIER_LABELS[record.privilegeLevel as AccessEntitlementTier] ?? record.privilegeLevel,
+        record.grantType === "time_bound" ? t("Time-Bound") : t("Permanent"),
+        record.systemOwner ?? "",
+        formatDateDisplay(record.grantDate),
+        record.expiresAt ? formatDateDisplay(record.expiresAt) : t("No expiry"),
+        statusLabel(record),
+        record.criticalSystem ? t("Yes") : t("No"),
+        record.ticketReference ?? "",
+        record.businessJustification,
+      ]);
+      const csv = "\uFEFF" + [columns, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n");
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `access-governance-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (exportError) {
+      toast({
+        title: t("Could not export access records"),
+        description: exportError instanceof Error ? exportError.message : t("Try again."),
+        variant: "destructive",
+      });
+    }
+  };
+
+  const exportHistoryCsv = () => {
+    if (!historyRecord) return;
+    const columns = [t("Event"), t("Target"), t("Employee"), t("Actor"), t("Timestamp"), t("Reason")];
+    const rows = events.map(event => [
+      t(event.eventType),
+      historyRecord.applicationName,
+      `${historyRecord.employee.firstName} ${historyRecord.employee.lastName}`,
+      event.actorSnapshot,
+      eventTimestamp(event.occurredAt, language),
+      event.reason,
+    ]);
+    const csv = "\uFEFF" + [columns, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `access-history-${historyRecord.id}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const actionTitle = actionState ? t({
+    approve: "Approve access request",
+    reject: "Reject access request",
+    provision: "Record provisioning",
+    revoke: "Revoke access",
+    certify: "Certify access review",
+    renew: "Renew access grant",
+  }[actionState.mode]) : "";
+  const actionFieldLabel = actionState?.mode === "provision" ? t("Provisioning evidence") :
+    actionState?.mode === "certify" ? t("Certification reason") :
+      actionState?.mode === "renew" ? t("Renewal reason") :
+      actionState?.mode === "approve" ? t("Approval reason") :
+        actionState?.mode === "reject" ? t("Rejection reason") : t("Revocation reason");
 
   return (
-    <div data-testid="access-governance-page">
+    <div data-testid="access-governance-page" dir={language === "ar" ? "rtl" : "ltr"}>
       <Header
-        title="Access Governance"
-        description="Review employee entitlements across applications, VPNs, servers, and cloud tenants."
+        title={t("Access Governance")}
+        description={t("Govern CMDB and infrastructure access from request through periodic review and revocation.")}
         showAddButton={false}
         showSearch={false}
       />
-
       <main className="space-y-5 p-4 md:p-6">
-      <Tabs value={view} onValueChange={value => setView(value as ViewMode)}>
-        <TabsList>
-          <TabsTrigger value="employee">By Employee</TabsTrigger>
-          <TabsTrigger value="system">By System / Server</TabsTrigger>
-        </TabsList>
-        <TabsContent value="employee" className="mt-4">
-          <div className="max-w-xl space-y-2">
-            <label className="text-sm font-medium" htmlFor="governance-employee">Employee</label>
-            <SearchablePicker
-              id="governance-employee"
-              ariaLabel="Filter by employee"
-              value={employeeFilter}
-              onChange={setEmployeeFilter}
-              options={employeePickerOptions}
-              placeholder={employeesLoading ? "Loading employees…" : "Select employee"}
-              searchPlaceholder="Search employees…"
-              disabled={employeesLoading}
-            />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold">{t("Access matrix and active grants")}</h2>
+            <p className="text-sm text-muted-foreground">{t("Requests stay inactive until they are approved and technical fulfillment is recorded.")}</p>
           </div>
-        </TabsContent>
-        <TabsContent value="system" className="mt-4">
-          <div className="max-w-xl space-y-2">
-            <label className="text-sm font-medium" htmlFor="governance-system">System, application, server, or VPN</label>
-            <SearchablePicker
-              id="governance-system"
-              ariaLabel="Filter by system"
-              value={systemFilter}
-              onChange={setSystemFilter}
-              options={catalogPickerOptions}
-              placeholder={catalogLoading ? "Loading system catalog…" : "Select a catalog system"}
-              searchPlaceholder="Search applications, servers, VPNs…"
-              disabled={catalogLoading}
-            />
+          <div className="flex flex-wrap gap-2 print:hidden">
+            {canRequest && <Button onClick={() => setWizardOpen(true)}>{t("Request access")}</Button>}
+            {canManageRules && <Button variant="outline" onClick={() => setSodRuleDialogOpen(true)}>{t("Manage SoD rules")}</Button>}
+            <Button variant="outline" onClick={exportCsv} disabled={isLoading || total === 0}><Download className="me-2 h-4 w-4" />{t("Export CSV")}</Button>
+            <Button variant="outline" onClick={() => window.print()}><Printer className="me-2 h-4 w-4" />{t("Print")}</Button>
           </div>
-        </TabsContent>
-      </Tabs>
+        </div>
 
-      <div className="grid gap-3 md:grid-cols-3">
-        <button
-          type="button"
-          onClick={() => setStatusFilter("expiring")}
-          className="rounded-xl border border-amber-300 bg-amber-50/70 p-4 text-left transition hover:bg-amber-100/70"
-        >
-          <span className="flex items-center justify-between text-sm font-medium text-amber-900">
-            Expiring in 30 days <Badge variant="outline" className="border-amber-500 text-amber-800">{data?.expirySummary?.expiring ?? 0}</Badge>
-          </span>
-          <span className="mt-1 block text-xs text-amber-800/80">Review and extend or revoke soon-to-expire access.</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setStatusFilter("expired")}
-          className="rounded-xl border border-red-300 bg-red-50/70 p-4 text-left transition hover:bg-red-100/70"
-        >
-          <span className="flex items-center justify-between text-sm font-medium text-red-900">
-            Expired access <Badge variant="destructive">{data?.expirySummary?.expired ?? 0}</Badge>
-          </span>
-          <span className="mt-1 block text-xs text-red-800/80">Confirm revocation or extend a legitimate entitlement.</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setStatusFilter("expiry_review")}
-          className={`rounded-xl border p-4 text-left transition ${statusFilter === "expiry_review" ? "border-primary bg-primary/5" : "border-slate-200 bg-white hover:bg-slate-50"}`}
-        >
-          <span className="flex items-center justify-between text-sm font-medium">
-            Expiring & expired review queue
-            <Badge variant="secondary">{(data?.expirySummary?.expiring ?? 0) + (data?.expirySummary?.expired ?? 0)}</Badge>
-          </span>
-          <span className="mt-1 block text-xs text-muted-foreground">Open the combined periodic access-review view.</span>
-        </button>
-      </div>
+        <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          {([
+            ["pending_approval", t("Pending Approval"), data?.expirySummary.pendingApproval ?? 0, "border-indigo-200 bg-indigo-50 text-indigo-950"],
+            ["pending_provisioning", t("Pending Provisioning"), data?.expirySummary.pendingProvisioning ?? 0, "border-sky-200 bg-sky-50 text-sky-950"],
+            ["expiring_soon", t("Expiring Soon"), data?.expirySummary.expiring ?? 0, "border-amber-300 bg-amber-50 text-amber-950"],
+            ["expired_overdue", t("Expired / Overdue"), data?.expirySummary.expired ?? 0, "border-red-300 bg-red-50 text-red-950"],
+            ["review_due", t("Reviews Due"), data?.expirySummary.reviewDue ?? 0, "border-violet-200 bg-violet-50 text-violet-950"],
+          ] as const).map(([status, label, count, className]) => (
+            <button
+              key={status}
+              type="button"
+              onClick={() => setStatusFilter(status)}
+              className={`rounded-xl border p-4 text-start transition hover:brightness-[0.98] ${className} ${statusFilter === status ? "ring-2 ring-primary" : ""}`}
+            >
+              <span className="flex items-center justify-between gap-2 text-sm font-medium">
+                {label}<Badge variant="outline">{count}</Badge>
+              </span>
+            </button>
+          ))}
+        </section>
 
-      <Card>
-        <CardContent className="space-y-4 p-4">
-          <div className="grid gap-3 md:grid-cols-[minmax(240px,1fr)_200px_180px]">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={search}
-                onChange={event => setSearch(event.target.value)}
-                placeholder="Search employee, system, email, or account…"
-                className="pl-9"
-                aria-label="Search access governance records"
+        <Card>
+          <CardContent className="space-y-4 p-4">
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+              <div className="relative">
+                <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  placeholder={t("Search employee, department, target, or ticket…")}
+                  className="ps-9"
+                  aria-label={t("Search access records")}
+                />
+              </div>
+              <SearchablePicker
+                id="access-filter-employee"
+                ariaLabel={t("Filter by employee")}
+                value={employeeFilter}
+                onChange={setEmployeeFilter}
+                options={employeeOptions}
+                placeholder={employeesLoading ? t("Loading employees…") : t("All employees")}
+                searchPlaceholder={t("Search employees…")}
+                disabled={employeesLoading}
               />
-            </div>
-            <Select value={accessTypeFilter} onValueChange={value => setAccessTypeFilter(value as "all" | AccessType)}>
-              <SelectTrigger aria-label="Filter by access category"><SelectValue placeholder="All access types" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All access types</SelectItem>
-                {ACCESS_TYPES.map(type => <SelectItem key={type} value={type}>{accessTypeLabels[type]}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={statusFilter} onValueChange={value => setStatusFilter(value as StatusFilter)}>
-              <SelectTrigger aria-label="Filter by access status"><SelectValue placeholder="All statuses" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All statuses</SelectItem>
-                <SelectItem value="active">Active</SelectItem>
-                <SelectItem value="expiring">Expiring in 30 days</SelectItem>
-                <SelectItem value="expired">Expired</SelectItem>
-                <SelectItem value="expiry_review">Expiring & expired review</SelectItem>
-                <SelectItem value="revoked">Revoked</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          {isError && (
-            <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
-              {error instanceof Error ? error.message : "Could not load access governance records."}
-            </div>
-          )}
-
-          <div className="overflow-x-auto rounded-md border">
-            <Table className="min-w-[1120px]">
-              <TableHeader>
-                <TableRow>
-                  {view === "system" && <TableHead>Employee</TableHead>}
-                  {view === "employee" && employeeFilter === "all" && <TableHead>Employee</TableHead>}
-                  <TableHead>System</TableHead>
-                  <TableHead>Access Type</TableHead>
-                  <TableHead>Privilege</TableHead>
-                  <TableHead>Account</TableHead>
-                  <TableHead>Grant Date</TableHead>
-                  <TableHead>Expires</TableHead>
-                  <TableHead>Business Justification</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {isLoading ? (
-                  <TableRow><TableCell colSpan={(view === "system" || employeeFilter === "all") ? 10 : 9} className="py-10 text-center text-muted-foreground"><Loader2 className="mr-2 inline h-4 w-4 animate-spin" />Loading access records…</TableCell></TableRow>
-                ) : data?.records.length ? data.records.map(record => (
-                  <TableRow key={record.id}>
-                    {(view === "system" || employeeFilter === "all") && (
-                      <TableCell>
-                        <div className="font-medium">{record.employee.firstName} {record.employee.lastName}</div>
-                        <div className="text-xs text-muted-foreground">{record.employee.employeeId || record.employee.email}</div>
-                      </TableCell>
-                    )}
-                    <TableCell className="font-medium">{record.applicationName}</TableCell>
-                    <TableCell><Badge variant="outline">{accessTypeLabels[record.accessType] ?? record.accessType}</Badge></TableCell>
-                    <TableCell>{privilegeOptions.find(option => option.value === record.privilegeLevel)?.label ?? record.privilegeLevel}</TableCell>
-                    <TableCell>{record.accountUsername || "—"}</TableCell>
-                    <TableCell className="whitespace-nowrap">{formatDateDisplay(record.grantDate)}</TableCell>
-                    <TableCell className="whitespace-nowrap">{record.expiresAt ? formatDateDisplay(record.expiresAt) : "No expiry"}</TableCell>
-                    <TableCell className="max-w-[210px] truncate" title={record.businessJustification}>{record.businessJustification}</TableCell>
-                    <TableCell>
-                      <Badge variant={record.expiryState === "expired" ? "destructive" : record.expiryState === "expiring" ? "outline" : record.status === "active" ? "default" : "secondary"} className={record.expiryState === "expiring" ? "border-amber-500 text-amber-700" : ""}>
-                        {record.expiryState === "expiring" ? "Expiring soon" : record.expiryState === "expired" ? "Expired" : record.status === "active" ? "Active" : "Revoked"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex justify-end gap-1.5">
-                        {canManageAccess && record.status === "active" && record.employee.status !== "disabled" && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setEditingRecord(record);
-                              setNextPrivilege(record.privilegeLevel);
-                              setNextExpiresAt(record.expiresAt ?? "");
-                              setBusinessJustification(record.businessJustification ?? "");
-                            }}
-                            aria-label={`Edit privilege for ${record.employee.firstName} ${record.employee.lastName}`}
-                            title="Edit privilege"
-                          >
-                            <Pencil className="mr-1 h-3.5 w-3.5" /> Edit Privilege
-                          </Button>
-                        )}
-                        {canManageAccess && record.status === "active" && record.expiryState !== "expiring" && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setRevokingRecord(record)}
-                            disabled={revokeMutation.isPending}
-                            aria-label={`Revoke access for ${record.employee.firstName} ${record.employee.lastName}`}
-                            title="Revoke access"
-                          >
-                            <ShieldOff className="mr-1 h-3.5 w-3.5" /> Revoke
-                          </Button>
-                        )}
-                        {canManageAccess && (record.expiryState === "expiring" || record.expiryState === "expired") && (
-                          <>
-                            {record.employee.status !== "disabled" && record.businessJustification !== "Legacy access record - justification pending review" && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => extendMutation.mutate({ record, days: 90 })}
-                                disabled={extendMutation.isPending}
-                                aria-label={`Extend ${record.applicationName} access by 90 days`}
-                                title="Extend access by 90 days"
-                              >
-                                Extend 90d
-                              </Button>
-                            )}
-                            {record.status !== "revoked" && (
-                              <Button
-                                size="sm"
-                                variant="destructive"
-                                onClick={() => revokeMutation.mutate({
-                                  record,
-                                  reason: "Periodic access review: auditor confirmed revocation.",
-                                })}
-                                disabled={revokeMutation.isPending}
-                                aria-label={`Confirm revocation of ${record.applicationName} for ${record.employee.firstName} ${record.employee.lastName}`}
-                                title="Confirm revocation during periodic review"
-                              >
-                                Confirm Revocation
-                              </Button>
-                            )}
-                          </>
-                        )}
-                        {!canManageAccess
-                          ? <span className="pr-2 text-xs text-muted-foreground">Read only</span>
-                          : record.status !== "active" && record.expiryState !== "expired" && <span className="pr-2 text-xs text-muted-foreground">No actions</span>}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                )) : (
-                  <TableRow>
-                    <TableCell
-                      colSpan={(view === "system" || employeeFilter === "all") ? 10 : 9}
-                      className="py-12 text-center text-muted-foreground"
-                    >
-                      {view === "employee" && employeeFilter !== "all" && !employees.some(employee => employee.id === employeeFilter)
-                        ? "Select an employee to review their access."
-                        : "No access entitlements match these filters."}
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </div>
-
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="text-sm text-muted-foreground">
-              Showing {first}–{last} of {total} access records
-            </div>
-            <div className="flex items-center gap-3">
-              <Select value={String(pageSize)} onValueChange={value => setPageSize(Number(value) as PageSize)}>
-                <SelectTrigger className="h-9 w-[110px]" aria-label="Rows per page"><SelectValue /></SelectTrigger>
+              <SearchablePicker
+                id="access-filter-target"
+                ariaLabel={t("Filter by CMDB target")}
+                value={systemFilter}
+                onChange={setSystemFilter}
+                options={catalogOptions}
+                placeholder={catalogLoading ? t("Loading targets…") : t("All targets and historical grants")}
+                searchPlaceholder={t("Search applications and servers…")}
+                disabled={catalogLoading}
+              />
+              <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
+                <SelectTrigger aria-label={t("Filter by department")}><SelectValue placeholder={t("All departments")} /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="20">20 rows</SelectItem>
-                  <SelectItem value="50">50 rows</SelectItem>
+                  <SelectItem value="all">{t("All departments")}</SelectItem>
+                  {departmentOptions.map(department => <SelectItem key={department} value={department}>{department}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <span className="whitespace-nowrap text-sm text-muted-foreground">Page {page} of {pages}</span>
-              <Button variant="outline" size="sm" onClick={() => setPage(current => Math.max(1, current - 1))} disabled={page <= 1 || isLoading}>
-                <ChevronLeft className="mr-1 h-4 w-4" /> Previous
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => setPage(current => Math.min(pages, current + 1))} disabled={page >= pages || isLoading}>
-                Next <ChevronRight className="ml-1 h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Dialog open={Boolean(editingRecord)} onOpenChange={open => { if (!open) setEditingRecord(null); }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Edit Access Entitlement</DialogTitle>
-            <DialogDescription>
-              Update the privilege level, expiry date, and business justification for this employee’s access.
-            </DialogDescription>
-          </DialogHeader>
-          {editingRecord && (
-            <div className="space-y-4">
-              <div className="rounded-md bg-muted p-3">
-                <div className="font-medium">{editingRecord.applicationName}</div>
-                <div className="text-sm text-muted-foreground">
-                  {editingRecord.employee.firstName} {editingRecord.employee.lastName} · {accessTypeLabels[editingRecord.accessType]}
+              <Select value={privilegeFilter} onValueChange={value => setPrivilegeFilter(value as "all" | AccessEntitlementTier)}>
+                <SelectTrigger aria-label={t("Filter by entitlement tier")}><SelectValue placeholder={t("All tiers")} /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t("All tiers")}</SelectItem>
+                  {ACCESS_ENTITLEMENT_TIERS.map(tier => <SelectItem key={tier} value={tier}>{t(ACCESS_ENTITLEMENT_TIER_LABELS[tier])}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Select value={grantTypeFilter} onValueChange={value => setGrantTypeFilter(value as "all" | "permanent" | "time_bound")}>
+                <SelectTrigger aria-label={t("Filter by grant type")}><SelectValue placeholder={t("All grant types")} /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t("All grant types")}</SelectItem>
+                  <SelectItem value="permanent">{t("Permanent")}</SelectItem>
+                  <SelectItem value="time_bound">{t("Time-Bound")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select value={criticalFilter} onValueChange={value => setCriticalFilter(value as "all" | "critical" | "noncritical")}>
+                <SelectTrigger aria-label={t("Filter by criticality")}><SelectValue placeholder={t("All systems")} /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t("All systems")}</SelectItem>
+                  <SelectItem value="critical">{t("Critical systems only")}</SelectItem>
+                  <SelectItem value="noncritical">{t("Non-critical systems")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select value={statusFilter} onValueChange={value => setStatusFilter(value as StatusFilter)}>
+                <SelectTrigger aria-label={t("Filter by status")}><SelectValue placeholder={t("All statuses")} /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t("All statuses")}</SelectItem>
+                  <SelectItem value="pending_approval">{t("Pending Approval")}</SelectItem>
+                  <SelectItem value="pending_provisioning">{t("Pending Provisioning")}</SelectItem>
+                  <SelectItem value="active">{t("Active")}</SelectItem>
+                  <SelectItem value="expiring_soon">{t("Expiring Soon")}</SelectItem>
+                  <SelectItem value="expired_overdue">{t("Expired / Overdue")}</SelectItem>
+                  <SelectItem value="review_due">{t("Reviews Due")}</SelectItem>
+                  <SelectItem value="revoked">{t("Revoked")}</SelectItem>
+                  <SelectItem value="rejected">{t("Rejected")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <Label htmlFor="access-expiry-after" className="text-xs">{t("Expiry from")}</Label>
+                  <CalendarDateField id="access-expiry-after" value={expiryAfter} onChange={event => setExpiryAfter(event.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="access-expiry-before" className="text-xs">{t("Expiry to")}</Label>
+                  <CalendarDateField id="access-expiry-before" value={expiryBefore} onChange={event => setExpiryBefore(event.target.value)} />
                 </div>
               </div>
-              <label htmlFor="governance-privilege" className="text-sm font-medium">Privilege Level</label>
-              <Select value={nextPrivilege} onValueChange={setNextPrivilege}>
-                <SelectTrigger id="governance-privilege"><SelectValue placeholder="Select privilege" /></SelectTrigger>
-                <SelectContent>
-                  {privilegeOptions.filter(option => option.isActive !== false).map(option => (
-                    <SelectItem key={option.id} value={option.value}>{option.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <div className="space-y-2">
-                <label htmlFor="governance-expires-at" className="text-sm font-medium">Expiry Date · optional</label>
-                <CalendarDateField id="governance-expires-at" value={nextExpiresAt} onChange={event => setNextExpiresAt(event.target.value)} />
+            </div>
+
+            {isError && (
+              <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
+                {error instanceof Error ? error.message : t("Could not load access governance records.")}
               </div>
-              <div className="space-y-2">
-                <label htmlFor="governance-business-justification" className="text-sm font-medium">Business Justification · required</label>
-                <Textarea id="governance-business-justification" value={businessJustification} onChange={event => setBusinessJustification(event.target.value)} maxLength={4000} rows={4} placeholder="Explain the business need for this access and privilege." />
+            )}
+
+            <div className="overflow-x-auto rounded-md border">
+              <Table className="min-w-[1580px]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t("Employee")}</TableHead>
+                    <TableHead>{t("Department")}</TableHead>
+                    <TableHead>{t("CMDB / Infrastructure target")}</TableHead>
+                    <TableHead>{t("Entitlement tier")}</TableHead>
+                    <TableHead>{t("Grant type")}</TableHead>
+                    <TableHead>{t("System owner")}</TableHead>
+                    <TableHead>{t("Start date")}</TableHead>
+                    <TableHead>{t("Expiry date")}</TableHead>
+                    <TableHead>{t("Next review")}</TableHead>
+                    <TableHead>{t("Status")}</TableHead>
+                    <TableHead>{t("Ticket reference")}</TableHead>
+                    <TableHead className="print:hidden">{t("Actions")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {isLoading ? (
+                    <TableRow><TableCell colSpan={12} className="py-10 text-center text-muted-foreground"><Loader2 className="me-2 inline h-4 w-4 animate-spin" />{t("Loading access records…")}</TableCell></TableRow>
+                  ) : data?.records.length ? data.records.map(record => (
+                    <TableRow key={record.id}>
+                      <TableCell>
+                        <div className="font-medium">{record.employee.firstName} {record.employee.lastName}</div>
+                        <div className="text-xs text-muted-foreground">{record.employee.employeeId || record.employee.email || "—"}</div>
+                      </TableCell>
+                      <TableCell>{record.employee.department || record.employee.departmentDetails?.name || "—"}</TableCell>
+                      <TableCell>
+                        <div className="font-medium">{record.applicationName}</div>
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          <Badge variant="outline">{t(ACCESS_TYPE_LABELS[record.accessType] ?? record.accessType)}</Badge>
+                          {record.criticalSystem && <Badge variant="destructive">{t("Critical")}</Badge>}
+                        </div>
+                      </TableCell>
+                      <TableCell>{t(ACCESS_ENTITLEMENT_TIER_LABELS[record.privilegeLevel as AccessEntitlementTier] ?? record.privilegeLevel)}</TableCell>
+                      <TableCell>{record.grantType === "time_bound" ? t("Time-Bound") : t("Permanent")}</TableCell>
+                      <TableCell>{record.systemOwner || "—"}</TableCell>
+                      <TableCell className="whitespace-nowrap">{formatDateDisplay(record.grantDate)}</TableCell>
+                      <TableCell className="whitespace-nowrap">{record.expiresAt ? formatDateDisplay(record.expiresAt) : t("No expiry")}</TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        {record.nextReviewAt ? formatDateDisplay(record.nextReviewAt) : "—"}
+                        {record.reviewDue && <Badge variant="outline" className="ms-1 border-violet-400 text-violet-700">{t("Due")}</Badge>}
+                      </TableCell>
+                      <TableCell><Badge variant={statusVariant(record)}>{statusLabel(record)}</Badge></TableCell>
+                      <TableCell>{record.ticketReference || "—"}</TableCell>
+                      <TableCell className="print:hidden">
+                        <div className="flex flex-wrap gap-1.5">
+                          {canApprove && record.status === "pending_approval" && (
+                            <>
+                              <Button size="sm" variant="outline" onClick={() => openAction(record, "approve")}>{t("Approve")}</Button>
+                              <Button size="sm" variant="outline" onClick={() => openAction(record, "reject")}>{t("Reject")}</Button>
+                            </>
+                          )}
+                          {canProvision && record.status === "pending_provisioning" && !record.provisionedAt &&
+                            <Button size="sm" variant="outline" onClick={() => openAction(record, "provision")}>{t("Record fulfillment")}</Button>}
+                          {(canCertify || Boolean(userEmployeeId && record.systemOwnerEmployeeIds.includes(userEmployeeId))) && record.status === "active" &&
+                            <Button size="sm" variant="outline" onClick={() => openAction(record, "certify")}>{record.reviewDue ? t("Certify review") : t("Certify")}</Button>}
+                          {canRevoke && ["active", "pending_approval", "pending_provisioning", "expired"].includes(record.status) &&
+                            <Button size="sm" variant="outline" onClick={() => openAction(record, "revoke")}><ShieldOff className="me-1 h-3.5 w-3.5" />{t("Revoke")}</Button>}
+                          {canApprove && (record.expiryState === "expiring" || record.status === "expired") &&
+                            <Button size="sm" variant="outline" onClick={() => openAction(record, "renew")}>{t("Renew 90 days")}</Button>}
+                          <Button size="sm" variant="ghost" onClick={() => setHistoryRecord(record)} aria-label={t("View lifecycle audit history")}>
+                            <History className="me-1 h-3.5 w-3.5" />{t("History")}
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )) : (
+                    <TableRow><TableCell colSpan={12} className="py-12 text-center text-muted-foreground">{t("No access grants match these filters.")}</TableCell></TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-sm text-muted-foreground">{t("Showing")} {first}–{last} {t("of")} {total} {t("access records")}</div>
+              <div className="flex items-center gap-3">
+                <Select value={String(pageSize)} onValueChange={value => setPageSize(Number(value) as PageSize)}>
+                  <SelectTrigger className="h-9 w-[110px]" aria-label={t("Rows per page")}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="20">20 {t("rows")}</SelectItem>
+                    <SelectItem value="50">50 {t("rows")}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <span className="whitespace-nowrap text-sm text-muted-foreground">{t("Page")} {page} {t("of")} {pages}</span>
+                <Button variant="outline" size="sm" onClick={() => setPage(current => Math.max(1, current - 1))} disabled={page <= 1 || isLoading}>{t("Previous")}</Button>
+                <Button variant="outline" size="sm" onClick={() => setPage(current => Math.min(pages, current + 1))} disabled={page >= pages || isLoading}>{t("Next")}</Button>
               </div>
             </div>
-          )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="space-y-3 p-4">
+            <div>
+              <h2 className="font-semibold">{t("Offboarding and asset-return revocation checklist")}</h2>
+              <p className="text-sm text-muted-foreground">{t("Review open grants after a return receipt or employee offboarding.")}</p>
+            </div>
+            {revocationChecklist.length === 0 ? (
+              <p className="text-sm text-muted-foreground">{t("No open access grants are waiting on an offboarding or asset-return review.")}</p>
+            ) : (
+              <div className="overflow-x-auto rounded-md border">
+                <Table>
+                  <TableHeader><TableRow>
+                    <TableHead>{t("Employee")}</TableHead>
+                    <TableHead>{t("Trigger")}</TableHead>
+                    <TableHead>{t("Date")}</TableHead>
+                    <TableHead>{t("Returned asset")}</TableHead>
+                    <TableHead>{t("Open grants")}</TableHead>
+                    <TableHead className="print:hidden">{t("Actions")}</TableHead>
+                  </TableRow></TableHeader>
+                  <TableBody>
+                    {revocationChecklist.map(item => (
+                      <TableRow key={item.employeeId}>
+                        <TableCell>
+                          <div className="font-medium">{item.employeeName}</div>
+                          <div className="text-xs text-muted-foreground">{item.department || "—"}</div>
+                        </TableCell>
+                        <TableCell>{item.trigger === "asset_return" ? t("Asset returned") : t("Offboarded")}</TableCell>
+                        <TableCell>{item.triggerDate ? formatDateDisplay(item.triggerDate) : "—"}</TableCell>
+                        <TableCell>{item.assetName ? `${item.assetName}${item.handoverNumber ? ` · ${item.handoverNumber}` : ""}` : "—"}</TableCell>
+                        <TableCell>
+                          <div className="space-y-1">
+                            <Badge variant="outline">{item.openAccessRights.length} {t("grants")}</Badge>
+                            <div className="text-xs text-muted-foreground">{item.openAccessRights.map(right => right.applicationName).join(", ")}</div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="print:hidden">
+                          <Button size="sm" variant="outline" onClick={() => {
+                            setEmployeeFilter(item.employeeId);
+                            setStatusFilter("all");
+                          }}>{t("Review grants")}</Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-semibold">{t("Segregation-of-duties guardrails")}</h2>
+                <p className="text-sm text-muted-foreground">{t("Conflicting entitlement tiers are flagged before submission and require a recorded override.")}</p>
+              </div>
+              {canManageRules && <Button variant="outline" size="sm" onClick={() => setSodRuleDialogOpen(true)}>{t("Add conflict rule")}</Button>}
+            </div>
+            {rules.length === 0 ? <p className="text-sm text-muted-foreground">{t("No SoD conflict rules are configured.")}</p> : (
+              <div className="flex flex-wrap gap-2">
+                {rules.map(rule => (
+                  <div key={rule.id} className={`flex items-center gap-2 rounded-md border px-3 py-2 text-sm ${rule.isActive ? "" : "opacity-60"}`}>
+                    <span>{t(ACCESS_ENTITLEMENT_TIER_LABELS[rule.tierA])} ↔ {t(ACCESS_ENTITLEMENT_TIER_LABELS[rule.tierB])}</span>
+                    <span className="text-muted-foreground">{rule.description}</span>
+                    {canManageRules && <Button size="sm" variant="ghost" onClick={() => ruleUpdateMutation.mutate({ rule, isActive: !rule.isActive })}>
+                      {rule.isActive ? t("Deactivate") : t("Reactivate")}
+                    </Button>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </main>
+
+      <AccessRequestWizard open={wizardOpen} onOpenChange={setWizardOpen} initialEmployeeId={employeeFilter === "all" ? undefined : employeeFilter} />
+
+      <Dialog open={Boolean(actionState)} onOpenChange={open => { if (!open) { setActionState(null); setActionReason(""); } }}>
+        <DialogContent dir={language === "ar" ? "rtl" : "ltr"}>
+          <DialogHeader>
+            <DialogTitle>{actionTitle}</DialogTitle>
+            <DialogDescription>
+              {actionState && `${actionState.record.applicationName} · ${actionState.record.employee.firstName} ${actionState.record.employee.lastName}`}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="access-action-reason">{actionFieldLabel}</Label>
+            <Textarea
+              id="access-action-reason"
+              value={actionReason}
+              onChange={event => setActionReason(event.target.value)}
+              maxLength={4000}
+              rows={4}
+              placeholder={actionState?.mode === "provision" ? t("Record the change, evidence, or fulfillment reference.") : t("Document the reason for this lifecycle action.")}
+              required
+            />
+          </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setEditingRecord(null)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setActionState(null)}>{t("Cancel")}</Button>
             <Button
-              onClick={() => editingRecord && updatePrivilegeMutation.mutate({ record: editingRecord, privilegeLevel: nextPrivilege, expiresAt: nextExpiresAt, businessJustification: businessJustification.trim() })}
-              disabled={!editingRecord || !nextPrivilege || !businessJustification.trim() || businessJustification.trim().length < 5 || (nextExpiresAt !== "" && nextExpiresAt < editingRecord.grantDate) || (nextPrivilege === editingRecord.privilegeLevel && nextExpiresAt === (editingRecord.expiresAt ?? "") && businessJustification.trim() === editingRecord.businessJustification) || updatePrivilegeMutation.isPending}
+              variant={actionState?.mode === "reject" || actionState?.mode === "revoke" ? "destructive" : "default"}
+              onClick={() => actionState && actionReason.trim().length >= 3 && actionMutation.mutate({
+                record: actionState.record,
+                mode: actionState.mode,
+                reason: actionReason.trim(),
+              })}
+              disabled={!actionState || actionReason.trim().length < 3 || actionMutation.isPending}
             >
-              {updatePrivilegeMutation.isPending ? "Saving…" : "Save Entitlement"}
+              {actionMutation.isPending ? t("Saving…") : t("Confirm")}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={Boolean(revokingRecord)} onOpenChange={open => { if (!open) { setRevokingRecord(null); setRevokeReason(""); } }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Revoke system access?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {revokingRecord
-                ? `This will revoke ${revokingRecord.applicationName} access for ${revokingRecord.employee.firstName} ${revokingRecord.employee.lastName}. The record will remain in the audit history.`
-                : "This will revoke the selected access entitlement."}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="space-y-2">
-            <label htmlFor="governance-revoke-reason" className="text-sm font-medium">Revocation Reason · required</label>
-            <Textarea id="governance-revoke-reason" value={revokeReason} onChange={event => setRevokeReason(event.target.value)} maxLength={2000} rows={3} placeholder="Record why this access is being revoked." />
+      <Dialog open={Boolean(historyRecord)} onOpenChange={open => { if (!open) setHistoryRecord(null); }}>
+        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" dir={language === "ar" ? "rtl" : "ltr"}>
+          <DialogHeader>
+            <DialogTitle>{t("Immutable access lifecycle history")}</DialogTitle>
+            <DialogDescription>{historyRecord?.applicationName} · {historyRecord?.employee.firstName} {historyRecord?.employee.lastName}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            {events.length === 0 ? <p className="text-sm text-muted-foreground">{t("No lifecycle events are recorded for this grant.")}</p> : events.map(event => (
+              <div key={event.id} className="rounded-md border p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Badge variant="outline">{t(event.eventType)}</Badge>
+                  <span className="text-xs text-muted-foreground">{eventTimestamp(event.occurredAt, language)}</span>
+                </div>
+                <div className="mt-2 text-sm font-medium">{event.actorSnapshot}</div>
+                <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">{event.reason}</p>
+              </div>
+            ))}
           </div>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={event => {
-                event.preventDefault();
-                if (revokingRecord && revokeReason.trim().length >= 3) revokeMutation.mutate({ record: revokingRecord, reason: revokeReason.trim() });
-              }}
-              disabled={revokeMutation.isPending || revokeReason.trim().length < 3}
-            >
-              {revokeMutation.isPending ? "Revoking…" : "Revoke Access"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-      </main>
+          <DialogFooter>
+            <Button variant="outline" onClick={exportHistoryCsv} disabled={events.length === 0}><Download className="me-2 h-4 w-4" />{t("Export history CSV")}</Button>
+            <Button variant="outline" onClick={() => setHistoryRecord(null)}>{t("Close")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={sodRuleDialogOpen} onOpenChange={setSodRuleDialogOpen}>
+        <DialogContent dir={language === "ar" ? "rtl" : "ltr"}>
+          <DialogHeader>
+            <DialogTitle>{t("Add segregation-of-duties rule")}</DialogTitle>
+            <DialogDescription>{t("Requests combining these entitlement tiers will require a documented override.")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label>{t("First entitlement tier")}</Label>
+                <Select value={newRule.tierA} onValueChange={tierA => setNewRule(current => ({ ...current, tierA: tierA as AccessEntitlementTier }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>{ACCESS_ENTITLEMENT_TIERS.map(tier => <SelectItem key={tier} value={tier}>{t(ACCESS_ENTITLEMENT_TIER_LABELS[tier])}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>{t("Conflicting tier")}</Label>
+                <Select value={newRule.tierB} onValueChange={tierB => setNewRule(current => ({ ...current, tierB: tierB as AccessEntitlementTier }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>{ACCESS_ENTITLEMENT_TIERS.map(tier => <SelectItem key={tier} value={tier}>{t(ACCESS_ENTITLEMENT_TIER_LABELS[tier])}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="sod-rule-description">{t("Rule description")}</Label>
+              <Textarea id="sod-rule-description" value={newRule.description} onChange={event => setNewRule(current => ({ ...current, description: event.target.value }))} maxLength={1000} rows={3} required />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSodRuleDialogOpen(false)}>{t("Cancel")}</Button>
+            <Button
+              onClick={() => ruleCreateMutation.mutate()}
+              disabled={newRule.tierA === newRule.tierB || newRule.description.trim().length < 3 || ruleCreateMutation.isPending}
+            >{ruleCreateMutation.isPending ? t("Saving…") : t("Save rule")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

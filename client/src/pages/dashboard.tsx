@@ -155,7 +155,7 @@ export default function Dashboard() {
       "/projects": ["project_management", ["project_view", "project_manage", "system_admin"]],
       "/risks": ["risk_management", ["risk_manage", "change_manage", "compliance_view", "audit_view", "system_admin"]],
       "/changes": ["itsm", ["change_view_all", "change_view_own", "system_admin"]],
-      "/access-governance": ["asset_management", ["access_governance_view", "system_admin"]],
+      "/access-governance": ["asset_management", ["access_governance_view", "access_request_create", "access_request_approve", "access_request_provision", "access_request_revoke", "access_review_certify", "access_sod_rule_manage", "system_admin"]],
       "/incidents/tracker": ["itsm", ["ticket_view_all", "system_admin"]],
       "/service-requests/tracker": ["itsm", ["ticket_view_all", "system_admin"]],
     };

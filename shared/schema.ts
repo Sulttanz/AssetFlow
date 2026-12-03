@@ -38,6 +38,24 @@ export const employeeAccessRights = pgTable("employee_access_rights", {
   grantDate: date("grant_date").notNull().default(sql`CURRENT_DATE`),
   expiresAt: date("expires_at"),
   status: text("status").notNull().default("active"),
+  grantType: text("grant_type").notNull().default("permanent"),
+  requestGroupId: varchar("request_group_id"),
+  requestedByUserId: varchar("requested_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  requestedAt: timestamp("requested_at"),
+  ticketReference: text("ticket_reference"),
+  approvedByUserId: varchar("approved_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  approvedAt: timestamp("approved_at"),
+  approvalReason: text("approval_reason"),
+  rejectedByUserId: varchar("rejected_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  rejectedAt: timestamp("rejected_at"),
+  rejectionReason: text("rejection_reason"),
+  provisionedByUserId: varchar("provisioned_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  provisionedAt: timestamp("provisioned_at"),
+  provisioningEvidence: text("provisioning_evidence"),
+  sodOverrideReason: text("sod_override_reason"),
+  nextReviewAt: date("next_review_at"),
+  lastCertifiedAt: timestamp("last_certified_at"),
+  lastCertifiedByUserId: varchar("last_certified_by_user_id").references(() => users.id, { onDelete: "set null" }),
   revokedAt: timestamp("revoked_at"),
   revocationReason: text("revocation_reason"),
   createdAt: timestamp("created_at").notNull().default(sql`now()`),
@@ -46,6 +64,37 @@ export const employeeAccessRights = pgTable("employee_access_rights", {
   index("employee_access_rights_employee_idx").on(table.employeeId, table.status),
   index("employee_access_rights_catalog_idx").on(table.catalogSource, table.catalogItemId, table.status),
   index("employee_access_rights_expiry_idx").on(table.expiresAt, table.status),
+]);
+
+export const employeeAccessGovernanceEvents = pgTable("employee_access_governance_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  accessRightId: varchar("access_right_id").notNull().references(() => employeeAccessRights.id, { onDelete: "restrict" }),
+  employeeId: varchar("employee_id").notNull().references(() => employees.id, { onDelete: "restrict" }),
+  eventType: text("event_type").notNull(),
+  actorUserId: varchar("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+  actorSnapshot: text("actor_snapshot").notNull(),
+  reason: text("reason").notNull(),
+  payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+  occurredAt: timestamp("occurred_at").notNull().default(sql`now()`),
+}, table => [
+  check("employee_access_governance_event_type_check", sql`${table.eventType} IN ('Requested', 'Approved', 'Rejected', 'Provisioned', 'Renewed', 'Revoked', 'Certified', 'Expired', 'Activated')`),
+  index("employee_access_governance_events_right_idx").on(table.accessRightId, table.occurredAt),
+  index("employee_access_governance_events_employee_idx").on(table.employeeId, table.occurredAt),
+]);
+
+export const employeeAccessSodRules = pgTable("employee_access_sod_rules", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tierA: text("tier_a").notNull(),
+  tierB: text("tier_b").notNull(),
+  description: text("description").notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  createdByUserId: varchar("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").notNull().default(sql`now()`),
+  updatedAt: timestamp("updated_at").notNull().default(sql`now()`),
+}, table => [
+  check("employee_access_sod_rule_tiers_check", sql`${table.tierA} < ${table.tierB}`),
+  uniqueIndex("employee_access_sod_rule_pair_uidx").on(table.tierA, table.tierB),
+  index("employee_access_sod_rule_active_idx").on(table.isActive),
 ]);
 
 export const employeeOffboardingClearances = pgTable("employee_offboarding_clearances", {
@@ -2305,7 +2354,8 @@ export const insertEmployeeAccessRightSchema = createInsertSchema(employeeAccess
   accountUsername: z.string().trim().max(200).nullable().optional(),
   businessJustification: z.string().trim().min(5).max(4000),
   expiresAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-  status: z.enum(["active", "revoked", "expired"]).default("active"),
+  status: z.enum(["pending_approval", "pending_provisioning", "active", "rejected", "revoked", "expired"]).default("active"),
+  grantType: z.enum(["permanent", "time_bound"]).default("permanent"),
 }).omit({ id: true, revokedAt: true, revocationReason: true, createdAt: true, updatedAt: true });
 export const insertAssignmentSchema = createInsertSchema(assignments).omit({ id: true });
 export const insertAssetHandoverSchema = createInsertSchema(assetHandovers).omit({ id: true, handoverNumber: true, assignmentId: true, issuedByUserId: true, acknowledged: true, acknowledgedAt: true, signatureData: true, createdAt: true }).extend({

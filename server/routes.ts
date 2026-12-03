@@ -29,7 +29,7 @@ import {
   insertContractSchema, insertAssetDisposalRecordSchema, insertAssetAuditSessionSchema, insertAssetAuditItemSchema, insertAssetRelationshipSchema,
   insertServiceContractSchema, updateServiceContractSchema, serviceContracts, systemNotifications,
   insertTicketSchema, insertTicketCommentSchema, insertTicketAttachmentSchema,
-  assetAttachments, ticketAttachments, changes, changeBlackouts, changeApprovals, changeReportLayouts, users, employees, employeeAccessRights, employeeOffboardingClearances, auditLogs, assets, assignments, contracts, softwareLicenseAllocations, dropdownOptions,
+  assetAttachments, ticketAttachments, changes, changeBlackouts, changeApprovals, changeReportLayouts, users, employees, employeeAccessRights, employeeAccessGovernanceEvents, employeeAccessSodRules, employeeOffboardingClearances, assetHandovers, auditLogs, assets, assignments, contracts, softwareLicenseAllocations, dropdownOptions,
   incidents, incidentActivities, incidentCatalogItems, insertIncidentCatalogItemSchema, serviceRequestActivities, insertSlaPolicySchema,
   projects, projectManagers, projectTeamMembers, projectTasks, insertProjectSchema, slaPolicies, serviceRequests, insertIncidentSchema, updateIncidentSchema, insertServiceRequestSchema, catalogItems, serviceCatalogItems, roles, userRoles, vendors,
   assignmentGroups, assignmentGroupMembers, insertAssignmentGroupSchema, insertGroupMemberSchema,
@@ -52,11 +52,20 @@ import { canTransitionPurchaseOrder } from "@shared/purchase-order-lifecycle";
 import { db, pool } from "./db";
 import { eq, and, inArray, isNull, isNotNull, sql, or, ilike, desc, asc, gte, lt, lte } from "drizzle-orm";
 import {
-  ACCESS_DROPDOWN_CATEGORIES,
   ACCESS_TYPES,
-  classifyAccessAsset,
   type AccessType,
 } from "@shared/access-governance";
+import {
+  ACCESS_ENTITLEMENT_TIERS,
+  accessGovernanceReasonSchema,
+  accessGovernanceRequestSchema,
+  accessProvisionSchema,
+  accessSodCheckSchema,
+  accessSodPairKey,
+  accessSodRuleSchema,
+  accessSodRuleUpdateSchema,
+  type AccessEntitlementTier,
+} from "@shared/access-governance-workflow";
 import { getPersonaRoleKeys, isPersonaApiAllowed } from "@shared/personas";
 import { isDemoViewer } from "@shared/demo-viewer";
 import { allocateSoftwareSeat, releaseSoftwareSeat, updateAssetWithLicenseChecks, AssetLicenseError } from "./asset-licensing";
@@ -457,10 +466,58 @@ async function logEmployeeAccessMutation(
   });
 }
 
+async function appendEmployeeAccessGovernanceEvent(
+  executor: any,
+  input: {
+    accessRightId: string;
+    employeeId: string;
+    eventType: string;
+    actorUserId?: string | null;
+    actorSnapshot: string;
+    reason: string;
+    payload?: Record<string, unknown>;
+  },
+) {
+  await executor.insert(employeeAccessGovernanceEvents).values({
+    accessRightId: input.accessRightId,
+    employeeId: input.employeeId,
+    eventType: input.eventType,
+    actorUserId: input.actorUserId ?? null,
+    actorSnapshot: input.actorSnapshot,
+    reason: input.reason,
+    payload: input.payload ?? {},
+  });
+}
+
 async function expireDueEmployeeAccessRights() {
   try {
     const today = toDateInputValue(new Date());
     return await db.transaction(async tx => {
+      const readyRows = await tx.update(employeeAccessRights).set({
+        status: "active",
+        nextReviewAt: sql`${today}::date + interval '90 days'`,
+        updatedAt: new Date(),
+      }).where(and(
+        eq(employeeAccessRights.status, "pending_provisioning"),
+        isNotNull(employeeAccessRights.approvedAt),
+        isNotNull(employeeAccessRights.provisionedAt),
+        sql`${employeeAccessRights.grantDate} <= ${today}::date`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM employees e
+          WHERE e.id = ${employeeAccessRights.employeeId}
+            AND lower(btrim(e.status)) <> 'active'
+        )`,
+      )).returning();
+      for (const row of readyRows) {
+        await appendEmployeeAccessGovernanceEvent(tx, {
+          accessRightId: row.id,
+          employeeId: row.employeeId,
+          eventType: "Activated",
+          actorSnapshot: "System",
+          reason: "The approved grant reached its scheduled start date.",
+          payload: { status: "active", grantDate: row.grantDate },
+        });
+      }
       const expiredRows = await tx.update(employeeAccessRights).set({
         status: "expired",
         updatedAt: new Date(),
@@ -477,8 +534,16 @@ async function expireDueEmployeeAccessRights() {
           oldValues: { status: "active", expiresAt: row.expiresAt },
           newValues: { status: "expired", expiresAt: row.expiresAt, employeeId: row.employeeId },
         });
+        await appendEmployeeAccessGovernanceEvent(tx, {
+          accessRightId: row.id,
+          employeeId: row.employeeId,
+          eventType: "Expired",
+          actorSnapshot: "System",
+          reason: `Access automatically expired on ${row.expiresAt ?? "its end date"}.`,
+          payload: { status: "expired", expiresAt: row.expiresAt },
+        });
       }
-      return expiredRows.length;
+      return expiredRows.length + readyRows.length;
     });
   } catch (error) {
     console.error("Failed to expire employee access rights:", error);
@@ -543,6 +608,12 @@ const PERSONA_PERMISSION_DEFINITIONS = [
   { name: "asset_view", description: "View the asset inventory", resource: "assets", action: "view" },
   { name: "my_assets_view", description: "View assets assigned to the signed-in employee", resource: "assets", action: "view_own" },
   { name: "access_governance_view", description: "View access governance records without changing them", resource: "access_governance", action: "view" },
+  { name: "access_request_create", description: "Submit employee access requests", resource: "access_governance", action: "request" },
+  { name: "access_request_approve", description: "Approve or reject access requests and renewals", resource: "access_governance", action: "approve" },
+  { name: "access_request_provision", description: "Record technical fulfillment evidence for access requests", resource: "access_governance", action: "provision" },
+  { name: "access_request_revoke", description: "Revoke active employee access grants", resource: "access_governance", action: "revoke" },
+  { name: "access_review_certify", description: "Certify periodic employee access reviews", resource: "access_governance", action: "certify" },
+  { name: "access_sod_rule_manage", description: "Create and deactivate access segregation-of-duties rules", resource: "access_governance", action: "manage_sod_rules" },
   { name: "audit_view", description: "View system audit records", resource: "audit_logs", action: "view" },
   { name: "cmdb_view", description: "View application and server configuration records", resource: "cmdb", action: "view" },
   { name: "finance_view", description: "View financial management records", resource: "finance", action: "view" },
@@ -563,6 +634,7 @@ const PERSONA_ROLE_PERMISSIONS: Record<string, readonly string[]> = {
     "assignment_create", "assignment_update", "assignment_return",
     "maintenance_create", "maintenance_update", "maintenance_delete",
     "ticket_view_all", "ticket_manage", "user_view", "change_view_all", "change_manage",
+    "access_governance_view", "access_request_provision", "access_request_revoke",
   ],
   cab_member: ["change_view_all", "change_approve"],
   it_manager: [
@@ -570,6 +642,8 @@ const PERSONA_ROLE_PERMISSIONS: Record<string, readonly string[]> = {
     "assignment_create", "assignment_update", "assignment_return",
     "maintenance_create", "maintenance_update", "maintenance_delete",
     "ticket_view_all", "ticket_manage", "user_view", "employee_update", "offboarding_approve",
+    "access_governance_view", "access_request_create", "access_request_approve", "access_request_provision",
+    "access_request_revoke", "access_review_certify", "access_sod_rule_manage",
     "change_view_all", "change_approve", "change_manage", "cmdb_view", "finance_view",
     "incident_catalog_manage",
     "purchase_order_create", "purchase_order_update", "purchase_order_delete",
@@ -588,7 +662,7 @@ const PERSONA_ROLE_PERMISSIONS: Record<string, readonly string[]> = {
     "department_create", "department_update", "department_delete",
     "user_view",
   ],
-  auditor: ["asset_view", "access_governance_view", "audit_view", "compliance_view"],
+  auditor: ["asset_view", "access_governance_view", "access_review_certify", "audit_view", "compliance_view"],
   read_only_user: ["asset_view", "access_governance_view", "audit_view", "compliance_view"],
 } as const;
 
@@ -3775,6 +3849,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         { name: 'maintenance_update', description: 'Update maintenance schedules and records', resource: 'maintenance', action: 'update' },
         { name: 'maintenance_delete', description: 'Delete maintenance schedules and records', resource: 'maintenance', action: 'delete' },
         { name: 'access_governance_view', description: 'View access governance records without changing them', resource: 'access_governance', action: 'view' },
+        { name: 'access_request_create', description: 'Submit employee access requests', resource: 'access_governance', action: 'request' },
+        { name: 'access_request_approve', description: 'Approve or reject access requests and renewals', resource: 'access_governance', action: 'approve' },
+        { name: 'access_request_provision', description: 'Record technical fulfillment evidence for access requests', resource: 'access_governance', action: 'provision' },
+        { name: 'access_request_revoke', description: 'Revoke active employee access grants', resource: 'access_governance', action: 'revoke' },
+        { name: 'access_review_certify', description: 'Certify periodic employee access reviews', resource: 'access_governance', action: 'certify' },
+        { name: 'access_sod_rule_manage', description: 'Create and deactivate access segregation-of-duties rules', resource: 'access_governance', action: 'manage_sod_rules' },
         { name: 'audit_view', description: 'View system audit records', resource: 'audit_logs', action: 'view' },
         { name: 'cmdb_view', description: 'View application and server configuration records', resource: 'cmdb', action: 'view' },
         { name: 'finance_view', description: 'View financial management records', resource: 'finance', action: 'view' },
@@ -5028,7 +5108,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .where(and(eq(softwareLicenseAllocations.employeeId, employee.id), isNull(softwareLicenseAllocations.releasedAt))),
       executor.select().from(employeeAccessRights).where(and(
         eq(employeeAccessRights.employeeId, employee.id),
-        eq(employeeAccessRights.status, "active"),
+        inArray(employeeAccessRights.status, ["active", "expired", "pending_approval", "pending_provisioning"]),
       )),
       employee.email ? executor.select({ id: users.id, username: users.username, email: users.email, isActive: users.isActive })
         .from(users).where(sql`lower(${users.email}) = ${employee.email.trim().toLowerCase()}`) : Promise.resolve([]),
@@ -5051,43 +5131,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
     };
   };
 
-  const validatePrivilegeLevel = async (executor: any, privilegeLevel: string) => {
-    const normalized = privilegeLevel.trim().toLocaleLowerCase();
-    const [option] = await executor.select({ id: dropdownOptions.id }).from(dropdownOptions).where(and(
-      sql`lower(btrim(${dropdownOptions.category})) = 'access_privilege_level'`,
-      sql`lower(btrim(${dropdownOptions.value})) = ${normalized}`,
-      eq(dropdownOptions.isActive, true),
-    )).limit(1);
-    if (!option) throw Object.assign(new Error("Select an active privilege level from System Dropdowns"), { status: 400 });
-  };
-
   const getAccessSystemCatalog = async (executor: any) => {
-    const [assetRows, systemOptions, applicationRows, serverRows] = await Promise.all([
-      executor.select({
-        id: assets.id,
-        name: assets.name,
-        assetTag: assets.assetTag,
-        type: assets.type,
-        category: assets.category,
-        status: assets.status,
-        lifecycleStatus: assets.lifecycleStatus,
-      }).from(assets),
-      executor.select({
-        id: dropdownOptions.id,
-        category: dropdownOptions.category,
-        value: dropdownOptions.value,
-        label: dropdownOptions.label,
-      }).from(dropdownOptions).where(eq(dropdownOptions.isActive, true)),
+    if (!await isFeatureEnabled("cmdb")) return [];
+    const [applicationRows, serverRows] = await Promise.all([
       executor.select({
         id: cmdbApplications.id,
         name: cmdbApplications.name,
         vendor: cmdbApplications.vendor,
         status: cmdbApplications.status,
+        criticalityRating: cmdbApplications.criticalityRating,
+        businessOwner: cmdbApplications.businessOwner,
+        technicalOwner: cmdbApplications.technicalOwner,
+        ownerName: sql<string | null>`COALESCE(
+          (SELECT concat_ws(' ', e.first_name, e.last_name) FROM employees e WHERE e.id = ${cmdbApplications.businessOwner}),
+          (SELECT concat_ws(' ', e.first_name, e.last_name) FROM employees e WHERE e.id = ${cmdbApplications.technicalOwner})
+        )`,
       }).from(cmdbApplications),
       executor.select({
         id: servers.id,
         hostname: servers.hostname,
         status: servers.status,
+        environment: servers.environment,
       }).from(servers),
     ]);
     const catalog: Array<{
@@ -5096,7 +5160,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       name: string;
       label: string;
       accessType: AccessType;
-      source: "application" | "server" | "asset" | "dropdown";
+      source: "application" | "server";
+      criticalSystem: boolean;
+      ownerName: string | null;
+      ownerEmployeeIds: string[];
     }> = [];
     const seen = new Set<string>();
     const normalized = (value: unknown) => normalizeLookupKey(String(value ?? ""));
@@ -5107,20 +5174,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       catalog.push({ ...item, key: `${item.source}:${item.id}` });
     };
 
-    for (const option of systemOptions) {
-      const accessType = ACCESS_DROPDOWN_CATEGORIES[normalized(option.category)];
-      if (!accessType) continue;
-      const optionLabel = String(option.label ?? option.value ?? "").trim();
-      if (!optionLabel) continue;
-      add({
-        id: option.id,
-        name: optionLabel,
-        label: optionLabel,
-        accessType,
-        source: "dropdown",
-      });
-    }
-
     for (const application of applicationRows) {
       if (normalized(application.status) !== "active") continue;
       const name = String(application.name ?? "").trim();
@@ -5130,11 +5183,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         label: application.vendor ? `${name} · ${application.vendor}` : name,
         accessType: "application",
         source: "application",
+        criticalSystem: ["p1", "critical"].includes(normalized(application.criticalityRating)),
+        ownerName: application.ownerName,
+        ownerEmployeeIds: [application.businessOwner, application.technicalOwner].filter((id): id is string => Boolean(id)),
       });
     }
 
     for (const server of serverRows) {
-      if (normalized(server.status) === "offline") continue;
+      if (["offline", "inactive", "disabled", "retired", "disposed", "decommissioned", "removed"].includes(normalized(server.status))) continue;
       const hostname = String(server.hostname ?? "").trim();
       add({
         id: server.id,
@@ -5142,17 +5198,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         label: hostname,
         accessType: "server_remote_access",
         source: "server",
+        criticalSystem: normalized(server.environment) === "production",
+        ownerName: null,
+        ownerEmployeeIds: [],
       });
-    }
-
-    for (const asset of assetRows) {
-      const accessType = classifyAccessAsset(String(asset.type ?? ""), String(asset.category ?? ""));
-      const inactiveStatuses = new Set(["inactive", "disabled", "retired", "disposed", "decommissioned"]);
-      if (!accessType || inactiveStatuses.has(normalized(asset.status)) ||
-        inactiveStatuses.has(normalized(asset.lifecycleStatus))) continue;
-      const name = String(asset.name ?? "").trim();
-      const label = asset.assetTag ? `${name} · ${asset.assetTag}` : name;
-      add({ id: asset.id, name, label, accessType, source: "asset" });
     }
 
     return catalog.sort((left, right) =>
@@ -5162,33 +5211,139 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   const resolveAccessSystem = async (
     executor: any,
-    selection: { catalogSource: "application" | "server" | "asset" | "dropdown"; catalogItemId: string; accessType: AccessType },
+    selection: { catalogSource: "application" | "server"; catalogItemId: string; accessType?: AccessType },
   ) => {
     const item = (await getAccessSystemCatalog(executor)).find(candidate =>
       candidate.source === selection.catalogSource &&
       candidate.id === selection.catalogItemId &&
-      candidate.accessType === selection.accessType,
+      (selection.accessType === undefined || candidate.accessType === selection.accessType),
     );
-    if (!item) throw Object.assign(new Error("Select an active system from the access catalog"), { status: 400 });
+    if (!item) throw Object.assign(new Error("Select an active CMDB application or infrastructure server"), { status: 400 });
     return item;
   };
 
-  const accessRightBodySchema = z.object({
-    catalogSource: z.enum(["application", "server", "asset", "dropdown"]).optional(),
-    catalogItemId: z.string().trim().min(1).max(200).optional(),
-    accessType: z.enum(ACCESS_TYPES).optional(),
-    privilegeLevel: z.string().trim().min(1).max(100).optional(),
-    accountUsername: z.string().trim().max(200).nullable().optional(),
-    businessJustification: z.string().trim().min(5).max(4000),
-    grantDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-    expiresAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-  });
-  const createAccessRightBodySchema = accessRightBodySchema.extend({
-    catalogSource: z.enum(["application", "server", "asset", "dropdown"]),
-    catalogItemId: z.string().trim().min(1).max(200),
-    accessType: z.enum(ACCESS_TYPES),
-    privilegeLevel: z.string().trim().min(1).max(100),
-  });
+  const findAccessSodConflicts = async (
+    executor: any,
+    employeeIds: string[],
+    privilegeTier: AccessEntitlementTier,
+  ) => {
+    if (employeeIds.length === 0) return [];
+    const [rules, existingGrants] = await Promise.all([
+      executor.select().from(employeeAccessSodRules).where(eq(employeeAccessSodRules.isActive, true)),
+      executor.select({
+        id: employeeAccessRights.id,
+        employeeId: employeeAccessRights.employeeId,
+        applicationName: employeeAccessRights.applicationName,
+        privilegeLevel: employeeAccessRights.privilegeLevel,
+        employeeName: sql<string>`concat_ws(' ', ${employees.firstName}, ${employees.lastName})`,
+      }).from(employeeAccessRights)
+        .innerJoin(employees, eq(employees.id, employeeAccessRights.employeeId))
+        .where(and(
+          inArray(employeeAccessRights.employeeId, employeeIds),
+          inArray(employeeAccessRights.status, ["pending_approval", "pending_provisioning", "active"]),
+        )),
+    ]);
+    const ruleByPair = new Map<string, typeof rules[number]>(
+      rules.map((rule: any) => [accessSodPairKey(rule.tierA, rule.tierB), rule]),
+    );
+    return existingGrants.flatMap((grant: any) => {
+      const rule = ruleByPair.get(accessSodPairKey(privilegeTier, grant.privilegeLevel));
+      return rule ? [{
+        employeeId: grant.employeeId,
+        employeeName: grant.employeeName,
+        existingAccessRightId: grant.id,
+        existingSystemName: grant.applicationName,
+        existingTier: grant.privilegeLevel,
+        requestedTier: privilegeTier,
+        ruleDescription: rule.description,
+      }] : [];
+    });
+  };
+  const createAccessGovernanceRequests = async (
+    executor: any,
+    input: z.infer<typeof accessGovernanceRequestSchema>,
+    actor: { id?: string | null; name: string },
+  ) => {
+    const catalogItem = await resolveAccessSystem(executor, {
+      catalogSource: input.catalogSource,
+      catalogItemId: input.catalogItemId,
+    });
+    const employeeIds = [...input.employeeIds].sort();
+    const lockedEmployees = await executor.select({
+      id: employees.id,
+      status: employees.status,
+    }).from(employees).where(inArray(employees.id, employeeIds))
+      .orderBy(asc(employees.id)).for("update");
+    if (lockedEmployees.length !== employeeIds.length) {
+      throw Object.assign(new Error("One or more selected employees no longer exist"), { status: 404 });
+    }
+    const disabledEmployee = lockedEmployees.find((employee: any) =>
+      String(employee.status ?? "").trim().toLowerCase() !== "active",
+    );
+    if (disabledEmployee) {
+      throw Object.assign(new Error("Access requests can only be submitted for active employees"), { status: 409 });
+    }
+
+    const conflicts = await findAccessSodConflicts(executor, employeeIds, input.privilegeTier);
+    const conflictsByEmployee = new Map<string, typeof conflicts>(
+      employeeIds.map(employeeId => [employeeId, conflicts.filter((conflict: any) => conflict.employeeId === employeeId)]),
+    );
+    const hasConflicts = conflicts.length > 0;
+    if (hasConflicts && (input.sodOverrideReason ?? "").trim().length < 5) {
+      throw Object.assign(new Error("Document a justification to override the segregation-of-duties conflict"), {
+        status: 409,
+        conflicts,
+      });
+    }
+
+    const requestGroupId = randomUUID();
+    const requestedAt = new Date();
+    const createdRecords = [];
+    for (const employee of lockedEmployees) {
+      const employeeConflicts = conflictsByEmployee.get(employee.id) ?? [];
+      const [created] = await executor.insert(employeeAccessRights).values({
+        employeeId: employee.id,
+        applicationName: catalogItem.name,
+        accessType: catalogItem.accessType,
+        catalogSource: catalogItem.source,
+        catalogItemId: catalogItem.id,
+        privilegeLevel: input.privilegeTier,
+        businessJustification: input.businessJustification,
+        grantDate: input.startDate,
+        expiresAt: input.endDate ?? null,
+        grantType: input.grantType,
+        requestGroupId,
+        requestedByUserId: actor.id ?? null,
+        requestedAt,
+        ticketReference: input.ticketReference?.trim() || null,
+        sodOverrideReason: employeeConflicts.length ? input.sodOverrideReason!.trim() : null,
+        status: "pending_approval",
+      }).returning();
+      await appendEmployeeAccessGovernanceEvent(executor, {
+        accessRightId: created.id,
+        employeeId: created.employeeId,
+        eventType: "Requested",
+        actorUserId: actor.id,
+        actorSnapshot: actor.name,
+        reason: input.businessJustification,
+        payload: {
+          requestGroupId,
+          catalogSource: catalogItem.source,
+          catalogItemId: catalogItem.id,
+          privilegeTier: input.privilegeTier,
+          grantType: input.grantType,
+          startDate: input.startDate,
+          endDate: input.endDate ?? null,
+          ticketReference: input.ticketReference?.trim() || null,
+          sodConflicts: employeeConflicts,
+          sodOverrideReason: employeeConflicts.length ? input.sodOverrideReason!.trim() : null,
+          criticalSystem: catalogItem.criticalSystem,
+        },
+      });
+      createdRecords.push(created);
+    }
+    return { requestGroupId, records: createdRecords, conflicts };
+  };
 
   // Employees routes
   app.get("/api/employees", requireAuth, requireModule('asset_management'), async (req, res) => {
@@ -5326,7 +5481,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/access-governance/catalog", requireAuth, requireModule("asset_management"), requireAnyPermission("employee_update", "access_governance_view", "system_admin"), async (_req, res) => {
+  const accessGovernanceViewPermission = requireAnyPermission(
+    "employee_update",
+    "access_governance_view",
+    "access_request_create",
+    "access_request_approve",
+    "access_request_provision",
+    "access_request_revoke",
+    "access_review_certify",
+    "access_sod_rule_manage",
+    "system_admin",
+  );
+
+  app.get("/api/access-governance/catalog", requireAuth, requireModule("asset_management"), accessGovernanceViewPermission, async (_req, res) => {
     try {
       res.json(await getAccessSystemCatalog(db));
     } catch (error) {
@@ -5335,7 +5502,176 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/access-governance", requireAuth, requireModule("asset_management"), requireAnyPermission("employee_update", "access_governance_view", "system_admin"), async (req, res) => {
+  app.get("/api/access-governance/sod-rules", requireAuth, requireModule("asset_management"), accessGovernanceViewPermission, async (_req, res) => {
+    try {
+      res.json(await db.select().from(employeeAccessSodRules).orderBy(asc(employeeAccessSodRules.tierA), asc(employeeAccessSodRules.tierB)));
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to load segregation-of-duties rules");
+    }
+  });
+
+  app.post("/api/access-governance/sod-check", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_create", "employee_update", "system_admin"), async (req, res) => {
+    try {
+      const input = accessSodCheckSchema.parse(req.body);
+      const conflicts = await findAccessSodConflicts(db, input.employeeIds, input.privilegeTier);
+      res.json({ conflicts });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid segregation-of-duties check", errors: error.issues });
+      respondWithApiError(res, error, "Failed to check segregation-of-duties conflicts");
+    }
+  });
+
+  app.post("/api/access-governance/requests", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_create", "employee_update", "system_admin"), async (req, res) => {
+    try {
+      const input = accessGovernanceRequestSchema.parse(req.body);
+      const actor = req.user as any;
+      const result = await db.transaction(tx => createAccessGovernanceRequests(tx, input, {
+        id: actor?.id ?? null,
+        name: actor?.username ?? actor?.email ?? actor?.id ?? "User",
+      }));
+      res.status(201).json(result);
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid access request", errors: error.issues });
+      if (error?.status) return res.status(error.status).json({ message: error.message, conflicts: error.conflicts });
+      respondWithApiError(res, error, "Failed to submit access request");
+    }
+  });
+
+  app.post("/api/access-governance/sod-rules", requireAuth, requireModule("asset_management"), requireAnyPermission("access_sod_rule_manage", "system_admin"), async (req, res) => {
+    try {
+      const input = accessSodRuleSchema.parse(req.body);
+      const [tierA, tierB] = [input.tierA, input.tierB].sort();
+      const actor = req.user as any;
+      const [created] = await db.insert(employeeAccessSodRules).values({
+        tierA,
+        tierB,
+        description: input.description,
+        createdByUserId: actor?.id ?? null,
+      }).returning();
+      res.status(201).json(created);
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid segregation-of-duties rule", errors: error.issues });
+      if (error?.code === "23505") return res.status(409).json({ message: "A rule already exists for this entitlement pair" });
+      respondWithApiError(res, error, "Failed to create segregation-of-duties rule");
+    }
+  });
+
+  app.patch("/api/access-governance/sod-rules/:ruleId", requireAuth, requireModule("asset_management"), requireAnyPermission("access_sod_rule_manage", "system_admin"), async (req, res) => {
+    try {
+      const input = accessSodRuleUpdateSchema.parse(req.body);
+      const [updated] = await db.update(employeeAccessSodRules).set({
+        isActive: input.isActive,
+        updatedAt: new Date(),
+      }).where(eq(employeeAccessSodRules.id, req.params.ruleId)).returning();
+      if (!updated) return res.status(404).json({ message: "Segregation-of-duties rule not found" });
+      res.json(updated);
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid rule status", errors: error.issues });
+      respondWithApiError(res, error, "Failed to update segregation-of-duties rule");
+    }
+  });
+
+  app.get("/api/access-governance/revocation-checklist", requireAuth, requireModule("asset_management"), accessGovernanceViewPermission, async (_req, res) => {
+    try {
+      const returnWindow = new Date();
+      returnWindow.setDate(returnWindow.getDate() - 30);
+      const returnSince = toDateInputValue(returnWindow);
+      const [recentReturns, offboardedEmployees] = await Promise.all([
+        db.select({
+          employeeId: employees.id,
+          employeeName: sql<string>`concat_ws(' ', ${employees.firstName}, ${employees.lastName})`,
+          department: sql<string | null>`COALESCE(${employees.department}, ${departments.name})`,
+          handoverDate: assetHandovers.handoverDate,
+          handoverNumber: assetHandovers.handoverNumber,
+          assetName: assets.name,
+        }).from(assetHandovers)
+          .innerJoin(employees, eq(employees.id, assetHandovers.employeeId))
+          .innerJoin(assets, eq(assets.id, assetHandovers.assetId))
+          .leftJoin(departments, eq(departments.id, employees.departmentId))
+          .where(and(
+            eq(assetHandovers.type, "Return / Offboarding"),
+            gte(assetHandovers.handoverDate, returnSince),
+          ))
+          .orderBy(desc(assetHandovers.handoverDate), desc(assetHandovers.createdAt))
+          .limit(100),
+        db.select({
+          employeeId: employees.id,
+          employeeName: sql<string>`concat_ws(' ', ${employees.firstName}, ${employees.lastName})`,
+          department: sql<string | null>`COALESCE(${employees.department}, ${departments.name})`,
+          handoverDate: employees.offboardedDate,
+        }).from(employees).leftJoin(departments, eq(departments.id, employees.departmentId))
+          .where(sql`lower(btrim(${employees.status})) IN ('disabled', 'offboarded', 'inactive')`).limit(100),
+      ]);
+      const candidates = new Map<string, {
+        employeeId: string;
+        employeeName: string;
+        department: string | null;
+        trigger: "asset_return" | "offboarding";
+        triggerDate: string | null;
+        handoverNumber: string | null;
+        assetName: string | null;
+      }>();
+      for (const row of offboardedEmployees) {
+        candidates.set(row.employeeId, {
+          employeeId: row.employeeId,
+          employeeName: row.employeeName,
+          department: row.department,
+          trigger: "offboarding",
+          triggerDate: row.handoverDate,
+          handoverNumber: null,
+          assetName: null,
+        });
+      }
+      for (const row of recentReturns) {
+        if (candidates.get(row.employeeId)?.trigger === "offboarding") continue;
+        if (!candidates.has(row.employeeId)) {
+          candidates.set(row.employeeId, {
+            employeeId: row.employeeId,
+            employeeName: row.employeeName,
+            department: row.department,
+            trigger: "asset_return",
+            triggerDate: row.handoverDate,
+            handoverNumber: row.handoverNumber,
+            assetName: row.assetName,
+          });
+        }
+      }
+      const employeeIds = Array.from(candidates.keys());
+      if (employeeIds.length === 0) return res.json([]);
+      const openRights = await db.select({
+        id: employeeAccessRights.id,
+        employeeId: employeeAccessRights.employeeId,
+        applicationName: employeeAccessRights.applicationName,
+        status: employeeAccessRights.status,
+      }).from(employeeAccessRights).where(and(
+        inArray(employeeAccessRights.employeeId, employeeIds),
+        inArray(employeeAccessRights.status, ["active", "pending_approval", "pending_provisioning"]),
+      ));
+      const rightsByEmployee = new Map<string, typeof openRights>();
+      for (const right of openRights) {
+        rightsByEmployee.set(right.employeeId, [...(rightsByEmployee.get(right.employeeId) ?? []), right]);
+      }
+      res.json(Array.from(candidates.values()).flatMap(candidate => {
+        const rights = rightsByEmployee.get(candidate.employeeId) ?? [];
+        return rights.length ? [{ ...candidate, openAccessRights: rights }] : [];
+      }));
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to load access revocation checklist");
+    }
+  });
+
+  app.get("/api/access-governance/:rightId/events", requireAuth, requireModule("asset_management"), accessGovernanceViewPermission, async (req, res) => {
+    try {
+      const events = await db.select().from(employeeAccessGovernanceEvents)
+        .where(eq(employeeAccessGovernanceEvents.accessRightId, req.params.rightId))
+        .orderBy(desc(employeeAccessGovernanceEvents.occurredAt));
+      res.json(events);
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to load access lifecycle history");
+    }
+  });
+
+  app.get("/api/access-governance", requireAuth, requireModule("asset_management"), accessGovernanceViewPermission, async (req, res) => {
     try {
       await expireDueEmployeeAccessRights();
       const parsed = z.object({
@@ -5343,7 +5679,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         pageSize: z.enum(["20", "50"]).default("20").transform(Number),
         employeeId: z.string().trim().min(1).optional(),
         accessType: z.enum(ACCESS_TYPES).optional(),
-        status: z.enum(["all", "active", "expiring", "expired", "expiry_review", "revoked"]).default("all"),
+        department: z.string().trim().min(1).max(200).optional(),
+        privilegeTier: z.enum(ACCESS_ENTITLEMENT_TIERS).optional(),
+        grantType: z.enum(["permanent", "time_bound"]).optional(),
+        expiryAfter: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        expiryBefore: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        criticalSystem: z.enum(["all", "critical", "noncritical"]).default("all"),
+        status: z.enum(["all", "pending_approval", "pending_provisioning", "active", "expiring_soon", "expired_overdue", "review_due", "revoked", "rejected"]).default("all"),
         search: z.string().trim().max(120).optional(),
         catalogSource: z.enum(["application", "server", "asset", "dropdown", "legacy"]).optional(),
         catalogItemId: z.string().trim().min(1).optional(),
@@ -5357,17 +5699,57 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const commonConditions: any[] = [];
       if (filters.employeeId) commonConditions.push(eq(employeeAccessRights.employeeId, filters.employeeId));
       if (filters.accessType) commonConditions.push(eq(employeeAccessRights.accessType, filters.accessType));
+      if (filters.department) commonConditions.push(or(
+        eq(employees.department, filters.department),
+        sql`EXISTS (
+          SELECT 1 FROM departments d
+          WHERE d.id = ${employees.departmentId} AND d.name = ${filters.department}
+        )`,
+      )!);
+      if (filters.privilegeTier) commonConditions.push(eq(employeeAccessRights.privilegeLevel, filters.privilegeTier));
+      if (filters.grantType === "time_bound") {
+        commonConditions.push(or(
+          eq(employeeAccessRights.grantType, "time_bound"),
+          and(isNull(employeeAccessRights.requestedAt), isNotNull(employeeAccessRights.expiresAt)),
+        )!);
+      } else if (filters.grantType === "permanent") {
+        commonConditions.push(and(
+          eq(employeeAccessRights.grantType, "permanent"),
+          or(isNotNull(employeeAccessRights.requestedAt), isNull(employeeAccessRights.expiresAt)),
+        )!);
+      }
+      if (filters.expiryAfter) commonConditions.push(gte(employeeAccessRights.expiresAt, filters.expiryAfter));
+      if (filters.expiryBefore) commonConditions.push(lte(employeeAccessRights.expiresAt, filters.expiryBefore));
       if (filters.catalogSource) {
         commonConditions.push(and(
           eq(employeeAccessRights.catalogSource, filters.catalogSource),
           eq(employeeAccessRights.catalogItemId, filters.catalogItemId!),
         ));
       }
+      const currentCatalog = await getAccessSystemCatalog(db);
+      const criticalAppIds = currentCatalog.filter(item => item.source === "application" && item.criticalSystem).map(item => item.id);
+      const criticalServerIds = currentCatalog.filter(item => item.source === "server" && item.criticalSystem).map(item => item.id);
+      const criticalConditions = [
+        ...(criticalAppIds.length ? [and(
+          eq(employeeAccessRights.catalogSource, "application"),
+          inArray(employeeAccessRights.catalogItemId, criticalAppIds),
+        )] : []),
+        ...(criticalServerIds.length ? [and(
+          eq(employeeAccessRights.catalogSource, "server"),
+          inArray(employeeAccessRights.catalogItemId, criticalServerIds),
+        )] : []),
+      ];
+      const criticalPredicate = criticalConditions.length ? or(...criticalConditions)! : sql`false`;
+      if (filters.criticalSystem === "critical") commonConditions.push(criticalPredicate);
+      if (filters.criticalSystem === "noncritical") commonConditions.push(sql`NOT (${criticalPredicate})`);
       if (filters.search) {
         const search = `%${filters.search.replace(/[%_]/g, "\\$&")}%`;
         commonConditions.push(or(
           ilike(employeeAccessRights.applicationName, search),
           ilike(employeeAccessRights.accountUsername, search),
+          ilike(employeeAccessRights.privilegeLevel, search),
+          ilike(employeeAccessRights.ticketReference, search),
+          ilike(employees.department, search),
           ilike(employees.firstName, search),
           ilike(employees.lastName, search),
           ilike(employees.employeeId, search),
@@ -5379,29 +5761,40 @@ export async function registerRoutes(app: Express): Promise<Server> {
       throughDate.setDate(throughDate.getDate() + 30);
       const through = toDateInputValue(throughDate);
       const conditions = [...commonConditions];
-      if (filters.status === "revoked" || filters.status === "expired") {
-        conditions.push(eq(employeeAccessRights.status, filters.status));
+      if (filters.status === "revoked" || filters.status === "expired_overdue" || filters.status === "rejected" ||
+        filters.status === "pending_approval" || filters.status === "pending_provisioning") {
+        if (filters.status === "expired_overdue") {
+          conditions.push(or(
+            eq(employeeAccessRights.status, "expired"),
+            and(
+              eq(employeeAccessRights.status, "active"),
+              sql`${employeeAccessRights.expiresAt} IS NOT NULL AND ${employeeAccessRights.expiresAt} <= ${today}::date`,
+            ),
+          )!);
+        } else {
+          conditions.push(eq(employeeAccessRights.status, filters.status));
+        }
       } else if (filters.status === "active") {
         conditions.push(eq(employeeAccessRights.status, "active"));
-      } else if (filters.status === "expiring") {
+      } else if (filters.status === "expiring_soon") {
         conditions.push(and(
           eq(employeeAccessRights.status, "active"),
           sql`${employeeAccessRights.expiresAt} IS NOT NULL AND ${employeeAccessRights.expiresAt} > ${today}::date AND ${employeeAccessRights.expiresAt} <= ${through}::date`,
         ));
-      } else if (filters.status === "expiry_review") {
-        conditions.push(or(
-          eq(employeeAccessRights.status, "expired"),
-          and(
-            eq(employeeAccessRights.status, "active"),
-            sql`${employeeAccessRights.expiresAt} IS NOT NULL AND ${employeeAccessRights.expiresAt} <= ${through}::date`,
-          ),
+      } else if (filters.status === "review_due") {
+        conditions.push(and(
+          eq(employeeAccessRights.status, "active"),
+          sql`${employeeAccessRights.nextReviewAt} IS NOT NULL AND ${employeeAccessRights.nextReviewAt} <= ${today}::date`,
         ));
       }
       const where = conditions.length ? and(...conditions) : undefined;
       const summaryWhere = commonConditions.length ? and(...commonConditions) : undefined;
-      const [expirySummary = { expiring: 0, expired: 0 }] = await db.select({
+      const [expirySummary = { expiring: 0, expired: 0, pendingApproval: 0, pendingProvisioning: 0, reviewDue: 0 }] = await db.select({
         expiring: sql<number>`count(*) FILTER (WHERE ${employeeAccessRights.status} = 'active' AND ${employeeAccessRights.expiresAt} > ${today}::date AND ${employeeAccessRights.expiresAt} <= ${through}::date)::int`,
         expired: sql<number>`count(*) FILTER (WHERE ${employeeAccessRights.status} = 'expired' OR (${employeeAccessRights.status} = 'active' AND ${employeeAccessRights.expiresAt} IS NOT NULL AND ${employeeAccessRights.expiresAt} <= ${today}::date))::int`,
+        pendingApproval: sql<number>`count(*) FILTER (WHERE ${employeeAccessRights.status} = 'pending_approval')::int`,
+        pendingProvisioning: sql<number>`count(*) FILTER (WHERE ${employeeAccessRights.status} = 'pending_provisioning')::int`,
+        reviewDue: sql<number>`count(*) FILTER (WHERE ${employeeAccessRights.status} = 'active' AND ${employeeAccessRights.nextReviewAt} IS NOT NULL AND ${employeeAccessRights.nextReviewAt} <= ${today}::date)::int`,
       }).from(employeeAccessRights).innerJoin(employees, eq(employees.id, employeeAccessRights.employeeId)).where(summaryWhere);
       const [{ total = 0 } = {}] = await db.select({
         total: sql<number>`count(*)::int`,
@@ -5419,6 +5812,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         grantDate: employeeAccessRights.grantDate,
         expiresAt: employeeAccessRights.expiresAt,
         status: employeeAccessRights.status,
+        grantType: employeeAccessRights.grantType,
+        requestedAt: employeeAccessRights.requestedAt,
+        requestedByUserId: employeeAccessRights.requestedByUserId,
+        approvedAt: employeeAccessRights.approvedAt,
+        approvedByUserId: employeeAccessRights.approvedByUserId,
+        approvalReason: employeeAccessRights.approvalReason,
+        provisionedAt: employeeAccessRights.provisionedAt,
+        provisionedByUserId: employeeAccessRights.provisionedByUserId,
+        provisioningEvidence: employeeAccessRights.provisioningEvidence,
+        ticketReference: employeeAccessRights.ticketReference,
+        sodOverrideReason: employeeAccessRights.sodOverrideReason,
+        nextReviewAt: employeeAccessRights.nextReviewAt,
+        lastCertifiedAt: employeeAccessRights.lastCertifiedAt,
+        lastCertifiedByUserId: employeeAccessRights.lastCertifiedByUserId,
         revocationReason: employeeAccessRights.revocationReason,
         revokedAt: employeeAccessRights.revokedAt,
         employee: {
@@ -5427,9 +5834,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           firstName: employees.firstName,
           lastName: employees.lastName,
           email: employees.email,
-          department: employees.department,
+          department: sql<string | null>`COALESCE(${employees.department}, (SELECT d.name FROM departments d WHERE d.id = ${employees.departmentId}))`,
           status: employees.status,
         },
+        departmentId: employees.departmentId,
       }).from(employeeAccessRights).innerJoin(employees, eq(employees.id, employeeAccessRights.employeeId))
         .where(where)
         .orderBy(desc(employeeAccessRights.grantDate), desc(employeeAccessRights.createdAt))
@@ -5439,7 +5847,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({
         records: records.map(record => ({
           ...record,
+          grantType: !record.requestedAt && record.expiresAt ? "time_bound" : record.grantType,
           expiryState: getAccessExpiryState(record.status, record.expiresAt),
+          criticalSystem: currentCatalog.some(item => item.source === record.catalogSource && item.id === record.catalogItemId && item.criticalSystem),
+          systemOwner: currentCatalog.find(item => item.source === record.catalogSource && item.id === record.catalogItemId)?.ownerName ?? null,
+          systemOwnerEmployeeIds: currentCatalog.find(item => item.source === record.catalogSource && item.id === record.catalogItemId)?.ownerEmployeeIds ?? [],
+          reviewDue: record.status === "active" && Boolean(record.nextReviewAt && record.nextReviewAt <= today),
         })),
         total,
         page: filters.page,
@@ -5462,127 +5875,197 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/employees/:id/access-rights", requireAuth, requireModule("asset_management"), requirePermission("employee_update"), async (req, res) => {
+  app.post("/api/access-governance/:rightId/approve", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_approve", "system_admin"), async (req, res) => {
     try {
-      const input = createAccessRightBodySchema.parse(req.body);
-      const effectiveGrantDate = input.grantDate ?? toDateInputValue(new Date());
-      if (input.expiresAt && input.expiresAt < effectiveGrantDate) {
-        return res.status(400).json({ message: "Expiry date cannot be earlier than the grant date" });
-      }
-      const row = await db.transaction(async tx => {
-        const [employee] = await tx.select({ id: employees.id, status: employees.status }).from(employees)
-          .where(eq(employees.id, req.params.id)).for("update");
-        if (!employee) throw Object.assign(new Error("Employee not found"), { status: 404 });
-        if (employee.status !== "active") throw Object.assign(new Error("Access cannot be granted to a disabled employee"), { status: 409 });
-        const catalogItem = await resolveAccessSystem(tx, input);
-        await validatePrivilegeLevel(tx, input.privilegeLevel);
-        const [created] = await tx.insert(employeeAccessRights).values({
-          employeeId: employee.id,
-          applicationName: catalogItem.name,
-          accessType: catalogItem.accessType,
-          catalogSource: catalogItem.source,
-          catalogItemId: catalogItem.id,
-          privilegeLevel: input.privilegeLevel,
-          accountUsername: input.accountUsername || null,
-          businessJustification: input.businessJustification,
-          grantDate: input.grantDate,
-          expiresAt: input.expiresAt ?? null,
-          status: "active",
-        }).returning();
-        await logEmployeeAccessMutation(tx, {
-          actorId: req.user?.id,
-          actorIp: req.ip,
-          userAgent: req.get("user-agent"),
-          action: "GRANT",
-          recordId: created.id,
-          recordName: `${created.applicationName} access granted`,
-          reason: input.businessJustification,
-          newValues: created,
+      const { reason } = accessGovernanceReasonSchema.parse(req.body);
+      const actor = req.user as any;
+      const result = await db.transaction(async tx => {
+        const [current] = await tx.select().from(employeeAccessRights)
+          .where(eq(employeeAccessRights.id, req.params.rightId)).for("update");
+        if (!current) throw Object.assign(new Error("Access request not found"), { status: 404 });
+        if (current.status !== "pending_approval") throw Object.assign(new Error("Only requests awaiting approval can be approved"), { status: 409 });
+        if (current.requestedByUserId && current.requestedByUserId === actor?.id) {
+          throw Object.assign(new Error("A requester cannot approve their own access request"), { status: 409 });
+        }
+        const [updated] = await tx.update(employeeAccessRights).set({
+          status: "pending_provisioning",
+          approvedByUserId: actor?.id ?? null,
+          approvedAt: new Date(),
+          approvalReason: reason,
+          updatedAt: new Date(),
+        }).where(eq(employeeAccessRights.id, current.id)).returning();
+        await appendEmployeeAccessGovernanceEvent(tx, {
+          accessRightId: updated.id,
+          employeeId: updated.employeeId,
+          eventType: "Approved",
+          actorUserId: actor?.id,
+          actorSnapshot: actor?.username ?? actor?.email ?? actor?.id ?? "User",
+          reason,
+          payload: { previousStatus: current.status, status: updated.status },
         });
-        return created;
+        return updated;
       });
-      res.status(201).json(row);
+      res.json(result);
     } catch (error: any) {
-      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid access entitlement", errors: error.issues });
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Enter an approval reason", errors: error.issues });
       if (error?.status) return res.status(error.status).json({ message: error.message });
-      respondWithApiError(res, error, "Failed to grant employee access");
+      respondWithApiError(res, error, "Failed to approve access request");
     }
+  });
+
+  app.post("/api/access-governance/:rightId/reject", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_approve", "system_admin"), async (req, res) => {
+    try {
+      const { reason } = accessGovernanceReasonSchema.parse(req.body);
+      const actor = req.user as any;
+      const result = await db.transaction(async tx => {
+        const [current] = await tx.select().from(employeeAccessRights)
+          .where(eq(employeeAccessRights.id, req.params.rightId)).for("update");
+        if (!current) throw Object.assign(new Error("Access request not found"), { status: 404 });
+        if (current.status !== "pending_approval") throw Object.assign(new Error("Only requests awaiting approval can be rejected"), { status: 409 });
+        const [updated] = await tx.update(employeeAccessRights).set({
+          status: "rejected",
+          rejectedByUserId: actor?.id ?? null,
+          rejectedAt: new Date(),
+          rejectionReason: reason,
+          updatedAt: new Date(),
+        }).where(eq(employeeAccessRights.id, current.id)).returning();
+        await appendEmployeeAccessGovernanceEvent(tx, {
+          accessRightId: updated.id,
+          employeeId: updated.employeeId,
+          eventType: "Rejected",
+          actorUserId: actor?.id,
+          actorSnapshot: actor?.username ?? actor?.email ?? actor?.id ?? "User",
+          reason,
+          payload: { previousStatus: current.status, status: updated.status },
+        });
+        return updated;
+      });
+      res.json(result);
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Enter a rejection reason", errors: error.issues });
+      if (error?.status) return res.status(error.status).json({ message: error.message });
+      respondWithApiError(res, error, "Failed to reject access request");
+    }
+  });
+
+  app.post("/api/access-governance/:rightId/provision", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_provision", "system_admin"), async (req, res) => {
+    try {
+      const { evidence } = accessProvisionSchema.parse(req.body);
+      const actor = req.user as any;
+      const result = await db.transaction(async tx => {
+        const [current] = await tx.select().from(employeeAccessRights)
+          .where(eq(employeeAccessRights.id, req.params.rightId)).for("update");
+        if (!current) throw Object.assign(new Error("Access request not found"), { status: 404 });
+        if (current.status !== "pending_provisioning" || !current.approvedAt) {
+          throw Object.assign(new Error("Only approved requests awaiting fulfillment can be provisioned"), { status: 409 });
+        }
+        if (actor?.id && (actor.id === current.requestedByUserId || actor.id === current.approvedByUserId)) {
+          throw Object.assign(new Error("The requester or approver cannot fulfill the same access request"), { status: 409 });
+        }
+        const [employee] = await tx.select({ status: employees.status }).from(employees)
+          .where(eq(employees.id, current.employeeId)).for("update");
+        if (!employee || String(employee.status ?? "").trim().toLowerCase() !== "active") {
+          throw Object.assign(new Error("Access cannot be provisioned for an inactive employee"), { status: 409 });
+        }
+        const now = new Date();
+        const today = toDateInputValue(now);
+        const startsNow = current.grantDate <= today;
+        const nextReview = new Date(now);
+        nextReview.setDate(nextReview.getDate() + 90);
+        const [updated] = await tx.update(employeeAccessRights).set({
+          status: startsNow ? "active" : "pending_provisioning",
+          provisionedByUserId: actor?.id ?? null,
+          provisionedAt: now,
+          provisioningEvidence: evidence,
+          nextReviewAt: startsNow ? toDateInputValue(nextReview) : null,
+          updatedAt: now,
+        }).where(eq(employeeAccessRights.id, current.id)).returning();
+        await appendEmployeeAccessGovernanceEvent(tx, {
+          accessRightId: updated.id,
+          employeeId: updated.employeeId,
+          eventType: "Provisioned",
+          actorUserId: actor?.id,
+          actorSnapshot: actor?.username ?? actor?.email ?? actor?.id ?? "User",
+          reason: evidence,
+          payload: { status: updated.status, grantDate: updated.grantDate, scheduled: !startsNow },
+        });
+        return updated;
+      });
+      res.json(result);
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Record technical provisioning evidence", errors: error.issues });
+      if (error?.status) return res.status(error.status).json({ message: error.message });
+      respondWithApiError(res, error, "Failed to record access provisioning");
+    }
+  });
+
+  app.post("/api/access-governance/:rightId/certify", requireAuth, requireModule("asset_management"), requireAnyPermission("access_review_certify", "access_governance_view", "system_admin"), async (req, res) => {
+    try {
+      const { reason } = accessGovernanceReasonSchema.parse(req.body);
+      const actor = req.user as any;
+      const result = await db.transaction(async tx => {
+        const [current] = await tx.select().from(employeeAccessRights)
+          .where(eq(employeeAccessRights.id, req.params.rightId)).for("update");
+        if (!current) throw Object.assign(new Error("Access grant not found"), { status: 404 });
+        if (current.status !== "active") throw Object.assign(new Error("Only active grants can be certified"), { status: 409 });
+        if (actor?.employeeId && actor.employeeId === current.employeeId) {
+          throw Object.assign(new Error("Employees cannot certify their own access grants"), { status: 409 });
+        }
+        const hasCertifierPermission = Array.isArray(actor?.permissions) &&
+          (actor.permissions.includes("access_review_certify") || actor.permissions.includes("system_admin"));
+        let isApplicationOwner = false;
+        if (current.catalogSource === "application" && current.catalogItemId && actor?.employeeId) {
+          const [application] = await tx.select({
+            businessOwner: cmdbApplications.businessOwner,
+            technicalOwner: cmdbApplications.technicalOwner,
+          }).from(cmdbApplications).where(eq(cmdbApplications.id, current.catalogItemId));
+          isApplicationOwner = Boolean(application &&
+            [application.businessOwner, application.technicalOwner].includes(actor.employeeId));
+        }
+        if (!hasCertifierPermission && !isApplicationOwner) {
+          throw Object.assign(new Error("Only an application owner or authorized reviewer can certify this grant"), { status: 403 });
+        }
+        const certifiedAt = new Date();
+        const nextReview = new Date(certifiedAt);
+        nextReview.setDate(nextReview.getDate() + 90);
+        const [updated] = await tx.update(employeeAccessRights).set({
+          lastCertifiedAt: certifiedAt,
+          lastCertifiedByUserId: actor?.id ?? null,
+          nextReviewAt: toDateInputValue(nextReview),
+          updatedAt: certifiedAt,
+        }).where(eq(employeeAccessRights.id, current.id)).returning();
+        await appendEmployeeAccessGovernanceEvent(tx, {
+          accessRightId: updated.id,
+          employeeId: updated.employeeId,
+          eventType: "Certified",
+          actorUserId: actor?.id,
+          actorSnapshot: actor?.username ?? actor?.email ?? actor?.id ?? "User",
+          reason,
+          payload: { nextReviewAt: updated.nextReviewAt },
+        });
+        return updated;
+      });
+      res.json(result);
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Enter the review certification reason", errors: error.issues });
+      if (error?.status) return res.status(error.status).json({ message: error.message });
+      respondWithApiError(res, error, "Failed to certify access review");
+    }
+  });
+
+  app.post("/api/employees/:id/access-rights", requireAuth, requireModule("asset_management"), requirePermission("employee_update"), async (req, res) => {
+    return res.status(409).json({
+      message: "Direct grants are disabled. Submit an access request through Access Governance for approval and provisioning.",
+    });
   });
 
   app.put("/api/employees/:id/access-rights/:rightId", requireAuth, requireModule("asset_management"), requirePermission("employee_update"), async (req, res) => {
-    try {
-      const input = accessRightBodySchema.parse(req.body);
-      const result = await db.transaction(async tx => {
-        const [employee] = await tx.select({ id: employees.id, status: employees.status }).from(employees)
-          .where(eq(employees.id, req.params.id)).for("update");
-        if (!employee) throw Object.assign(new Error("Employee not found"), { status: 404 });
-        if (employee.status !== "active") throw Object.assign(new Error("Access details for a disabled employee cannot be edited; revoke the entitlement instead"), { status: 409 });
-        const [current] = await tx.select().from(employeeAccessRights).where(and(
-          eq(employeeAccessRights.id, req.params.rightId),
-          eq(employeeAccessRights.employeeId, employee.id),
-        )).for("update");
-        if (!current) throw Object.assign(new Error("Access entitlement not found"), { status: 404 });
-        if (current.status !== "active") throw Object.assign(new Error("Revoked entitlements are historical records and cannot be edited"), { status: 409 });
-        if (
-          current.businessJustification === "Legacy access record - justification pending review" &&
-          input.businessJustification === current.businessJustification
-        ) {
-          throw Object.assign(new Error("Replace the legacy placeholder with a current business justification"), { status: 400 });
-        }
-        const changes: Record<string, unknown> = { updatedAt: new Date() };
-        if (input.privilegeLevel !== undefined) {
-          await validatePrivilegeLevel(tx, input.privilegeLevel);
-          changes.privilegeLevel = input.privilegeLevel;
-        }
-        if (input.accountUsername !== undefined) changes.accountUsername = input.accountUsername || null;
-        if (input.grantDate !== undefined) changes.grantDate = input.grantDate;
-        if (input.expiresAt !== undefined) changes.expiresAt = input.expiresAt;
-        changes.businessJustification = input.businessJustification;
-        const nextGrantDate = input.grantDate ?? current.grantDate;
-        const nextExpiresAt = input.expiresAt !== undefined ? input.expiresAt : current.expiresAt;
-        if (nextExpiresAt && nextGrantDate && nextExpiresAt < nextGrantDate) {
-          throw Object.assign(new Error("Expiry date cannot be earlier than the grant date"), { status: 400 });
-        }
-        const hasCatalogSelection = input.catalogSource !== undefined || input.catalogItemId !== undefined || input.accessType !== undefined;
-        if (hasCatalogSelection) {
-          if (!input.catalogSource || !input.catalogItemId || !input.accessType) {
-            throw Object.assign(new Error("Select a complete catalog system and access type"), { status: 400 });
-          }
-          const catalogItem = await resolveAccessSystem(tx, {
-            catalogSource: input.catalogSource,
-            catalogItemId: input.catalogItemId,
-            accessType: input.accessType,
-          });
-          changes.applicationName = catalogItem.name;
-          changes.accessType = catalogItem.accessType;
-          changes.catalogSource = catalogItem.source;
-          changes.catalogItemId = catalogItem.id;
-        }
-        if (Object.keys(changes).length === 1) throw Object.assign(new Error("No access entitlement changes were provided"), { status: 400 });
-        const [updated] = await tx.update(employeeAccessRights).set(changes)
-          .where(eq(employeeAccessRights.id, current.id)).returning();
-        await logEmployeeAccessMutation(tx, {
-          actorId: req.user?.id,
-          actorIp: req.ip,
-          userAgent: req.get("user-agent"),
-          action: "MODIFY",
-          recordId: updated.id,
-          recordName: `${updated.applicationName} access modified`,
-          reason: input.businessJustification,
-          oldValues: current,
-          newValues: updated,
-        });
-        return { current, updated };
-      });
-      res.json(result.updated);
-    } catch (error: any) {
-      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid access entitlement", errors: error.issues });
-      if (error?.status) return res.status(error.status).json({ message: error.message });
-      respondWithApiError(res, error, "Failed to update employee access");
-    }
+    return res.status(409).json({
+      message: "Direct entitlement edits are disabled. Submit an access request through Access Governance.",
+    });
   });
 
-  app.post("/api/employees/:id/access-rights/:rightId/extend", requireAuth, requireModule("asset_management"), requirePermission("employee_update"), async (req, res) => {
+  app.post("/api/employees/:id/access-rights/:rightId/extend", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_approve", "system_admin"), async (req, res) => {
     try {
       const input = z.object({
         days: z.coerce.number().int().min(30).max(365).default(90),
@@ -5612,6 +6095,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const [updated] = await tx.update(employeeAccessRights).set({
           status: "active",
           expiresAt,
+          grantType: "time_bound",
           businessJustification: input.businessJustification,
           updatedAt: new Date(),
         }).where(eq(employeeAccessRights.id, current.id)).returning();
@@ -5626,6 +6110,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
           oldValues: current,
           newValues: updated,
         });
+        const actor = req.user as any;
+        await appendEmployeeAccessGovernanceEvent(tx, {
+          accessRightId: updated.id,
+          employeeId: updated.employeeId,
+          eventType: "Renewed",
+          actorUserId: actor?.id,
+          actorSnapshot: actor?.username ?? actor?.email ?? actor?.id ?? "User",
+          reason: `Periodic access review: extended by ${input.days} days. ${input.businessJustification}`,
+          payload: { previousExpiresAt: current.expiresAt, expiresAt, days: input.days },
+        });
         return updated;
       });
       res.json({ ...result, expiryState: getAccessExpiryState(result.status, result.expiresAt) });
@@ -5636,7 +6130,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/employees/:id/access-rights/:rightId/revoke", requireAuth, requireModule("asset_management"), requirePermission("employee_update"), async (req, res) => {
+  app.post("/api/employees/:id/access-rights/:rightId/revoke", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_revoke", "system_admin"), async (req, res) => {
     try {
       const { reason } = z.object({ reason: z.string().trim().min(3).max(2000) }).parse(req.body);
       const result = await db.transaction(async tx => {
@@ -5645,7 +6139,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const [current] = await tx.select().from(employeeAccessRights).where(and(
           eq(employeeAccessRights.id, req.params.rightId),
           eq(employeeAccessRights.employeeId, employee.id),
-          inArray(employeeAccessRights.status, ["active", "expired"]),
+          inArray(employeeAccessRights.status, ["active", "expired", "pending_approval", "pending_provisioning"]),
         )).for("update");
         if (!current) throw Object.assign(new Error("Access entitlement is not available to revoke"), { status: 404 });
         const [revoked] = await tx.update(employeeAccessRights).set({
@@ -5661,6 +6155,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
           reason,
           oldValues: current,
           newValues: revoked,
+        });
+        const actor = req.user as any;
+        await appendEmployeeAccessGovernanceEvent(tx, {
+          accessRightId: revoked.id,
+          employeeId: revoked.employeeId,
+          eventType: "Revoked",
+          actorUserId: actor?.id,
+          actorSnapshot: actor?.username ?? actor?.email ?? actor?.id ?? "User",
+          reason,
+          payload: { previousStatus: current.status, status: revoked.status },
         });
         return { current, revoked };
       });

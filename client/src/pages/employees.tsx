@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import Header from "@/components/layout/header";
 import EmployeeForm from "@/components/employees/employee-form";
 import EmployeeOffboardingDialog from "@/components/employees/employee-offboarding-dialog";
-import { Archive, Edit, Eye, KeyRound, Upload, UserCheck, UserX, Users } from "lucide-react";
+import { Archive, Edit, Eye, Upload, UserCheck, UserX, Users } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
@@ -71,7 +71,6 @@ export default function Employees() {
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [isOffboardingOpen, setIsOffboardingOpen] = useState(false);
   const [isReactivationOpen, setIsReactivationOpen] = useState(false);
-  const [employeeFormTab, setEmployeeFormTab] = useState<"profile" | "access">("profile");
   const [employeeView, setEmployeeView] = useState<"active" | "disabled">(() =>
     new URLSearchParams(window.location.search).get("view") === "disabled" ? "disabled" : "active");
   const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<Set<string>>(new Set());
@@ -197,13 +196,11 @@ export default function Employees() {
 
   const handleAddEmployee = () => {
     setSelectedEmployee(null);
-    setEmployeeFormTab("profile");
     setIsFormOpen(true);
   };
 
-  const handleEditEmployee = (employee: EmployeeWithDetails, tab: "profile" | "access" = "profile") => {
+  const handleEditEmployee = (employee: EmployeeWithDetails) => {
     setSelectedEmployee(employee);
-    setEmployeeFormTab(tab);
     setIsFormOpen(true);
   };
 
@@ -223,7 +220,6 @@ export default function Employees() {
   const handleFormSuccess = () => {
     setIsFormOpen(false);
     setSelectedEmployee(null);
-    setEmployeeFormTab("profile");
   };
 
   return (
@@ -398,17 +394,6 @@ export default function Employees() {
                             >
                               <Edit className="h-3.5 w-3.5 2xl:mr-1" /><span className="hidden 2xl:inline">Edit</span>
                             </Button>}
-                            {canManageEmployees && <Button
-                              variant="outline"
-                              size="sm"
-                              className="h-8 w-8 p-0 2xl:w-auto 2xl:px-2"
-                              aria-label={`Manage access for ${employee.firstName} ${employee.lastName}`}
-                              title="Manage Access"
-                              onClick={() => handleEditEmployee(employee, "access")}
-                              data-testid={`manage-access-${employee.id}`}
-                            >
-                              <KeyRound className="h-3.5 w-3.5 2xl:mr-1" /><span className="hidden 2xl:inline">Manage Access</span>
-                            </Button>}
                             {!isEmployeeHistory(employee) && canApproveOffboarding && (
                               <Button
                                 variant="outline"
@@ -541,13 +526,12 @@ export default function Employees() {
         <DialogContent aria-describedby={undefined} className="max-h-[90vh] max-w-4xl overflow-y-auto" data-testid="employee-form-dialog">
             <DialogHeader>
               <DialogTitle>
-                {selectedEmployee ? (employeeFormTab === "access" ? "Access Entitlements" : "Edit Employee") : "Add New Employee"}
+                {selectedEmployee ? "Edit Employee" : "Add New Employee"}
               </DialogTitle>
             </DialogHeader>
             <EmployeeForm
-              key={`${selectedEmployee?.id ?? "new"}-${employeeFormTab}`}
+              key={selectedEmployee?.id ?? "new"}
               employee={selectedEmployee}
-              initialTab={employeeFormTab}
               onSuccess={handleFormSuccess}
               onCancel={() => setIsFormOpen(false)}
             />
@@ -604,7 +588,7 @@ export default function Employees() {
           onOpenChange={setIsOffboardingOpen}
           onManageAccess={() => {
             setIsOffboardingOpen(false);
-            if (offboardingEmployee) handleEditEmployee(offboardingEmployee, "access");
+            if (offboardingEmployee) navigate(`/access-governance?employeeId=${encodeURIComponent(offboardingEmployee.id)}`);
           }}
           onComplete={() => {
             setIsOffboardingOpen(false);
