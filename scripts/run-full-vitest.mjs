@@ -6,12 +6,19 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseCLI } from "vitest/node";
+import { resolveVitestMaxWorkers } from "./vitest-workers.mjs";
 import {
   auditSkippedTests,
   expectedFullVitestSkips,
 } from "./full-vitest-skip-audit.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// Parse before creating PostgreSQL resources. Vitest knows which option tokens
+// consume a value, so "--maxWorkers 2" must not select a test named "2".
+const cliArguments = process.argv.slice(2);
+const { filter: selectedTests, options: cliOptions } = parseCLI(["vitest", "run", ...cliArguments]);
+const maxWorkers = resolveVitestMaxWorkers(process.env.TEST_MAX_WORKERS);
 const tempRoot = mkdtempSync(path.join(os.tmpdir(), "full-vitest-postgres-"));
 const dataDirectory = path.join(tempRoot, "postgres-data");
 const postgresLog = path.join(tempRoot, "postgres.log");
@@ -156,6 +163,7 @@ try {
   console.log("Running Vitest against a disposable local PostgreSQL cluster; app database secrets are not passed to tests.");
   const vitestCli = path.join(projectRoot, "node_modules/vitest/vitest.mjs");
   const vitestEnvironment = testEnvironment({
+    TEST_MAX_WORKERS: String(maxWorkers),
     DATABASE_URL: isolatedDatabaseUrl,
     VITEST_TEST_DATABASE_URL: isolatedDatabaseUrl,
     CAB_SCHEMA_SYNC_TEST_DATABASE_URL: adminUrl,
@@ -171,6 +179,7 @@ try {
       : {}),
   });
   const runVitest = async (args, suiteName, extraEnvironment = {}) => {
+    console.log(`Running ${suiteName} with maxWorkers=${cliOptions.maxWorkers ?? maxWorkers}${cliOptions.maxWorkers === undefined ? " (configured default)" : " (CLI override)"}.`);
     const reportPath = path.join(tempRoot, `vitest-report-${reportSequence++}.json`);
     const result = spawnSync(
       process.execPath,
@@ -229,11 +238,8 @@ try {
     }
     return result;
   };
-  const cliArguments = process.argv.slice(2);
-  const selectedTests = cliArguments.filter(argument => !argument.startsWith("-"));
-  const vitestOptions = cliArguments.filter(argument => argument.startsWith("-"));
   const runSuite = (tests, name, extraEnvironment = {}) =>
-    runVitest([...tests, ...vitestOptions], name, extraEnvironment);
+    runVitest([...tests, ...cliArguments], name, extraEnvironment);
   const fullSuiteArgs = selectedTests.length
     ? selectedTests
     : [
@@ -250,7 +256,7 @@ try {
       )
     : {};
   const fullSuite = await runVitest(
-    [...fullSuiteArgs, ...vitestOptions],
+    selectedTests.length ? cliArguments : [...fullSuiteArgs, ...cliArguments],
     selectedTests.length ? "selected Vitest tests" : "full Vitest suite",
     selectedBenchmarkEnvironment,
   );
