@@ -3922,6 +3922,71 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("allows a reactivated approver to vote without changing other pending assignments", async () => {
+    const approverId = randomUUID();
+    const changeIds = [randomUUID(), randomUUID()];
+    const approvalIds = changeIds.map(() => randomUUID());
+    await db.insert(users).values({
+      id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+      password: "test-only", firstName: "CAB", lastName: "Approver",
+    });
+    await db.insert(changes).values(changeIds.map((id, index) => ({
+      id, changeNumber: `TEST-${id}`, title: `Reactivated CAB approver change ${index + 1}`,
+      status: "submitted", cabRequired: true,
+    })));
+    await db.insert(changeApprovals).values(changeIds.map((changeId, index) => ({
+      id: approvalIds[index], changeId, approverId, originalApproverId: approverId,
+      approverLabel: "CAB Approver", decision: "pending",
+    })));
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions")
+      .mockResolvedValue(["change_approve", "ticket_view_all"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const castVote = (index: number) => fetch(
+      `${baseUrl}/api/changes/${changeIds[index]}/approvals/${approvalIds[index]}`,
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": approverId },
+        body: JSON.stringify({ decision: "approved", comments: "Reviewed after reactivation" }),
+      },
+    );
+
+    try {
+      const deactivatedUser = await storage.updateUser(approverId, { isActive: false });
+      expect(deactivatedUser?.isActive).toBe(false);
+      const inactiveVote = await castVote(0);
+      expect(inactiveVote.status).toBe(409);
+
+      const reactivatedUser = await storage.updateUser(approverId, { isActive: true });
+      expect(reactivatedUser?.isActive).toBe(true);
+      const voteResponse = await castVote(0);
+      expect(voteResponse.status).toBe(200);
+      expect(await voteResponse.json()).toMatchObject({
+        id: approvalIds[0], decision: "approved", comments: "Reviewed after reactivation",
+      });
+
+      const savedApprovals = await Promise.all(approvalIds.map(async id => {
+        const [approval] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, id));
+        return approval;
+      }));
+      expect(savedApprovals[0]).toMatchObject({ decision: "approved", approverId, removedAt: null });
+      expect(savedApprovals[0].decidedAt).toBeInstanceOf(Date);
+      expect(savedApprovals[1]).toMatchObject({
+        decision: "pending", approverId, comments: null, decidedAt: null, removedAt: null,
+      });
+
+      const savedChanges = await Promise.all(changeIds.map(async id => {
+        const [change] = await db.select().from(changes).where(eq(changes.id, id));
+        return change;
+      }));
+      expect(savedChanges[0]).toMatchObject({ status: "approved" });
+      expect(savedChanges[0].approvedAt).toBeInstanceOf(Date);
+      expect(savedChanges[1]).toMatchObject({ status: "submitted", approvedAt: null });
+    } finally {
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+  });
+
   it("does not commit a CAB vote after PostgreSQL commits account deletion first", async () => {
     const approverId = randomUUID();
     const changeId = randomUUID();
