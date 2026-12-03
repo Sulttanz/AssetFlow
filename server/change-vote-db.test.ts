@@ -6192,6 +6192,97 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("returns one complete stage set when two start requests race on an approved change", async () => {
+    const managerId = randomUUID();
+    const changeId = randomUUID();
+    await db.insert(users).values({
+      id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Concurrent change starts",
+      type: "standard", risk: "low", status: "approved", cabRequired: false,
+    });
+
+    const expectedStages = [
+      { environment: "development", order: 1, status: "pending" },
+      { environment: "testing", order: 2, status: "pending" },
+      { environment: "staging", order: 3, status: "pending" },
+      { environment: "production", order: 4, status: "pending" },
+    ];
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const blocker = await appPool.connect();
+    const requests: Promise<Response>[] = [];
+    let transactionOpen = false;
+
+    try {
+      await blocker.query("BEGIN");
+      transactionOpen = true;
+      const locked = await blocker.query('SELECT id FROM changes WHERE id = $1 FOR UPDATE', [changeId]);
+      expect(locked.rowCount).toBe(1);
+
+      // Both routes must read "approved" and reach the real PostgreSQL row
+      // lock before either can commit. Promise.all alone could run sequentially.
+      for (let index = 0; index < 2; index++) {
+        requests.push(fetch(`${baseUrl}/api/changes/${changeId}/start`, {
+          method: "POST",
+          headers: { "x-test-user": managerId },
+        }));
+      }
+      await vi.waitFor(async () => {
+        const result = await appPool.query<{ waiting: number }>(`
+          SELECT COUNT(*)::int AS waiting
+          FROM pg_stat_activity AS activity
+          WHERE activity.datname = current_database()
+            AND activity.state = 'active'
+            AND activity.wait_event_type = 'Lock'
+            AND activity.query ILIKE '%FOR UPDATE%'
+            AND activity.query ILIKE '%"changes"%'
+            AND EXISTS (
+              SELECT 1 FROM pg_locks
+              WHERE pid = activity.pid AND relation = $1::regclass
+            )
+        `, [`"${schema}".changes`]);
+        expect(result.rows[0].waiting).toBe(2);
+      }, { timeout: 5_000, interval: 10 });
+
+      await blocker.query("COMMIT");
+      transactionOpen = false;
+      const responses = await Promise.all(requests);
+      expect(responses.map(response => response.status)).toEqual([200, 200]);
+      const bodies = await Promise.all(responses.map(response => response.json()));
+      expect(bodies[0]).toEqual(bodies[1]);
+      expect(bodies[0]).toMatchObject({
+        id: changeId, status: "in_progress", assignedToId: managerId, actualEnd: null,
+        actualStart: expect.any(String), assignedAt: expect.any(String),
+        stages: expectedStages,
+      });
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange).toMatchObject({
+        status: "in_progress", assignedToId: managerId, actualEnd: null,
+        actualStart: new Date(bodies[0].actualStart),
+        assignedAt: new Date(bodies[0].assignedAt),
+      });
+      const savedStages = await db.select().from(changeEnvironmentStages)
+        .where(eq(changeEnvironmentStages.changeId, changeId))
+        .orderBy(changeEnvironmentStages.order);
+      expect(savedStages).toHaveLength(4);
+      expect(savedStages.map(({ environment, order, status }) => ({ environment, order, status })))
+        .toEqual(expectedStages);
+      expect(bodies[0].stages.map((stage: { id: string }) => stage.id))
+        .toEqual(savedStages.map(stage => stage.id));
+    } finally {
+      if (transactionOpen) await blocker.query("ROLLBACK");
+      blocker.release();
+      await Promise.allSettled(requests);
+      permissionSpy.mockRestore();
+      await db.delete(changeEnvironmentStages).where(eq(changeEnvironmentStages.changeId, changeId));
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, managerId));
+    }
+  }, 15_000);
+
   it("rolls back a failed stage setup and repairs it on a start retry", async () => {
     const managerId = randomUUID();
     const changeId = randomUUID();
