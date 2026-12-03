@@ -5003,7 +5003,7 @@ export class DatabaseStorage implements IStorage {
           .from(changeApprovals)
           .where(and(eq(changeApprovals.changeId, id), isNull(changeApprovals.removedAt)));
         if (approvals.length > 0) {
-          guardedChange = { ...change, cabRequired: true };
+          guardedChange = { ...guardedChange, cabRequired: true };
           effectiveCabRequired = true;
         }
       }

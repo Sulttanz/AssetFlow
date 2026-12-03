@@ -5399,6 +5399,60 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
   );
 
   it.each(["approved", "in_progress"] as const)(
+    "keeps CAB required when opting out while moving to %s with an inactive pending approver",
+    async targetStatus => {
+      const managerId = randomUUID();
+      const approverId = randomUUID();
+      const changeId = randomUUID();
+      const approvalId = randomUUID();
+      await db.insert(users).values([
+        {
+          id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+          password: "test-only", firstName: "CAB", lastName: "Manager",
+        },
+        {
+          id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+          password: "test-only", firstName: "CAB", lastName: "Approver", isActive: true,
+        },
+      ]);
+      await db.insert(changes).values({
+        id: changeId, changeNumber: `TEST-${changeId}`, title: "Opt out with inactive pending approver",
+        type: "standard", risk: "low", status: "submitted", cabRequired: true,
+      });
+      await db.insert(changeApprovals).values({
+        id: approvalId, changeId, approverId, originalApproverId: approverId,
+        approverLabel: "CAB Approver", decision: "pending",
+      });
+      await db.update(users).set({ isActive: false }).where(eq(users.id, approverId));
+
+      const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+      const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+      try {
+        const response = await fetch(`${baseUrl}/api/changes/${changeId}`, {
+          method: "PUT",
+          headers: { "content-type": "application/json", "x-test-user": managerId },
+          body: JSON.stringify({ cabRequired: false, status: targetStatus }),
+        });
+
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({ code: "CAB_PENDING" });
+
+        const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+        expect(savedChange).toMatchObject({ status: "submitted", cabRequired: true });
+        const [savedApproval] = await db.select().from(changeApprovals)
+          .where(eq(changeApprovals.id, approvalId));
+        expect(savedApproval).toMatchObject({
+          decision: "pending", comments: null, decidedAt: null, removedAt: null,
+        });
+      } finally {
+        permissionSpy.mockRestore();
+        auditSpy.mockRestore();
+      }
+    },
+    15_000,
+  );
+
+  it.each(["approved", "in_progress"] as const)(
     "allows a non-CAB change with no approvals to move to %s through the general update route",
     async targetStatus => {
       const managerId = randomUUID();
