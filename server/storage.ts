@@ -5294,10 +5294,10 @@ export class DatabaseStorage implements IStorage {
       const active = await tx.select({ decision: changeApprovals.decision })
         .from(changeApprovals)
         .where(and(eq(changeApprovals.changeId, target.changeId), isNull(changeApprovals.removedAt)));
-      // A terminal workflow transition may have committed while this removal
-      // waited for the parent lock. Keep the membership cleanup, but do not
-      // let its CAB-derived status replace that terminal state or timestamps.
-      if (["completed", "cancelled", "failed"].includes(change.status)) return removed;
+      // Once implementation has started, CAB cleanup must not replace its
+      // workflow-owned status or timestamps. The parent-row lock ensures this
+      // also covers a start that committed while removal was waiting.
+      if (["in_progress", "completed", "cancelled", "failed"].includes(change.status)) return removed;
 
       // An empty active roster is not unanimous approval. Keep the change
       // unapproved until at least one active CAB voter remains.

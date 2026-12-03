@@ -6590,4 +6590,68 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       permissionSpy.mockRestore();
     }
   }, 15_000);
+
+  it.each(["approved", "rejected"] as const)(
+    "preserves a started change when a pending CAB assignment is removed beside an active %s vote",
+    async activeDecision => {
+      const managerId = randomUUID();
+      const activeVoterId = randomUUID();
+      const pendingVoterId = randomUUID();
+      const changeId = randomUUID();
+      const activeApprovalId = randomUUID();
+      const pendingApprovalId = randomUUID();
+      await db.insert(users).values([
+        { id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+          password: "test-only", firstName: "Change", lastName: "Manager" },
+        { id: activeVoterId, username: `voter-${activeVoterId}`, email: `${activeVoterId}@example.invalid`,
+          password: "test-only", firstName: "CAB", lastName: "Voter" },
+        { id: pendingVoterId, username: `voter-${pendingVoterId}`, email: `${pendingVoterId}@example.invalid`,
+          password: "test-only", firstName: "CAB", lastName: "Voter" },
+      ]);
+      await db.insert(changes).values({
+        id: changeId, changeNumber: `TEST-${changeId}`, title: "Remove a pending CAB assignment after start",
+        type: "standard", risk: "low", status: "approved", cabRequired: false,
+      });
+      await db.insert(changeApprovals).values([
+        {
+          id: activeApprovalId, changeId, approverId: activeVoterId, originalApproverId: activeVoterId,
+          approverLabel: "CAB Voter", decision: activeDecision, decidedAt: new Date(),
+        },
+        {
+          id: pendingApprovalId, changeId, approverId: pendingVoterId, originalApproverId: pendingVoterId,
+          approverLabel: "CAB Voter", decision: "pending",
+        },
+      ]);
+
+      const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+      try {
+        const startResponse = await fetch(`${baseUrl}/api/changes/${changeId}/start`, {
+          method: "POST",
+          headers: { "x-test-user": managerId },
+        });
+        expect(startResponse.status).toBe(200);
+        const startedChange = await startResponse.json();
+        expect(startedChange).toMatchObject({ status: "in_progress" });
+        expect(startedChange.actualStart).toEqual(expect.any(String));
+        const actualStart = new Date(startedChange.actualStart);
+
+        const removalResponse = await fetch(`${baseUrl}/api/changes/${changeId}/approvals/${pendingApprovalId}`, {
+          method: "DELETE",
+          headers: { "x-test-user": managerId },
+        });
+        expect(removalResponse.status).toBe(200);
+        expect(await removalResponse.json()).toEqual({ success: true });
+
+        const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+        expect(savedChange.status).toBe("in_progress");
+        expect(savedChange.actualStart).toEqual(actualStart);
+        const activeApprovals = await storage.getChangeApprovals(changeId);
+        expect(activeApprovals).toHaveLength(1);
+        expect(activeApprovals[0]).toMatchObject({ id: activeApprovalId, decision: activeDecision, removedAt: null });
+      } finally {
+        permissionSpy.mockRestore();
+      }
+    },
+    15_000,
+  );
 });
