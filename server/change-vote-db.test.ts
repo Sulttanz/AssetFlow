@@ -1051,7 +1051,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
-  it("persists the submission time when a project change is created for review", async () => {
+  it.each([
+    { scenario: "without a client timestamp", submittedAt: undefined },
+    { scenario: "ignoring a backdated client timestamp", submittedAt: "2000-01-01T00:00:00.000Z" },
+  ])("persists the server submission time when a project change is created for review $scenario", async ({ submittedAt }) => {
     const requesterId = randomUUID();
     const approverId = randomUUID();
     const projectId = randomUUID();
@@ -1079,6 +1082,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     });
     await db.insert(projectTeamMembers).values({ projectId, userId: requesterId });
 
+    const requestStartedAt = Date.now();
     const response = await fetch(`${baseUrl}/api/changes`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-test-user": requesterId },
@@ -1088,8 +1092,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         risk: "low",
         status: "submitted",
         projectId,
+        submittedAt,
       }),
     });
+    const requestFinishedAt = Date.now();
 
     expect(response.status).toBe(201);
     const responseChange = await response.json() as { id: string; status: string; submittedAt: string };
@@ -1099,7 +1105,12 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     expect(responseChange.submittedAt).toBeTruthy();
     expect(savedChange.status).toBe("submitted");
     expect(savedChange.submittedAt).toBeInstanceOf(Date);
+    expect(savedChange.submittedAt!.getTime()).toBeGreaterThanOrEqual(requestStartedAt);
+    expect(savedChange.submittedAt!.getTime()).toBeLessThanOrEqual(requestFinishedAt);
     expect(new Date(responseChange.submittedAt).getTime()).toBe(savedChange.submittedAt!.getTime());
+    if (submittedAt) {
+      expect(savedChange.submittedAt!.getTime()).not.toBe(new Date(submittedAt).getTime());
+    }
   });
 
   it.each([
