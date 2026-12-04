@@ -1,13 +1,15 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BriefcaseBusiness, CalendarClock, ChartNoAxesCombined, ShieldAlert } from "lucide-react";
+import { BriefcaseBusiness, CalendarClock, ChartNoAxesCombined, Download, ShieldAlert } from "lucide-react";
 import { useLocation } from "wouter";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { projectApi } from "@/lib/project-management-api";
+import { exportProjectGovernanceReport, type ProjectGovernanceView } from "@/lib/project-governance-export";
 
 interface ProjectReport {
   projectId: string;
@@ -325,7 +327,12 @@ function RiskReport({ projects }: { projects: ProjectReport[] }) {
 export default function ProjectGovernanceReport() {
   const [location] = useLocation();
   const view = reportViews[location] ?? reportViews["/reports/project-variance"];
+  const viewKey: ProjectGovernanceView = location === "/reports/project-velocity"
+    ? "throughput"
+    : location === "/reports/risk-heatmap" ? "risk" : "variance";
   const [selectedProjectId, setSelectedProjectId] = useState("");
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const queryUrl = useMemo(() => `/api/reports/project-governance${selectedProjectId ? `?projectId=${encodeURIComponent(selectedProjectId)}` : ""}`, [selectedProjectId]);
   const query = useQuery<{ projects: ProjectReport[]; availableProjects: Array<{ projectId: string; title: string }>; generatedAt: string }>({
     queryKey: ["/api/reports/project-governance", queryUrl],
@@ -333,10 +340,27 @@ export default function ProjectGovernanceReport() {
   });
   const projects = query.data?.projects ?? [];
   const Icon = view.icon;
+  const exportReport = async () => {
+    setIsExporting(true);
+    setExportError("");
+    try {
+      await exportProjectGovernanceReport(viewKey, selectedProjectId);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "Failed to export project governance report.");
+    } finally {
+      setIsExporting(false);
+    }
+  };
   return (
     <main className="min-h-full space-y-5 bg-[#F8FAFC] p-4 md:p-6">
       <ReportHeader title={view.title} description={view.description} icon={Icon} />
-      <ProjectPicker projects={query.data?.availableProjects ?? []} selectedId={selectedProjectId} onChange={setSelectedProjectId} />
+      <div className="flex flex-wrap items-end gap-3">
+        <ProjectPicker projects={query.data?.availableProjects ?? []} selectedId={selectedProjectId} onChange={setSelectedProjectId} />
+        <Button type="button" variant="outline" disabled={query.isLoading || query.isError || isExporting} onClick={exportReport}>
+          <Download className="mr-2 h-4 w-4" />{isExporting ? "Preparing spreadsheet…" : "Export Excel"}
+        </Button>
+      </div>
+      {exportError && <p role="alert" className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{exportError}</p>}
       {query.isLoading ? <div className="space-y-3">{[1, 2, 3].map(item => <Skeleton key={item} className="h-24 w-full" />)}</div>
         : query.isError ? <p role="alert" className="rounded-md border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">{query.error.message}</p>
           : location === "/reports/project-velocity" ? <ThroughputReport projects={projects} />

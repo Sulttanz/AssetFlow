@@ -8,6 +8,7 @@ import path from "node:path";
 import { Pool } from "pg";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import ExcelJS from "exceljs";
 import * as s from "@shared/schema";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 
@@ -151,6 +152,13 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
     });
     expect(report.availableProjects).toContainEqual({ projectId: emptyProject, title: "Empty fixture" });
     expect((await request(`/api/reports/project-governance?projectId=${emptyProject}`, "GET", undefined, other)).status).toBe(403);
+    const exportResponse = await request(`/api/reports/project-governance/export.xlsx?view=variance&projectId=${emptyProject}`);
+    expect(exportResponse.status).toBe(200);
+    const exportWorkbook = new ExcelJS.Workbook();
+    await exportWorkbook.xlsx.load(Buffer.from(await exportResponse.arrayBuffer()));
+    expect(exportWorkbook.getWorksheet("Current baseline")!.getRow(2).values).toContain("Empty fixture");
+    expect((await request(`/api/reports/project-governance/export.xlsx?view=variance&projectId=${emptyProject}`, "GET", undefined, other)).status).toBe(403);
+    expect((await request(`/api/reports/project-governance/export.xlsx?view=unknown`)).status).toBe(400);
   });
 
   it("compares the latest baseline and summarizes delivery and both risk ratings", async () => {
@@ -227,6 +235,10 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
     expect(allAccessibleReport.projects.map((entry: { projectId: string }) => entry.projectId)).not.toContain(restrictedProject);
     expect(allAccessibleReport.projects.flatMap((entry: { baselineComparisons: Array<{ versionNumber: string }> }) =>
       entry.baselineComparisons.map(comparison => comparison.versionNumber))).not.toContain("restricted-v1");
+    const accessibleExportResponse = await request("/api/reports/project-governance/export.xlsx?view=variance");
+    const accessibleWorkbook = new ExcelJS.Workbook();
+    await accessibleWorkbook.xlsx.load(Buffer.from(await accessibleExportResponse.arrayBuffer()));
+    expect(accessibleWorkbook.getWorksheet("Current baseline")!.getSheetValues().flat()).not.toContain("Restricted fixture");
     expect(report.tasks).toMatchObject({ total: 1, completed: 1, byStatus: { Done: 1 } });
     expect(report.milestones).toMatchObject({ total: 1, completed: 1, byStatus: { Completed: 1 } });
     expect(report.risks).toMatchObject({

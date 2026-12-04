@@ -6,6 +6,7 @@ const mockState = vi.hoisted(() => ({
   location: "/reports/project-variance",
   projects: [] as Array<Record<string, any>>,
   availableProjects: [] as Array<{ projectId: string; title: string }>,
+  exportReport: vi.fn(),
 }));
 
 vi.mock("wouter", () => ({ useLocation: () => [mockState.location] }));
@@ -15,6 +16,9 @@ vi.mock("@tanstack/react-query", () => ({
     isLoading: false,
     isError: false,
   }),
+}));
+vi.mock("@/lib/project-governance-export", () => ({
+  exportProjectGovernanceReport: mockState.exportReport,
 }));
 
 const project = (overrides: Record<string, unknown> = {}) => ({
@@ -42,6 +46,8 @@ describe("Project governance reports", () => {
     mockState.location = "/reports/project-variance";
     mockState.projects = [];
     mockState.availableProjects = [];
+    mockState.exportReport.mockReset();
+    mockState.exportReport.mockResolvedValue(undefined);
   });
   afterEach(() => cleanup());
 
@@ -119,5 +125,21 @@ describe("Project governance reports", () => {
     expect(screen.getByRole("heading", { name: "Residual exposure" })).toBeTruthy();
     expect(screen.getByText("Not assessed · using inherent")).toBeTruthy();
     expect(screen.getAllByText("4 × 5 = 20")).toHaveLength(2);
+  });
+
+  it("exports the active view with the currently selected project", async () => {
+    mockState.location = "/reports/project-velocity";
+    mockState.availableProjects = [{ projectId: "project-1", title: "Network refresh" }];
+    render(<ProjectGovernanceReport />);
+    fireEvent.change(screen.getByLabelText("Project"), { target: { value: "project-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Export Excel" }));
+    await vi.waitFor(() => expect(mockState.exportReport).toHaveBeenCalledWith("throughput", "project-1"));
+  });
+
+  it("reports spreadsheet export errors in the page", async () => {
+    mockState.exportReport.mockRejectedValueOnce(new Error("Export is unavailable."));
+    render(<ProjectGovernanceReport />);
+    fireEvent.click(screen.getByRole("button", { name: "Export Excel" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Export is unavailable.");
   });
 });
