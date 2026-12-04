@@ -33,7 +33,7 @@ import
 
 import 
 {
- eq 
+ eq, inArray
 }
  from "drizzle-orm"
 ;
@@ -4964,6 +4964,133 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       await db.delete(changes).where(eq(changes.id, changeId));
       await db.delete(users).where(eq(users.id, voters[0].userId));
       for (const { userId } of voters.slice(1)) {
+        await db.delete(users).where(eq(users.id, userId));
+      }
+    }
+  }, 20_000);
+
+  it("keeps a failed CAB vote on one change independent from another change", async () => {
+    const changeIds = [randomUUID(), randomUUID()];
+    const voters = changeIds.map(() => ({
+      userId: randomUUID(),
+      approvalId: randomUUID(),
+    }));
+    const failedChangeId = changeIds[0];
+    const triggerName = `fail_independent_cab_vote_${randomUUID().replaceAll("-", "")}`;
+    const functionName = `${triggerName}_fn`;
+
+    await db.insert(users).values(voters.map(({ userId }) => ({
+      id: userId,
+      username: `independent-vote-${userId}`,
+      email: `${userId}@example.invalid`,
+      password: "test-only",
+      firstName: "CAB",
+      lastName: "Voter",
+    })));
+    await db.insert(changes).values(changeIds.map((id, index) => ({
+      id,
+      changeNumber: `TEST-${id}`,
+      title: `Independent CAB vote ${index + 1}`,
+      status: "submitted",
+      cabRequired: true,
+    })));
+    await db.insert(changeApprovals).values(voters.map(({ userId, approvalId }, index) => ({
+      id: approvalId,
+      changeId: changeIds[index],
+      approverId: userId,
+      originalApproverId: userId,
+      approverLabel: "CAB Voter",
+      decision: "pending",
+    })));
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions")
+      .mockResolvedValue(["change_approve"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const originalRead = storage.getChangeApprovals.bind(storage);
+    const readChangeIds = new Set<string>();
+    let releaseReads!: () => void;
+    const allReadsReached = new Promise<void>(resolve => { releaseReads = resolve; });
+    const readSpy = vi.spyOn(storage, "getChangeApprovals").mockImplementation(async id => {
+      const rows = await originalRead(id);
+      if (changeIds.includes(id) && !readChangeIds.has(id)) {
+        readChangeIds.add(id);
+        if (readChangeIds.size === changeIds.length) releaseReads();
+        await allReadsReached;
+      }
+      return rows;
+    });
+    let requests: Promise<Response>[] = [];
+
+    try {
+      await setupPool.query(`
+        CREATE FUNCTION "${schema}"."${functionName}"() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.id = '${failedChangeId}' AND NEW.status = 'approved' THEN
+            RAISE EXCEPTION 'simulated CAB status recalculation failure for one change';
+          END IF;
+          RETURN NEW;
+        END
+        $$
+      `);
+      await setupPool.query(`
+        CREATE TRIGGER "${triggerName}"
+        BEFORE UPDATE OF status ON "${schema}".changes
+        FOR EACH ROW EXECUTE FUNCTION "${schema}"."${functionName}"()
+      `);
+
+      requests = voters.map(({ userId, approvalId }, index) =>
+        fetch(`${baseUrl}/api/changes/${changeIds[index]}/approvals/${approvalId}`, {
+          method: "PUT",
+          headers: { "content-type": "application/json", "x-test-user": userId },
+          body: JSON.stringify({ decision: "approved", comments: "Independent change vote" }),
+        }));
+      await allReadsReached;
+      const responses = await Promise.all(requests);
+
+      expect([...readChangeIds].sort()).toEqual([...changeIds].sort());
+      expect(responses.map(response => response.status)).toEqual([500, 200]);
+
+      const savedApprovals = await db.select().from(changeApprovals)
+        .where(inArray(changeApprovals.changeId, changeIds));
+      const approvalByChange = new Map(savedApprovals.map(approval => [approval.changeId, approval]));
+      expect(approvalByChange.get(failedChangeId)).toMatchObject({
+        decision: "pending",
+        decidedAt: null,
+      });
+      const successfulChangeId = changeIds[1];
+      expect(approvalByChange.get(successfulChangeId)).toMatchObject({
+        decision: "approved",
+        decidedAt: expect.any(Date),
+      });
+
+      const savedChanges = await db.select().from(changes).where(inArray(changes.id, changeIds));
+      const changeById = new Map(savedChanges.map(change => [change.id, change]));
+      expect(changeById.get(failedChangeId)).toMatchObject({ status: "submitted", approvedAt: null });
+      expect(changeById.get(successfulChangeId)).toMatchObject({ status: "approved" });
+
+      const pendingCounts = await Promise.all(changeIds.map(async changeId => {
+        const result = await appPool.query<{ pending: number }>(`
+          SELECT COUNT(*)::int AS pending
+          FROM "change_approvals"
+          WHERE "change_id" = $1 AND "removed_at" IS NULL
+            AND ("decision" = 'pending' OR "decision" IS NULL)
+        `, [changeId]);
+        return result.rows[0]?.pending;
+      }));
+      expect(pendingCounts).toEqual([1, 0]);
+    } finally {
+      releaseReads();
+      await Promise.allSettled(requests);
+      readSpy.mockRestore();
+      auditSpy.mockRestore();
+      permissionSpy.mockRestore();
+      await setupPool.query(`
+        DROP TRIGGER IF EXISTS "${triggerName}" ON "${schema}".changes;
+        DROP FUNCTION IF EXISTS "${schema}"."${functionName}"();
+      `);
+      await db.delete(changes).where(inArray(changes.id, changeIds));
+      for (const { userId } of voters) {
         await db.delete(users).where(eq(users.id, userId));
       }
     }
