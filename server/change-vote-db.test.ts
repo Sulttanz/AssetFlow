@@ -2930,6 +2930,135 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 ;
 
 
+  it("writes separate audit events when one manager concurrently removes multiple CAB assignments", async () => {
+    const managerId = randomUUID();
+    const approverAId = randomUUID();
+    const approverBId = randomUUID();
+    const changeId = randomUUID();
+    const approvalAId = randomUUID();
+    const approvalBId = randomUUID();
+
+    await db.insert(users).values([
+      {
+        id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Manager",
+      },
+      {
+        id: approverAId, username: `approver-${approverAId}`, email: `${approverAId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Approver A",
+      },
+      {
+        id: approverBId, username: `approver-${approverBId}`, email: `${approverBId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Approver B",
+      },
+    ]);
+
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Concurrent CAB removals by one manager",
+      status: "submitted",
+    });
+
+    await db.insert(changeApprovals).values([
+      {
+        id: approvalAId, changeId, approverId: approverAId, originalApproverId: approverAId,
+        approverLabel: "CAB Approver A", decision: "pending",
+      },
+      {
+        id: approvalBId, changeId, approverId: approverBId, originalApproverId: approverBId,
+        approverLabel: "CAB Approver B", decision: "pending",
+      },
+    ]);
+
+    // Both requests must pass their route-level membership read before either
+    // removal reaches the real transactional operation.
+    const originalRead = storage.getChangeApprovals.bind(storage);
+    let readCount = 0;
+    let releaseReads!: () => void;
+    const bothRead = new Promise<void>(resolve => {
+      releaseReads = resolve;
+    });
+    const readSpy = vi.spyOn(storage, "getChangeApprovals").mockImplementation(async id => {
+      const rows = await originalRead(id);
+      if (id === changeId && readCount < 2) {
+        if (++readCount === 2) releaseReads();
+        await bothRead;
+      }
+      return rows;
+    });
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+
+    const originalRemove = storage.removeChangeApproval.bind(storage);
+    let removalCount = 0;
+    let releaseRemovals!: () => void;
+    const bothRemovals = new Promise<void>(resolve => {
+      releaseRemovals = resolve;
+    });
+    const removeSpy = vi.spyOn(storage, "removeChangeApproval").mockImplementation(async (...args) => {
+      if (++removalCount === 2) releaseRemovals();
+      await bothRemovals;
+      return originalRemove(...args);
+    });
+
+    try {
+      const remove = (approvalId: string) => fetch(
+        `${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`,
+        { method: "DELETE", headers: { "x-test-user": managerId } },
+      );
+      const responses = await Promise.all([remove(approvalAId), remove(approvalBId)]);
+
+      expect(readCount).toBe(2);
+      expect(removalCount).toBe(2);
+      expect(responses.map(response => response.status)).toEqual([200, 200]);
+      expect(await Promise.all(responses.map(response => response.json())))
+        .toEqual([{ success: true }, { success: true }]);
+
+      const approvalHistory = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.changeId, changeId));
+      expect(approvalHistory).toHaveLength(2);
+      expect(approvalHistory).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: approvalAId, removedById: managerId }),
+        expect.objectContaining({ id: approvalBId, removedById: managerId }),
+      ]));
+
+      const auditEvents = await Promise.all([approvalAId, approvalBId].map(async approvalId => {
+        const events = await db.select().from(auditLogs)
+          .where(eq(auditLogs.recordId, approvalId));
+        expect(events).toHaveLength(1);
+        return events[0];
+      }));
+      expect(auditEvents).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          userId: managerId,
+          action: "DELETE",
+          tableName: "change_approvals",
+          recordId: approvalAId,
+        }),
+        expect.objectContaining({
+          userId: managerId,
+          action: "DELETE",
+          tableName: "change_approvals",
+          recordId: approvalBId,
+        }),
+      ]));
+      expect(JSON.parse(auditEvents[0].newValues!)).toMatchObject({
+        changeId,
+        approverId: approverAId,
+        removedById: managerId,
+      });
+      expect(JSON.parse(auditEvents[1].newValues!)).toMatchObject({
+        changeId,
+        approverId: approverBId,
+        removedById: managerId,
+      });
+    } finally {
+      readSpy.mockRestore();
+      permissionSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  }, 15_000);
+
   it("keeps an active rejection when multiple pending CAB assignments are removed concurrently", async () => {
     const managerAId = randomUUID();
     const managerBId = randomUUID();
