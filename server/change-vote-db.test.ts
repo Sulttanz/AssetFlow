@@ -6746,7 +6746,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
-  it("starts a fresh CAB review after rejection and requires unanimous new votes", async () => {
+  it("keeps chained CAB reviews independent after a later rejection", async () => {
     const managerId = randomUUID();
     const approverIds = [randomUUID(), randomUUID()];
     const changeId = randomUUID();
@@ -6826,19 +6826,94 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       expect(prematureApproval.status).toBe(403);
       expect(await prematureApproval.json()).toMatchObject({ code: "CAB_PENDING" });
 
-      const firstCurrentVote = await storage.updateChangeApproval(
-        changeId, approvalIds[0], "approved", "Review 2 approval 1", 2,
+      const review2Approval = await storage.updateChangeApproval(
+        changeId, approvalIds[1], "approved", "Review 2 approval", 2,
       );
-      expect(firstCurrentVote).toBeDefined();
-      const [stillSubmitted] = await db.select().from(changes).where(eq(changes.id, changeId));
-      expect(stillSubmitted).toMatchObject({ status: "submitted", cabReviewVersion: 2 });
+      expect(review2Approval).toBeDefined();
+      const [stillSubmittedInReview2] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(stillSubmittedInReview2).toMatchObject({ status: "submitted", cabReviewVersion: 2 });
 
-      const finalCurrentVote = await storage.updateChangeApproval(
-        changeId, approvalIds[1], "approved", "Review 2 approval 2", 2,
+      const review2Rejection = await storage.updateChangeApproval(
+        changeId, approvalIds[0], "rejected", "Review 2 rejection", 2,
       );
-      expect(finalCurrentVote).toBeDefined();
+      expect(review2Rejection).toBeDefined();
+      const [rejectedInReview2] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(rejectedInReview2).toMatchObject({ status: "rejected", cabReviewVersion: 2 });
+
+      const thirdReviewEscalation = await escalate({ risk: "critical" });
+      expect(thirdReviewEscalation.status).toBe(200);
+      expect(await thirdReviewEscalation.json()).toMatchObject({
+        risk: "critical",
+        status: "submitted",
+        cabRequired: true,
+        cabReviewVersion: 3,
+        cabReviewReset: true,
+      });
+
+      const [afterThirdReviewEscalation] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(afterThirdReviewEscalation).toMatchObject({
+        risk: "critical", status: "submitted", cabReviewVersion: 3, approvedAt: null,
+      });
+      const thirdReviewApprovals = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.changeId, changeId));
+      expect(thirdReviewApprovals).toHaveLength(2);
+      for (const approval of thirdReviewApprovals) {
+        expect(approval).toMatchObject({
+          decision: "pending", comments: null, decidedAt: null, reviewVersion: 3,
+        });
+      }
+      const firstApproverHistory = thirdReviewApprovals.find(approval => approval.id === approvalIds[0])?.decisionHistory;
+      expect(firstApproverHistory).toHaveLength(2);
+      expect(firstApproverHistory).toEqual([
+        expect.objectContaining({
+          decision: "rejected",
+          comments: "Review 1 rejection",
+          decidedAt: rejectedAt.toISOString(),
+          reviewVersion: 1,
+          supersededAt: expect.any(String),
+        }),
+        expect.objectContaining({
+          decision: "rejected",
+          comments: "Review 2 rejection",
+          reviewVersion: 2,
+          supersededAt: expect.any(String),
+        }),
+      ]);
+      expect(thirdReviewApprovals.find(approval => approval.id === approvalIds[1])?.decisionHistory)
+        .toEqual([
+          expect.objectContaining({
+            decision: "approved",
+            comments: "Review 1 approval",
+            reviewVersion: 1,
+            supersededAt: expect.any(String),
+          }),
+          expect.objectContaining({
+            decision: "approved",
+            comments: "Review 2 approval",
+            reviewVersion: 2,
+            supersededAt: expect.any(String),
+          }),
+        ]);
+
+      // Older review rejections remain auditable, but only version 3 votes
+      // count toward the current status or satisfy the unanimous-approval rule.
+      expect(await storage.updateChangeApproval(
+        changeId, approvalIds[0], "rejected", "Stale review 2 rejection", 2,
+      )).toBeUndefined();
+      const firstThirdReviewVote = await storage.updateChangeApproval(
+        changeId, approvalIds[0], "approved", "Review 3 approval 1", 3,
+      );
+      expect(firstThirdReviewVote).toBeDefined();
+      const [stillSubmittedAfterOneFreshVote] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(stillSubmittedAfterOneFreshVote).toMatchObject({ status: "submitted", cabReviewVersion: 3 });
+
+      const secondThirdReviewVote = await storage.updateChangeApproval(
+        changeId, approvalIds[1], "approved", "Review 3 approval 2", 3,
+      );
+      expect(secondThirdReviewVote).toBeDefined();
       const [finallyApproved] = await db.select().from(changes).where(eq(changes.id, changeId));
-      expect(finallyApproved).toMatchObject({ status: "approved", cabReviewVersion: 2 });
+      expect(finallyApproved).toMatchObject({ status: "approved", cabReviewVersion: 3 });
+      expect(finallyApproved?.approvedAt).toBeInstanceOf(Date);
     } finally {
       permissionSpy.mockRestore();
       auditSpy.mockRestore();
