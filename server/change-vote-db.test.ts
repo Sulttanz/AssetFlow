@@ -4969,6 +4969,128 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 20_000);
 
+  it("rolls back a concurrent CAB vote rejected by a deferred constraint at commit", async () => {
+    const voterCount = 8;
+    const changeId = randomUUID();
+    const voters = Array.from({ length: voterCount }, () => ({
+      userId: randomUUID(),
+      approvalId: randomUUID(),
+    }));
+    const failedApprovalId = voters[0].approvalId;
+    await db.insert(users).values(voters.map(({ userId }) => ({
+      id: userId,
+      username: `deferred-vote-voter-${userId}`,
+      email: `${userId}@example.invalid`,
+      password: "test-only",
+      firstName: "CAB",
+      lastName: "Voter",
+    })));
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Deferred CAB vote commit failure",
+      status: "submitted",
+      cabRequired: true,
+    });
+    await db.insert(changeApprovals).values(voters.map(({ userId, approvalId }) => ({
+      id: approvalId,
+      changeId,
+      approverId: userId,
+      originalApproverId: userId,
+      approverLabel: "CAB Voter",
+      decision: "pending",
+    })));
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions")
+      .mockResolvedValue(["change_approve"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const originalRead = storage.getChangeApprovals.bind(storage);
+    let arrivals = 0;
+    let releaseReads!: () => void;
+    const allReadsReached = new Promise<void>(resolve => { releaseReads = resolve; });
+    const readSpy = vi.spyOn(storage, "getChangeApprovals").mockImplementation(async id => {
+      const rows = await originalRead(id);
+      if (id === changeId && arrivals < voterCount) {
+        arrivals += 1;
+        if (arrivals === voterCount) releaseReads();
+        await allReadsReached;
+      }
+      return rows;
+    });
+    let requests: Promise<Response>[] = [];
+
+    try {
+      await setupPool.query(`
+        CREATE FUNCTION "${schema}".reject_deferred_cab_vote() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          IF OLD.id = '${failedApprovalId}'
+            AND OLD.decision = 'pending'
+            AND NEW.decision = 'approved' THEN
+            RAISE EXCEPTION 'fixture deferred CAB vote commit failure'
+              USING ERRCODE = '23514';
+          END IF;
+          RETURN NEW;
+        END
+        $$;
+        CREATE CONSTRAINT TRIGGER reject_deferred_cab_vote
+        AFTER UPDATE ON "${schema}".change_approvals
+        DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW EXECUTE FUNCTION "${schema}".reject_deferred_cab_vote();
+      `);
+
+      requests = voters.map(({ userId, approvalId }) =>
+        fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
+          method: "PUT",
+          headers: { "content-type": "application/json", "x-test-user": userId },
+          body: JSON.stringify({ decision: "approved", comments: "Concurrent deferred vote" }),
+        }));
+      await allReadsReached;
+      const responses = await Promise.all(requests);
+
+      expect(arrivals).toBe(voterCount);
+      expect(responses.filter(response => response.status === 200)).toHaveLength(voterCount - 1);
+      const failedResponses = responses.filter(response => response.status !== 200);
+      expect(failedResponses).toHaveLength(1);
+      expect(failedResponses[0]?.status).toBe(400);
+      expect(await failedResponses[0]?.json()).toMatchObject({ code: "INVALID_FIELD_VALUE" });
+
+      const savedApprovals = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.changeId, changeId));
+      expect(savedApprovals.filter(approval => approval.decision === "approved")).toHaveLength(voterCount - 1);
+      expect(savedApprovals.filter(approval => approval.decision === "pending")).toHaveLength(1);
+      expect(savedApprovals.find(approval => approval.id === failedApprovalId)).toMatchObject({
+        decision: "pending",
+        comments: null,
+        decidedAt: null,
+      });
+      const pendingResult = await appPool.query<{ pending: number }>(`
+        SELECT COUNT(*)::int AS pending
+        FROM "change_approvals"
+        WHERE "change_id" = $1 AND "removed_at" IS NULL
+          AND ("decision" = 'pending' OR "decision" IS NULL)
+      `, [changeId]);
+      expect(pendingResult.rows[0]?.pending).toBe(1);
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange).toMatchObject({ status: "submitted", approvedAt: null });
+    } finally {
+      releaseReads();
+      await Promise.allSettled(requests);
+      readSpy.mockRestore();
+      auditSpy.mockRestore();
+      permissionSpy.mockRestore();
+      await setupPool.query(`
+        DROP TRIGGER IF EXISTS reject_deferred_cab_vote ON "${schema}".change_approvals;
+        DROP FUNCTION IF EXISTS "${schema}".reject_deferred_cab_vote();
+      `);
+      await db.delete(changes).where(eq(changes.id, changeId));
+      for (const { userId } of voters) {
+        await db.delete(users).where(eq(users.id, userId));
+      }
+    }
+  }, 20_000);
+
   it("keeps a failed CAB vote on one change independent from another change", async () => {
     const changeIds = [randomUUID(), randomUUID()];
     const voters = changeIds.map(() => ({

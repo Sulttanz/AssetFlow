@@ -182,8 +182,9 @@ describe("CAB overview pending count plan", () => {
           RETURN NEW;
         END
         $$;
-        CREATE TRIGGER fail_final_vote_in_batch
-        BEFORE UPDATE OF decision ON ${table}
+        CREATE CONSTRAINT TRIGGER fail_final_vote_in_batch
+        AFTER UPDATE ON ${table}
+        DEFERRABLE INITIALLY DEFERRED
         FOR EACH ROW EXECUTE FUNCTION "${schema}".fail_final_vote_in_batch();
       `);
 
