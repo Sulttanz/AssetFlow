@@ -197,6 +197,49 @@ describe("change calendar routes", () => {
     expect(state.selectReads[1].params).toEqual(expect.arrayContaining(["2026-11-01", "2026-11-30"]));
   });
 
+  it("returns blackout conflicts for the selected schedule dates", async () => {
+    const response = await request(
+      "GET",
+      "/api/changes/blackout-conflicts?scheduledStart=2026-11-13&scheduledEnd=2026-11-16",
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      blackoutConflicts: [{
+        id: "blackout-1",
+        title: "Quarter-end freeze",
+        reason: "Financial close",
+        startDate: "2026-11-12",
+        endDate: "2026-11-14",
+        overlapStartDate: "2026-11-13",
+        overlapEndDate: "2026-11-14",
+      }],
+    });
+    expect(state.selectReads).toHaveLength(1);
+    expect(state.selectReads[0].params).toEqual(expect.arrayContaining(["2026-11-13", "2026-11-16"]));
+  });
+
+  it("returns no conflicts when the selected dates do not overlap a blackout", async () => {
+    const response = await request(
+      "GET",
+      "/api/changes/blackout-conflicts?scheduledStart=2026-11-20&scheduledEnd=2026-11-22",
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ blackoutConflicts: [] });
+  });
+
+  it.each([
+    ["invalid start date", "?scheduledStart=2026-02-30&scheduledEnd=2026-03-01"],
+    ["missing end date", "?scheduledStart=2026-11-13"],
+    ["reversed range", "?scheduledStart=2026-11-16&scheduledEnd=2026-11-13"],
+  ])("rejects an %s without querying blackout periods", async (_label, query) => {
+    const response = await request("GET", `/api/changes/blackout-conflicts${query}`);
+
+    expect(response.status).toBe(400);
+    expect(state.db.select).not.toHaveBeenCalled();
+  });
+
   it("includes UTC-adjacent scheduled windows for local calendar edges", async () => {
     state.plannedChanges = [{
       id: "change-boundary",
@@ -283,6 +326,7 @@ describe("change calendar routes", () => {
 
   it("keeps calendar and blackout management restricted to change managers", async () => {
     expect((await request("GET", "/api/changes/calendar?from=2026-11-01&to=2026-11-30", undefined, "member")).status).toBe(403);
+    expect((await request("GET", "/api/changes/blackout-conflicts?scheduledStart=2026-11-13&scheduledEnd=2026-11-14", undefined, "member")).status).toBe(403);
     expect((await request("POST", "/api/change-blackouts", {
       title: "Unauthorized freeze", startDate: "2026-12-01", endDate: "2026-12-02",
     }, "member")).status).toBe(403);

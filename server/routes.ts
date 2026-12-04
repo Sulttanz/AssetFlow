@@ -12593,6 +12593,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
     });
   }
 
+  app.get("/api/changes/blackout-conflicts", requireAuth, requireModule("itsm"), requirePermission("change_manage"), async (req, res) => {
+    const parsed = z.object({
+      scheduledStart: blackoutDateSchema,
+      scheduledEnd: blackoutDateSchema,
+    }).strict().refine(value => value.scheduledEnd >= value.scheduledStart, {
+      message: "Scheduled end must be on or after scheduled start",
+      path: ["scheduledEnd"],
+    }).safeParse(req.query);
+    if (!parsed.success) return res.status(400).json({ message: parsed.error.issues[0]?.message ?? "Provide valid scheduled dates" });
+    try {
+      const blackoutConflicts = await getChangeBlackoutConflicts({
+        scheduledStart: parsed.data.scheduledStart,
+        scheduledEnd: parsed.data.scheduledEnd,
+      });
+      res.json({ blackoutConflicts });
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to check change blackout conflicts");
+    }
+  });
+
   app.get("/api/changes/calendar", requireAuth, requireModule("itsm"), requirePermission("change_manage"), async (req, res) => {
     try {
       const fromResult = blackoutDateSchema.safeParse(req.query.from);

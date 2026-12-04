@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Textarea } from "@/components/ui/textarea";
 import { CalendarDateField } from "@/components/ui/calendar-date-field";
+import { ChangeBlackoutScheduleWarning } from "@/components/change-blackout-schedule-warning";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -811,6 +812,8 @@ export default function Changes() {
     resolver: zodResolver(formSchema),
     defaultValues: { title: "", description: "", type: "normal", priority: "medium", risk: "low", impact: "", implementationPlan: "", rollbackPlan: "", testPlan: "", scheduledStart: "", scheduledEnd: "", assignedToId: "", departmentId: "", targetApplicationIds: [], targetServerIds: [], targetAssetIds: [] },
   });
+  const editScheduledStart = form.watch("scheduledStart") ?? "";
+  const editScheduledEnd = form.watch("scheduledEnd") ?? "";
 
   // ── Mutations ─────────────────────────────────────────────────────────────
   const updateMutation = useMutation({
@@ -2167,6 +2170,11 @@ export default function Changes() {
                   <FormItem><FormLabel>Scheduled End</FormLabel><FormControl><CalendarDateField value={field.value ?? ""} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
                 )} />
               </div>
+              <ChangeBlackoutScheduleWarning
+                scheduledStart={editScheduledStart}
+                scheduledEnd={editScheduledEnd}
+                enabled={dialogOpen && canManageChange}
+              />
               {/* CAB section */}
               <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-3 space-y-3">
                 <p className="text-xs font-semibold text-blue-800 uppercase tracking-wide">Change Advisory Board (CAB)</p>

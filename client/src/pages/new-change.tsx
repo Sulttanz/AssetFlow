@@ -9,9 +9,10 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { CalendarDateField } from "@/components/ui/calendar-date-field";
 import { ChangeImpactSelector } from "@/components/cmdb/change-impact-selector";
+import { ChangeBlackoutScheduleWarning } from "@/components/change-blackout-schedule-warning";
 import { apiRequest, getQueryFn, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { useAuth } from "@/hooks/use-auth";
+import { useAuth, useHasPermission } from "@/hooks/use-auth";
 
 type ChangeOptions = { projects: { id: string; name: string }[] };
 type ChangeType = "standard" | "normal" | "emergency";
@@ -29,6 +30,7 @@ export default function NewChangePage() {
   const [, navigate] = useLocation();
   const { toast } = useToast();
   const { user } = useAuth();
+  const canManageChange = useHasPermission("change_manage") || useHasPermission("system_admin");
   const roleNames = user?.roles?.map(role => role.name.toLowerCase().replace(/[\s-]+/g, "_")) ?? [];
   const isEndUser = roleNames.includes("end_user");
   const [title, setTitle] = useState("");
@@ -184,6 +186,11 @@ export default function NewChangePage() {
               <Field label="Scheduled end" hint="Must be on or after the start date.">
                 <CalendarDateField required min={scheduledStart || undefined} value={scheduledEnd} onChange={event => setScheduledEnd(event.target.value)} className={inputClass} />
               </Field>
+              <ChangeBlackoutScheduleWarning
+                scheduledStart={scheduledStart}
+                scheduledEnd={scheduledEnd}
+                enabled={canManageChange && !isEndUser}
+              />
               <Field label={isEndUser ? "Assigned project" : "Project (optional)"}>
                 {isEndUser && assignedProjects.length === 1
                   ? <Input value={assignedProjects[0].name} readOnly aria-label="Assigned project" className={inputClass} />
