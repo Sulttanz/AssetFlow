@@ -187,6 +187,89 @@ describe.runIf(enabled)("IT risk API in isolated PostgreSQL", () => {
     expect(cleared.status).toBe(200);
     expect((await request(path)).body).toMatchObject({ changeId: null, ownerId: null });
   });
+  it("keeps a risk readable after its linked change is deleted", async () => {
+    const [change] = await db.insert(s.changes).values({
+      changeNumber: `CHG-RISK-DELETE-${randomUUID().slice(0, 8)}`,
+      title: "Change linked to a retained risk",
+      requestedById: manager,
+    }).returning();
+    const created = await request("/api/risks", "POST", {
+      ...payload,
+      title: "Risk retained after change deletion",
+      description: "Preserve this description when the linked change is removed.",
+      mitigation: "Keep the redundant route available.",
+      contingency: "Use the secondary route.",
+      changeId: change.id,
+    });
+    expect(created.status).toBe(201);
+    const path = `/api/risks/${created.body.id}`;
+    const beforeResponse = await request(path);
+    expect(beforeResponse.status).toBe(200);
+    expect(beforeResponse.body.change).toMatchObject({
+      id: change.id,
+      changeNumber: change.changeNumber,
+      title: change.title,
+    });
+    const [beforeRow] = await db.select().from(s.risks).where(eq(s.risks.id, created.body.id));
+
+    await db.delete(s.changes).where(eq(s.changes.id, change.id));
+
+    const [afterRow] = await db.select().from(s.risks).where(eq(s.risks.id, created.body.id));
+    expect(afterRow).toEqual({ ...beforeRow, changeId: null });
+    const afterResponse = await request(path);
+    expect(afterResponse.status).toBe(200);
+    expect(afterResponse.body).toEqual({
+      ...beforeResponse.body,
+      changeId: null,
+      change: null,
+    });
+  });
+  it("keeps a risk readable after its owner is deleted", async () => {
+    const ownerId = randomUUID();
+    const username = `risk-gone-${randomUUID().slice(0, 8)}`;
+    await db.insert(s.users).values({
+      id: ownerId,
+      username,
+      email: `${username}@example.test`,
+      password: "not-a-login-fixture",
+      firstName: "Deleted",
+      lastName: "Owner",
+      isActive: true,
+    });
+    const [change] = await db.insert(s.changes).values({
+      changeNumber: `CHG-RISK-OWNER-${randomUUID().slice(0, 8)}`,
+      title: "Change retained with a risk",
+      requestedById: manager,
+    }).returning();
+    const created = await request("/api/risks", "POST", {
+      ...payload,
+      title: "Risk retained after owner deletion",
+      description: "Preserve this description when the owner is removed.",
+      mitigation: "Retain the recovery procedure.",
+      contingency: "Use the documented fallback.",
+      ownerId,
+      changeId: change.id,
+    });
+    expect(created.status).toBe(201);
+    const path = `/api/risks/${created.body.id}`;
+    const beforeResponse = await request(path);
+    expect(beforeResponse.status).toBe(200);
+    expect(beforeResponse.body.owner).toMatchObject({ id: ownerId, username });
+    expect(beforeResponse.body.change).toMatchObject({ id: change.id, title: change.title });
+    const [beforeRow] = await db.select().from(s.risks).where(eq(s.risks.id, created.body.id));
+
+    await db.delete(s.users).where(eq(s.users.id, ownerId));
+
+    const [afterRow] = await db.select().from(s.risks).where(eq(s.risks.id, created.body.id));
+    expect(afterRow).toEqual({ ...beforeRow, ownerId: null });
+    const afterResponse = await request(path);
+    expect(afterResponse.status).toBe(200);
+    expect(afterResponse.body).toEqual({
+      ...beforeResponse.body,
+      ownerId: null,
+      owner: null,
+    });
+  });
   it.each(["change_id", "owner_id"])("enforces the real %s foreign key", async column => {
     const before = await db.select().from(s.risks).where(eq(s.risks.id, riskId));
     await expect(pool.query(
