@@ -4504,6 +4504,169 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 30_000);
 
+  it("measures concurrent CAB removals that contend on the same change row", async () => {
+    const removalCount = 8;
+    const managerId = randomUUID();
+    const changeId = randomUUID();
+    const removals = Array.from({ length: removalCount }, () => ({
+      approverId: randomUUID(),
+      approvalId: randomUUID(),
+    }));
+    await db.insert(users).values([
+      {
+        id: managerId,
+        username: `removal-manager-${managerId}`,
+        email: `${managerId}@example.invalid`,
+        password: "test-only",
+        firstName: "CAB",
+        lastName: "Manager",
+      },
+      ...removals.map(({ approverId }) => ({
+        id: approverId,
+        username: `removal-approver-${approverId}`,
+        email: `${approverId}@example.invalid`,
+        password: "test-only",
+        firstName: "CAB",
+        lastName: "Approver",
+      })),
+    ]);
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Concurrent CAB removal workload",
+      status: "submitted",
+      cabRequired: true,
+    });
+    await db.insert(changeApprovals).values(removals.map(({ approverId, approvalId }) => ({
+      id: approvalId,
+      changeId,
+      approverId,
+      originalApproverId: approverId,
+      approverLabel: "CAB Approver",
+      decision: "pending",
+    })));
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions")
+      .mockResolvedValue(["change_manage"]);
+    const blocker = await appPool.connect();
+    let transactionOpen = false;
+
+    try {
+      await blocker.query("BEGIN");
+      transactionOpen = true;
+      const lockedChange = await blocker.query(
+        'SELECT id FROM "changes" WHERE id = $1 FOR UPDATE',
+        [changeId],
+      );
+      expect(lockedChange.rowCount).toBe(1);
+
+      const requestStartedAt = new Map<string, bigint>();
+      const removeApproval = ({ approvalId }: typeof removals[number]) => {
+        requestStartedAt.set(approvalId, process.hrtime.bigint());
+        return fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
+          method: "DELETE",
+          headers: { "x-test-user": managerId },
+        }).then(response => ({
+          response,
+          elapsedMs: Number(process.hrtime.bigint() - requestStartedAt.get(approvalId)!) / 1_000_000,
+        }));
+      };
+
+      const workloadStartedAt = process.hrtime.bigint();
+      const removalResultsPromise = Promise.all(removals.map(removeApproval));
+      const lockWaitDeadline = Date.now() + 10_000;
+      let observedWaiters = 0;
+      let parentLockWaitMs = { totalMs: 0, averageMs: 0, maximumMs: 0 };
+      while (Date.now() < lockWaitDeadline) {
+        const result = await appPool.query<{
+          waiting: string;
+          total_wait_ms: string | null;
+          maximum_wait_ms: string | null;
+        }>(`
+          SELECT
+            COUNT(*)::text AS waiting,
+            COALESCE(SUM(EXTRACT(EPOCH FROM clock_timestamp() - query_start) * 1000), 0)::text
+              AS total_wait_ms,
+            COALESCE(MAX(EXTRACT(EPOCH FROM clock_timestamp() - query_start) * 1000), 0)::text
+              AS maximum_wait_ms
+          FROM pg_stat_activity AS activity
+          WHERE activity.datname = current_database()
+            AND activity.state = 'active'
+            AND activity.wait_event_type = 'Lock'
+            AND activity.query ILIKE '%FOR UPDATE%'
+            AND activity.query ILIKE '%"changes"%'
+            AND EXISTS (
+              SELECT 1 FROM pg_locks
+              WHERE pid = activity.pid AND relation = $1::regclass
+            )
+        `, [`"${schema}".changes`]);
+        observedWaiters = Number(result.rows[0]?.waiting ?? 0);
+        if (observedWaiters >= removalCount) {
+          parentLockWaitMs = {
+            totalMs: Number(result.rows[0]?.total_wait_ms ?? 0),
+            averageMs: Number(result.rows[0]?.total_wait_ms ?? 0) / observedWaiters,
+            maximumMs: Number(result.rows[0]?.maximum_wait_ms ?? 0),
+          };
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(observedWaiters).toBe(removalCount);
+
+      await blocker.query("COMMIT");
+      transactionOpen = false;
+      const removalResults = await removalResultsPromise;
+      const elapsedMs = Number(process.hrtime.bigint() - workloadStartedAt) / 1_000_000;
+      const statuses = removalResults.map(({ response }) => response.status);
+      expect(statuses).toEqual(Array(removalCount).fill(200));
+      expect(await Promise.all(removalResults.map(({ response }) => response.json())))
+        .toEqual(Array(removalCount).fill({ success: true }));
+
+      const approvalHistory = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.changeId, changeId));
+      expect(approvalHistory).toHaveLength(removalCount);
+      expect(approvalHistory.every(approval =>
+        approval.removedAt instanceof Date &&
+        approval.removedById === managerId &&
+        approval.decision === "pending",
+      )).toBe(true);
+      const activeApprovalResult = await appPool.query<{ active: number }>(`
+        SELECT COUNT(*)::int AS active
+        FROM "change_approvals"
+        WHERE "change_id" = $1 AND "removed_at" IS NULL
+      `, [changeId]);
+      const auditResult = await appPool.query<{ count: number }>(`
+        SELECT COUNT(*)::int AS count
+        FROM "audit_logs"
+        WHERE "record_id" = ANY($1::text[]) AND "table_name" = 'change_approvals'
+      `, [removals.map(({ approvalId }) => approvalId)]);
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(activeApprovalResult.rows[0]?.active).toBe(0);
+      expect(auditResult.rows[0]?.count).toBe(removalCount);
+      expect(savedChange.status).toBe("submitted");
+      expect(savedChange.approvedAt).toBeNull();
+
+      const requestElapsedMs = removalResults.map(result => result.elapsedMs);
+      console.info("CAB same-change concurrent removal workload", JSON.stringify({
+        assignments: removalCount,
+        completedRemovals: statuses.filter(status => status === 200).length,
+        elapsedMs,
+        removalsPerSecond: removalCount / (elapsedMs / 1000),
+        averageRequestMs: requestElapsedMs.reduce((total, value) => total + value, 0) / removalCount,
+        maximumRequestMs: Math.max(...requestElapsedMs),
+        observedParentLockWaiters: observedWaiters,
+        parentLockWaitMs,
+        activeApprovalCount: activeApprovalResult.rows[0]?.active,
+        auditEvents: auditResult.rows[0]?.count,
+        finalStatus: savedChange.status,
+      }));
+    } finally {
+      if (transactionOpen) await blocker.query("ROLLBACK");
+      blocker.release();
+      permissionSpy.mockRestore();
+    }
+  }, 30_000);
+
   it("rolls back one failed concurrent CAB vote and keeps the pending count accurate", async () => {
     const voterCount = 8;
     const changeId = randomUUID();

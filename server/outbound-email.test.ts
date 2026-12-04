@@ -15,7 +15,9 @@ describe("SMTP credential encryption", () => {
 
   it("rejects malformed or modified ciphertext", () => {
     const encrypted = encryptSmtpPassword("another-secret", "test-application-secret-with-at-least-32-characters");
-    const modified = `${encrypted.slice(0, -1)}${encrypted.endsWith("a") ? "b" : "a"}`;
+    const [version, iv, tag, payload] = encrypted.split(":");
+    const modifiedPayload = `${payload[0] === "a" ? "b" : "a"}${payload.slice(1)}`;
+    const modified = `${version}:${iv}:${tag}:${modifiedPayload}`;
 
     expect(() => decryptSmtpPassword("plain-text-password")).toThrow();
     expect(() => decryptSmtpPassword(modified, "test-application-secret-with-at-least-32-characters")).toThrow();
