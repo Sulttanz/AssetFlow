@@ -193,6 +193,9 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     const app = express()
 ;
 
+    app.set("trust proxy", 1)
+;
+
     app.use(express.json())
 ;
 
@@ -3002,11 +3005,21 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     });
 
     try {
-      const remove = (approvalId: string) => fetch(
+      const remove = (approvalId: string, ipAddress: string, userAgent: string) => fetch(
         `${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`,
-        { method: "DELETE", headers: { "x-test-user": managerId } },
+        {
+          method: "DELETE",
+          headers: {
+            "x-test-user": managerId,
+            "x-forwarded-for": ipAddress,
+            "user-agent": userAgent,
+          },
+        },
       );
-      const responses = await Promise.all([remove(approvalAId), remove(approvalBId)]);
+      const responses = await Promise.all([
+        remove(approvalAId, "198.51.100.41", "cab-removal-test-a"),
+        remove(approvalBId, "198.51.100.42", "cab-removal-test-b"),
+      ]);
 
       expect(readCount).toBe(2);
       expect(removalCount).toBe(2);
@@ -3034,12 +3047,16 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
           action: "DELETE",
           tableName: "change_approvals",
           recordId: approvalAId,
+          ipAddress: "198.51.100.41",
+          userAgent: "cab-removal-test-a",
         }),
         expect.objectContaining({
           userId: managerId,
           action: "DELETE",
           tableName: "change_approvals",
           recordId: approvalBId,
+          ipAddress: "198.51.100.42",
+          userAgent: "cab-removal-test-b",
         }),
       ]));
       expect(JSON.parse(auditEvents[0].newValues!)).toMatchObject({
