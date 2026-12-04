@@ -296,6 +296,7 @@ const shimDir = path.join(tempRoot, "bin");
 const npmShim = path.join(shimDir, "npm");
 const auditLog = path.join(tempRoot, "audit-calls.jsonl");
 const buildMarker = path.join(fixtureDir, "build-ran");
+const productionBundleCheckMarker = path.join(fixtureDir, "production-bundle-check-ran");
 
 try {
   assert.ok(packageJson.scripts["audit:security"], "package.json must define the security audit");
@@ -307,6 +308,7 @@ try {
   await Promise.all([
     mkdir(fixtureDir, { recursive: true }),
     mkdir(shimDir, { recursive: true }),
+    mkdir(path.join(fixtureDir, "scripts"), { recursive: true }),
   ]);
 
   await writeFile(path.join(fixtureDir, "package.json"), JSON.stringify({
@@ -323,6 +325,12 @@ try {
 import { writeFileSync } from "node:fs";
 writeFileSync(process.env.BUILD_AUDIT_GATE_BUILD_MARKER, "build script ran");
 `;
+  await writeFile(path.join(fixtureDir, "scripts/check-production-bundle.mjs"), `import { existsSync, writeFileSync } from "node:fs";
+if (!existsSync(process.env.BUILD_AUDIT_GATE_BUILD_MARKER)) {
+  throw new Error("production bundle check ran before build tools");
+}
+writeFileSync(process.env.BUILD_AUDIT_GATE_BUNDLE_CHECK_MARKER, "bundle check ran");
+`);
   for (const buildTool of ["vite", "esbuild", "tsx"]) {
     const shimPath = path.join(shimDir, buildTool);
     await writeFile(shimPath, buildMarkerShim);
@@ -352,6 +360,7 @@ process.exit(result.status ?? 1);
 
   async function runScenario(auditStatus, ignoreScriptsMode) {
     await rm(buildMarker, { force: true });
+    await rm(productionBundleCheckMarker, { force: true });
     await writeFile(auditLog, "");
     await writeFile(
       path.join(fixtureDir, ".npmrc"),
@@ -367,6 +376,7 @@ process.exit(result.status ?? 1);
       BUILD_AUDIT_GATE_REAL_NPM: npmExecutable,
       BUILD_AUDIT_GATE_STATUS: String(auditStatus),
       BUILD_AUDIT_GATE_BUILD_MARKER: buildMarker,
+      BUILD_AUDIT_GATE_BUNDLE_CHECK_MARKER: productionBundleCheckMarker,
     });
     if (ignoreScriptsMode === "environment") {
       env.npm_config_ignore_scripts = "true";
@@ -402,11 +412,15 @@ process.exit(result.status ?? 1);
     assert.notEqual(failedAudit.status, 0, `npm run build must fail when the security audit fails with the ${configuration}`);
     assert.equal(await readFile(buildMarker, "utf8").catch(() => null), null,
       `the build script must not run after a failed audit with the ${configuration}`);
+    assert.equal(await readFile(productionBundleCheckMarker, "utf8").catch(() => null), null,
+      `the production bundle check must not run after a failed audit with the ${configuration}`);
 
     const successfulAudit = await runScenario(0, ignoreScriptsMode);
     assert.equal(successfulAudit.status, 0, `npm run build must succeed when the security audit passes with the ${configuration}`);
     assert.equal(await readFile(buildMarker, "utf8"), "build script ran",
       `the build script must run after a successful audit with the ${configuration}`);
+    assert.equal(await readFile(productionBundleCheckMarker, "utf8"), "bundle check ran",
+      `the production bundle check must run after a successful build with the ${configuration}`);
   }
 
   await verifyGate("project");
