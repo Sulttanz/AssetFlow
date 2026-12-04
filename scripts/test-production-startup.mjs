@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import assert from "node:assert/strict";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -15,6 +15,11 @@ let postgresStarted = false;
 let appProcess;
 let appExit;
 let appOutput = "";
+let postgresProxy;
+
+// The health query has a 5-second PostgreSQL timeout. Allow two extra seconds
+// for HTTP response delivery and process scheduling in this bounded smoke test.
+const STALLED_DATABASE_HEALTH_BOUND_MS = 7_000;
 
 function testEnvironment(extra = {}) {
   const env = {};
@@ -57,6 +62,58 @@ async function findAvailablePort(excluded = new Set()) {
     if (!excluded.has(address.port)) return address.port;
   }
   throw new Error("Could not reserve a unique non-default test port.");
+}
+
+async function startPostgresProxy(targetPort, proxyPort) {
+  const connections = new Set();
+  let stalled = false;
+  const server = net.createServer(client => {
+    const upstream = net.createConnection({ host: "127.0.0.1", port: targetPort });
+    const connection = { client, upstream };
+    connections.add(connection);
+    const closeConnection = () => {
+      connections.delete(connection);
+      client.destroy();
+      upstream.destroy();
+    };
+
+    client.on("data", data => {
+      if (!upstream.destroyed) upstream.write(data);
+    });
+    upstream.on("data", data => {
+      if (!client.destroyed) client.write(data);
+    });
+    client.on("error", closeConnection);
+    upstream.on("error", closeConnection);
+    client.on("close", closeConnection);
+    upstream.on("close", closeConnection);
+    if (stalled) upstream.pause();
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(proxyPort, "127.0.0.1", resolve);
+  });
+
+  return {
+    port: proxyPort,
+    setStalled(value) {
+      stalled = value;
+      for (const { upstream } of connections) {
+        if (value) upstream.pause();
+        else upstream.resume();
+      }
+    },
+    async close() {
+      for (const { client, upstream } of connections) {
+        client.destroy();
+        upstream.destroy();
+      }
+      await new Promise((resolve, reject) => {
+        server.close(error => error ? reject(error) : resolve());
+      });
+    },
+  };
 }
 
 function appendOutput(chunk) {
@@ -105,6 +162,24 @@ async function waitForHealthStatus(port, expectedStatus, expectedBody, timeoutMs
   throw startupFailure(`Production server did not report ${expectedBody} for ${description} on assigned PORT=${port} within ${timeoutMs / 1_000} seconds (${lastStatus}).`);
 }
 
+async function assertUnavailableWithin(port, timeoutMs) {
+  const startedAt = Date.now();
+  let response;
+  try {
+    response = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    throw startupFailure(`Health check did not respond during the ${timeoutMs / 1_000}-second stalled-database bound: ${error instanceof Error ? error.message : String(error)}.`);
+  }
+
+  const elapsedMs = Date.now() - startedAt;
+  const body = await response.json().catch(() => null);
+  assert.equal(response.status, 503, `Expected unavailable HTTP status within ${timeoutMs}ms, got ${response.status} after ${elapsedMs}ms.`);
+  assert.equal(body?.status, "unavailable", `Expected unavailable health response within ${timeoutMs}ms, got ${JSON.stringify(body)} after ${elapsedMs}ms.`);
+  assert.ok(elapsedMs <= timeoutMs, `Health check took ${elapsedMs}ms, exceeding the ${timeoutMs}ms bound.`);
+}
+
 async function stopApp() {
   if (!appProcess || appExit) return;
   const exited = new Promise(resolve => appProcess.once("exit", (code, signal) => {
@@ -151,7 +226,8 @@ try {
   }
 
   const databasePort = await findAvailablePort();
-  const assignedPort = await findAvailablePort(new Set([databasePort, 5000]));
+  const proxyPort = await findAvailablePort(new Set([databasePort, 5000]));
+  const assignedPort = await findAvailablePort(new Set([databasePort, proxyPort, 5000]));
 
   run("initdb", [
     "-D", dataDirectory,
@@ -163,8 +239,9 @@ try {
     "--no-instructions",
   ]);
   await startPostgres(databasePort);
+  postgresProxy = await startPostgresProxy(databasePort, proxyPort);
 
-  const databaseUrl = new URL(`postgresql://postgres@127.0.0.1:${databasePort}/postgres`);
+  const databaseUrl = new URL(`postgresql://postgres@127.0.0.1:${postgresProxy.port}/postgres`);
   appProcess = spawn(process.execPath, [path.join(projectRoot, "dist/index.js")], {
     cwd: projectRoot,
     env: testEnvironment({
@@ -183,16 +260,27 @@ try {
   appProcess.once("exit", (code, signal) => { appExit = { code, signal }; });
 
   await waitForHealthStatus(assignedPort, 200, "ok", 90_000, "startup", true);
+  postgresProxy.setStalled(true);
+  try {
+    await assertUnavailableWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
+  } finally {
+    postgresProxy.setStalled(false);
+  }
+  await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "stalled database recovery");
   await stopPostgres();
   await waitForHealthStatus(assignedPort, 503, "unavailable", 20_000, "database outage");
   await startPostgres(databasePort);
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "database recovery");
-  console.log(`Production health smoke test passed: the built server reported healthy, unavailable during an isolated PostgreSQL outage, and healthy again after recovery on assigned PORT=${assignedPort}.`);
+  console.log(`Production health smoke test passed: health returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during an isolated PostgreSQL stall, recovered after unpausing, and also recovered after a full database outage on assigned PORT=${assignedPort}.`);
 } finally {
   await stopApp();
   try {
-    await stopPostgres();
+    if (postgresProxy) await postgresProxy.close();
   } finally {
-    await rm(tempRoot, { recursive: true, force: true });
+    try {
+      await stopPostgres();
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
   }
 }
