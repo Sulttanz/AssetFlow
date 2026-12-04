@@ -64,6 +64,7 @@
 - [Protected reference data](protected-reference-data.md) — protect built-ins without overwriting customer settings; preserve text identities and distinct legacy condition values.
 - [Session lifetime policy](session-lifetime-policy.md) — one active login per account; shared configurable eight-hour idle default and authoritative store expiry.
 - [Disposable test resources](disposable-test-resources.md) — RAM-backed temporary PostgreSQL clusters can starve verification after interrupted runs.
+- [Readiness deadline coverage](readiness-deadline-coverage.md) — health-check timeouts must include waiting for a PostgreSQL connection, not just the query after connection setup.
 - [Asset handover custody](asset-handover-custody.md) — scope recipient receipts to linked employee accounts and retain missing issued accessories in return receipt notes.
 - [PostgreSQL catalog array types](postgres-catalog-array-types.md) — cast catalog `name` arrays to `text[]` before expecting node-postgres to return JavaScript arrays.
 - [Backup evidence digest trust](backup-evidence-digest-trust.md) — never trust a digest first calculated after evidence was already stored.

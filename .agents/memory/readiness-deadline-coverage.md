@@ -1,0 +1,10 @@
+---
+name: Readiness deadline coverage
+description: Keep database health responses bounded across connection acquisition and query execution
+---
+
+Database readiness deadlines must cover both connection acquisition and query execution. A driver-level query timeout may not start until a pooled connection has completed its PostgreSQL startup exchange.
+
+**Why:** A database endpoint can accept TCP connections but stall during PostgreSQL setup, leaving health checks waiting on the pool's longer connection timeout instead of the query timeout.
+
+**How to apply:** When changing database health checks, enforce an outer deadline around the whole pool operation and test a fresh connection whose startup response is stalled; verify the endpoint recovers when the stall is removed.

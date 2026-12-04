@@ -17,8 +17,8 @@ let appExit;
 let appOutput = "";
 let postgresProxy;
 
-// The health query has a 5-second PostgreSQL timeout. Allow two extra seconds
-// for HTTP response delivery and process scheduling in this bounded smoke test.
+// Health checks have a 5-second total deadline, including PostgreSQL connection
+// setup. Allow two extra seconds for HTTP delivery and process scheduling.
 const STALLED_DATABASE_HEALTH_BOUND_MS = 7_000;
 
 function testEnvironment(extra = {}) {
@@ -97,6 +97,18 @@ async function startPostgresProxy(targetPort, proxyPort) {
 
   return {
     port: proxyPort,
+    async stallHandshake() {
+      stalled = true;
+      for (const { client, upstream } of connections) {
+        client.destroy();
+        upstream.destroy();
+      }
+      const deadline = Date.now() + 5_000;
+      while (connections.size > 0 && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(connections.size, 0, "Existing proxy connections did not close before the handshake test.");
+    },
     setStalled(value) {
       stalled = value;
       for (const { upstream } of connections) {
@@ -267,11 +279,18 @@ try {
     postgresProxy.setStalled(false);
   }
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "stalled database recovery");
+  await postgresProxy.stallHandshake();
+  try {
+    await assertUnavailableWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
+  } finally {
+    postgresProxy.setStalled(false);
+  }
+  await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "stalled PostgreSQL handshake recovery");
   await stopPostgres();
   await waitForHealthStatus(assignedPort, 503, "unavailable", 20_000, "database outage");
   await startPostgres(databasePort);
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "database recovery");
-  console.log(`Production health smoke test passed: health returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during an isolated PostgreSQL stall, recovered after unpausing, and also recovered after a full database outage on assigned PORT=${assignedPort}.`);
+  console.log(`Production health smoke test passed: health returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during established-connection and startup-handshake stalls, recovered after each stall was removed, and also recovered after a full database outage on assigned PORT=${assignedPort}.`);
 } finally {
   await stopApp();
   try {
