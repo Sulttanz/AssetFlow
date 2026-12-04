@@ -63,41 +63,46 @@ function appendOutput(chunk) {
   appOutput = (appOutput + chunk.toString()).slice(-30_000);
 }
 
+class StartupTestError extends Error {}
+
 function startupFailure(reason) {
-  return new Error(`${reason}\nProduction server output:\n${appOutput || "(no output)"}`);
+  return new StartupTestError(`${reason}\nProduction server output:\n${appOutput || "(no output)"}`);
 }
 
-async function waitForHealth(port) {
-  const expectedListenLine = `Listening on http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 90_000;
+async function waitForHealthStatus(port, expectedStatus, expectedBody, timeoutMs, description, requireListenerLog = false) {
+  const deadline = Date.now() + timeoutMs;
   let lastStatus = "no HTTP response";
 
   while (Date.now() < deadline) {
     if (appExit) {
-      throw startupFailure(`Production server exited before becoming ready (code ${appExit.code}, signal ${appExit.signal}).`);
-    }
-    const listenLine = appOutput.match(/Listening on http:\/\/[^\s]+:(\d+)/);
-    if (listenLine && Number(listenLine[1]) !== port) {
-      throw startupFailure(`Production server listened on ${listenLine[1]} instead of the assigned port ${port}.`);
-    }
-    if (appOutput.includes("EADDRINUSE")) {
-      throw startupFailure(`Production server could not bind the assigned port ${port}.`);
+      throw startupFailure(`Production server exited while checking ${description} (code ${appExit.code}, signal ${appExit.signal}).`);
     }
 
     try {
       const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
         signal: AbortSignal.timeout(1_500),
       });
-      lastStatus = `HTTP ${response.status}`;
-      if (response.status === 200 && appOutput.includes(expectedListenLine)) return;
-      if (response.status === 200) lastStatus = "health endpoint responded before the expected listener log";
+      const body = await response.json().catch(() => null);
+      lastStatus = `HTTP ${response.status}${body?.status ? ` (${body.status})` : ""}`;
+      const listenLine = appOutput.match(/Listening on http:\/\/[^\s]+:(\d+)/);
+      if (listenLine && Number(listenLine[1]) !== port) {
+        throw startupFailure(`Production server listened on ${listenLine[1]} instead of the assigned port ${port}.`);
+      }
+      if (appOutput.includes("EADDRINUSE")) {
+        throw startupFailure(`Production server could not bind the assigned port ${port}.`);
+      }
+      if (response.status === expectedStatus && body?.status === expectedBody) {
+        if (!requireListenerLog || appOutput.includes(`Listening on http://127.0.0.1:${port}`)) return;
+        lastStatus = "health endpoint responded before the expected listener log";
+      }
     } catch (error) {
+      if (error instanceof StartupTestError) throw error;
       lastStatus = error instanceof Error ? error.message : String(error);
     }
     await new Promise(resolve => setTimeout(resolve, 250));
   }
 
-  throw startupFailure(`Production server did not become healthy on assigned PORT=${port} within 90 seconds (${lastStatus}).`);
+  throw startupFailure(`Production server did not report ${expectedBody} for ${description} on assigned PORT=${port} within ${timeoutMs / 1_000} seconds (${lastStatus}).`);
 }
 
 async function stopApp() {
@@ -119,8 +124,21 @@ async function stopApp() {
 
 async function stopPostgres() {
   if (!postgresStarted) return;
-  postgresStarted = false;
   run("pg_ctl", ["-D", dataDirectory, "-m", "fast", "-w", "stop"]);
+  postgresStarted = false;
+}
+
+async function startPostgres(databasePort) {
+  // Mark it as possibly running before starting so cleanup still attempts to
+  // stop it if pg_ctl is interrupted after the server process has launched.
+  postgresStarted = true;
+  run("pg_ctl", [
+    "-D", dataDirectory,
+    "-l", postgresLog,
+    "-o", `-h 127.0.0.1 -k ${tempRoot} -p ${databasePort} -c listen_addresses=127.0.0.1`,
+    "-w",
+    "start",
+  ]);
 }
 
 try {
@@ -144,14 +162,7 @@ try {
     "--username=postgres",
     "--no-instructions",
   ]);
-  run("pg_ctl", [
-    "-D", dataDirectory,
-    "-l", postgresLog,
-    "-o", `-h 127.0.0.1 -k ${tempRoot} -p ${databasePort} -c listen_addresses=127.0.0.1`,
-    "-w",
-    "start",
-  ]);
-  postgresStarted = true;
+  await startPostgres(databasePort);
 
   const databaseUrl = new URL(`postgresql://postgres@127.0.0.1:${databasePort}/postgres`);
   appProcess = spawn(process.execPath, [path.join(projectRoot, "dist/index.js")], {
@@ -171,8 +182,12 @@ try {
   appProcess.once("error", error => { appExit = { code: 1, signal: null, error }; });
   appProcess.once("exit", (code, signal) => { appExit = { code, signal }; });
 
-  await waitForHealth(assignedPort);
-  console.log(`Production startup smoke test passed: the built server became healthy on assigned PORT=${assignedPort} using an isolated PostgreSQL cluster.`);
+  await waitForHealthStatus(assignedPort, 200, "ok", 90_000, "startup", true);
+  await stopPostgres();
+  await waitForHealthStatus(assignedPort, 503, "unavailable", 20_000, "database outage");
+  await startPostgres(databasePort);
+  await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "database recovery");
+  console.log(`Production health smoke test passed: the built server reported healthy, unavailable during an isolated PostgreSQL outage, and healthy again after recovery on assigned PORT=${assignedPort}.`);
 } finally {
   await stopApp();
   try {
