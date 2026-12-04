@@ -67,6 +67,21 @@ export default function AuditLogs() {
     );
   };
 
+  const isBlockedAccountDeactivation = (log: AuditLogWithUsername) => {
+    if (log.action !== "UPDATE" || log.tableName !== "users" || !log.newValues) {
+      return false;
+    }
+
+    try {
+      const details: unknown = JSON.parse(log.newValues);
+      return typeof details === "object" && details !== null &&
+        "operation" in details && details.operation === "deactivate_account" &&
+        "outcome" in details && details.outcome === "blocked";
+    } catch {
+      return false;
+    }
+  };
+
   const formatChanges = (oldValues: string | null, newValues: string | null) => {
     try {
       if (oldValues && newValues) {
@@ -204,7 +219,11 @@ export default function AuditLogs() {
                           </TableCell>
                           <TableCell className="font-medium w-[110px] truncate text-sm">{log.recordName || log.recordId}</TableCell>
                           <TableCell className="w-[250px] truncate text-xs">
-                            {formatChanges(log.oldValues, log.newValues)}
+                            {isBlockedAccountDeactivation(log) ? (
+                              <Badge variant="destructive">Deactivation blocked</Badge>
+                            ) : (
+                              formatChanges(log.oldValues, log.newValues)
+                            )}
                           </TableCell>
                           <TableCell className="w-[135px]">
                             <div className="flex items-center gap-1">
