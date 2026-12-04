@@ -166,7 +166,17 @@ export default function Servers() {
     },
   });
   const { data: platforms = [] } = useQuery<Option[]>({ queryKey: ["/api/dropdowns/options/os_platform"] });
-  const { data: configuredPurposeOptions = [] } = useQuery<Option[]>({ queryKey: ["/api/dropdowns/options/server_purpose"] });
+  const {
+    data: configuredPurposeOptions = [],
+    isLoading: purposeOptionsLoading,
+    isError: purposeOptionsError,
+  } = useQuery<Option[]>({
+    queryKey: ["/api/dropdowns/options/server_purpose", "all"],
+    queryFn: async () => {
+      const response = await apiRequest("GET", "/api/dropdowns/options/server_purpose?all=true");
+      return response.json();
+    },
+  });
   const { data: ciTypeOptions = [] } = useQuery<Option[]>({ queryKey: ["/api/dropdowns/options/infrastructure_ci_type"] });
   const { data: offlineReasonOptions = [] } = useQuery<Option[]>({ queryKey: ["/api/dropdowns/options/offline_reason_category"] });
   const { data: backupMethodOptions = [] } = useQuery<Option[]>({ queryKey: ["/api/dropdowns/options/server_backup_method"] });
@@ -438,8 +448,9 @@ export default function Servers() {
                   placeholder={t("Unspecified")}
                   searchPlaceholder={t("Search purpose…")}
                   emptyMessage={t("No matching server purposes.")}
+                  disabled={purposeOptionsLoading || purposeOptionsError}
                   options={[{ value: "", label: t("Unspecified") }, ...purposeOptions]}
-                /></div>
+                />{purposeOptionsLoading && <p className="text-xs text-muted-foreground">{t("Loading server purposes…")}</p>}{purposeOptionsError && <p role="alert" className="text-xs text-destructive">{t("Server purposes could not be loaded. Try again before changing this value.")}</p>}</div>
                 <div className="space-y-2"><Label htmlFor="server-specs">{t("CPU / RAM Specs")}</Label><Input id="server-specs" maxLength={1000} value={form.cpuRamSpecs ?? ""} onChange={event => setForm(current => ({ ...current, cpuRamSpecs: event.target.value }))} /></div>
                 <div className="space-y-2"><Label htmlFor="server-location">{t("Location")}</Label><Input id="server-location" maxLength={255} value={form.location ?? ""} onChange={event => setForm(current => ({ ...current, location: event.target.value }))} /></div>
                 <div className="space-y-2"><Label>{t("Status")}</Label><Select value={form.status} onValueChange={value => { setImpactAcknowledged(false); setForm(current => ({ ...current, status: value as ServerFormData["status"] })); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="online">{t("Online")}</SelectItem><SelectItem value="maintenance">{t("Maintenance")}</SelectItem><SelectItem value="offline">{t("Offline")}</SelectItem><SelectItem value="degraded">{t("Degraded")}</SelectItem></SelectContent></Select></div>

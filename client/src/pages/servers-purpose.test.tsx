@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   servers: [
     { id: "server-1", hostname: "db-01", ipAddress: null, osPlatform: "linux", environment: "production", purpose: "database", cpuRamSpecs: null, location: null, status: "online", createdAt: "2026-01-01", updatedAt: "2026-01-01", hostedApplications: [{ id: "app-1", name: "Finance ERP" }] },
     { id: "server-2", hostname: "legacy-01", ipAddress: null, osPlatform: "linux", environment: "staging", purpose: null, cpuRamSpecs: null, location: null, status: "online", createdAt: "2026-01-01", updatedAt: "2026-01-01", hostedApplications: [] },
+    { id: "server-3", hostname: "soc-01", ipAddress: null, osPlatform: "linux", environment: "production", purpose: "soc", cpuRamSpecs: null, location: null, status: "online", createdAt: "2026-01-01", updatedAt: "2026-01-01", hostedApplications: [] },
   ] as any[],
 }));
 vi.mock("@tanstack/react-query", () => ({
@@ -18,7 +19,10 @@ vi.mock("@tanstack/react-query", () => ({
     if (options.queryKey[0] === "/api/servers") return { data: { data: state.servers, total: state.servers.length, page: 1, pageSize: 20 }, isLoading: false };
     if (options.queryKey[0] === "/api/dropdowns/options/os_platform") return { data: [{ id: "linux", value: "linux", label: "Linux", isActive: true }], isLoading: false };
     if (options.queryKey[0] === "/api/dropdowns/options/server_purpose") return {
-      data: [{ id: "message-broker", value: "message-broker", label: "Message Broker", isActive: true }],
+      data: [
+        { id: "message-broker", value: "message-broker", label: "Message Broker", isActive: true },
+        { id: "soc", value: "soc", label: "SOC", isActive: false, isSystem: true },
+      ],
       isLoading: false,
     };
     if (options.queryKey[0] === "/api/cmdb/application-options") return { data: [{ id: "app-1", name: "Finance ERP", status: "active" }], isLoading: false };
@@ -89,10 +93,13 @@ describe("CMDB server purpose UI", () => {
     expect(screen.getAllByText("Unspecified").length).toBeGreaterThan(0);
   });
 
-  it("shows the purpose selector for both create and edit with saved values preserved", () => {
+  it("requests all purpose values using a separate cache key", async () => {
     render(<LanguageProvider><Servers /></LanguageProvider>);
     expect(screen.getByRole("columnheader", { name: "Server Purpose" })).toBeTruthy();
-    expect(state.queryOptions.some(option => option.queryKey[0] === "/api/dropdowns/options/server_purpose")).toBe(true);
+    const purposeQuery = state.queryOptions.find(option => option.queryKey[0] === "/api/dropdowns/options/server_purpose");
+    expect(purposeQuery.queryKey[1]).toBe("all");
+    await purposeQuery.queryFn();
+    expect(state.requests).toContainEqual(["GET", "/api/dropdowns/options/server_purpose?all=true"]);
   });
 
   it("localizes the purpose control and standard options in Arabic RTL", async () => {

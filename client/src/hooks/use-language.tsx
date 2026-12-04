@@ -69,6 +69,8 @@ const serverInfrastructureArabic: Record<string, string> = {
   "Criticality rationale": "مبررات الأهمية",
   "Example: 4 hours": "مثال: 4 ساعات",
   "Example: 1 hour": "مثال: ساعة واحدة",
+  "Loading server purposes…": "جارٍ تحميل أغراض الخوادم…",
+  "Server purposes could not be loaded. Try again before changing this value.": "تعذر تحميل أغراض الخوادم. أعد المحاولة قبل تغيير هذه القيمة.",
   "No applications are registered.": "لا توجد تطبيقات مسجلة.",
   "Infrastructure topology": "طوبولوجيا البنية التحتية",
   "Host-to-VM relationships, applications, linked asset, configuration, and status history.": "علاقات المضيف والآلة الافتراضية والتطبيقات والأصل المرتبط والإعدادات وسجل الحالة.",

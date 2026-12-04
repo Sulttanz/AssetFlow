@@ -4,10 +4,11 @@ import type { Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assets, cmdbApplications, dropdownOptions, insertServerSchema, serverPortServices, serverStatusHistory, servers, users } from "@shared/schema";
 import { normalizeServerPurpose, STANDARD_SERVER_PURPOSES } from "@shared/server-purpose";
+import { buildServerPurposeOptions } from "../client/src/lib/server-purpose-options";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 import { assertAdditiveMigration } from "./startup-migrations";
 import { ensureBuiltinDropdowns } from "./builtin-dropdowns";
@@ -181,6 +182,35 @@ describe.runIf(integrationEnabled)("server purpose API with disposable PostgreSQ
     const all = await request("/api/servers");
     expect(all.data.data.find((row: any) => row.id === legacy.id).purpose).toBeNull();
     expect((await db.select().from(servers).where(eq(servers.id, legacy.id)))[0].purpose).toBeNull();
+  }, 20_000);
+
+  it("returns disabled seeded purposes only when all dropdown options are requested", async () => {
+    const [soc] = await db.select().from(dropdownOptions).where(and(
+      eq(dropdownOptions.category, "server_purpose"), eq(dropdownOptions.value, "soc"),
+    ));
+    expect(soc).toMatchObject({ category: "server_purpose", isSystem: true, isActive: true });
+
+    const disabled = await request(`/api/dropdowns/options/${soc.id}`, "PUT", { isActive: false }, "system_admin");
+    expect(disabled.response.status, JSON.stringify(disabled.data)).toBe(200);
+
+    const activeOnly = await request("/api/dropdowns/options/server_purpose");
+    expect(activeOnly.data.some((option: any) => option.id === soc.id)).toBe(false);
+
+    const allOptions = await request("/api/dropdowns/options/server_purpose?all=true");
+    expect(allOptions.data.find((option: any) => option.id === soc.id)).toMatchObject({
+      category: "server_purpose", value: "soc", isSystem: true, isActive: false,
+    });
+    const createPurposeOptions = buildServerPurposeOptions(allOptions.data, null, label => label);
+    expect(createPurposeOptions.map(option => option.value)).not.toContain("soc");
+    const editPurposeOptions = buildServerPurposeOptions(allOptions.data, "soc", label => label);
+    expect(editPurposeOptions).toContainEqual({ value: "soc", label: "soc" });
+    const rejectedServer = await request("/api/servers", "POST", {
+      hostname: `${prefix}-disabled-soc`, osPlatform: "linux", environment: "production", status: "online", purpose: "soc",
+    });
+    expect(rejectedServer.response.status).toBe(400);
+
+    const reenabled = await request(`/api/dropdowns/options/${soc.id}`, "PUT", { isActive: true }, "system_admin");
+    expect(reenabled.response.status, JSON.stringify(reenabled.data)).toBe(200);
   }, 20_000);
 
   it("records outages, protects the host blast radius, and returns linked topology and asset context", async () => {
