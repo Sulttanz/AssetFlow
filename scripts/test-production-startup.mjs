@@ -20,6 +20,8 @@ let postgresProxy;
 // Health checks have a 5-second total deadline, including PostgreSQL connection
 // setup. Allow two extra seconds for HTTP delivery and process scheduling.
 const STALLED_DATABASE_HEALTH_BOUND_MS = 7_000;
+// Exceed the default 10-connection PostgreSQL pool to exercise queued probes.
+const CONCURRENT_HEALTH_CHECK_COUNT = 12;
 
 function testEnvironment(extra = {}) {
   const env = {};
@@ -174,22 +176,42 @@ async function waitForHealthStatus(port, expectedStatus, expectedBody, timeoutMs
   throw startupFailure(`Production server did not report ${expectedBody} for ${description} on assigned PORT=${port} within ${timeoutMs / 1_000} seconds (${lastStatus}).`);
 }
 
-async function assertUnavailableWithin(port, timeoutMs) {
-  const startedAt = Date.now();
-  let response;
-  try {
-    response = await fetch(`http://127.0.0.1:${port}/api/health`, {
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (error) {
-    throw startupFailure(`Health check did not respond during the ${timeoutMs / 1_000}-second stalled-database bound: ${error instanceof Error ? error.message : String(error)}.`);
-  }
+async function assertUnavailableConcurrentlyWithin(port, timeoutMs) {
+  const checks = await Promise.all(Array.from({ length: CONCURRENT_HEALTH_CHECK_COUNT }, async (_, index) => {
+    const startedAt = Date.now();
+    let response;
+    try {
+      response = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      throw startupFailure(
+        `Concurrent health check ${index + 1}/${CONCURRENT_HEALTH_CHECK_COUNT} did not respond during the ${timeoutMs / 1_000}-second stalled-database bound: ${error instanceof Error ? error.message : String(error)}.`,
+      );
+    }
 
-  const elapsedMs = Date.now() - startedAt;
-  const body = await response.json().catch(() => null);
-  assert.equal(response.status, 503, `Expected unavailable HTTP status within ${timeoutMs}ms, got ${response.status} after ${elapsedMs}ms.`);
-  assert.equal(body?.status, "unavailable", `Expected unavailable health response within ${timeoutMs}ms, got ${JSON.stringify(body)} after ${elapsedMs}ms.`);
-  assert.ok(elapsedMs <= timeoutMs, `Health check took ${elapsedMs}ms, exceeding the ${timeoutMs}ms bound.`);
+    const body = await response.json().catch(() => null);
+    const elapsedMs = Date.now() - startedAt;
+    assert.equal(
+      response.status,
+      503,
+      `Concurrent health check ${index + 1}/${CONCURRENT_HEALTH_CHECK_COUNT} expected unavailable HTTP status within ${timeoutMs}ms, got ${response.status} after ${elapsedMs}ms.`,
+    );
+    assert.equal(
+      body?.status,
+      "unavailable",
+      `Concurrent health check ${index + 1}/${CONCURRENT_HEALTH_CHECK_COUNT} expected unavailable response within ${timeoutMs}ms, got ${JSON.stringify(body)} after ${elapsedMs}ms.`,
+    );
+    assert.ok(
+      elapsedMs <= timeoutMs,
+      `Concurrent health check ${index + 1}/${CONCURRENT_HEALTH_CHECK_COUNT} took ${elapsedMs}ms, exceeding the ${timeoutMs}ms bound.`,
+    );
+    return elapsedMs;
+  }));
+
+  console.log(
+    `All ${checks.length} concurrent health checks returned unavailable within ${timeoutMs / 1_000}s (slowest ${Math.max(...checks)}ms).`,
+  );
 }
 
 async function stopApp() {
@@ -274,14 +296,14 @@ try {
   await waitForHealthStatus(assignedPort, 200, "ok", 90_000, "startup", true);
   postgresProxy.setStalled(true);
   try {
-    await assertUnavailableWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
+    await assertUnavailableConcurrentlyWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
   } finally {
     postgresProxy.setStalled(false);
   }
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "stalled database recovery");
   await postgresProxy.stallHandshake();
   try {
-    await assertUnavailableWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
+    await assertUnavailableConcurrentlyWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
   } finally {
     postgresProxy.setStalled(false);
   }
@@ -290,7 +312,7 @@ try {
   await waitForHealthStatus(assignedPort, 503, "unavailable", 20_000, "database outage");
   await startPostgres(databasePort);
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "database recovery");
-  console.log(`Production health smoke test passed: health returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during established-connection and startup-handshake stalls, recovered after each stall was removed, and also recovered after a full database outage on assigned PORT=${assignedPort}.`);
+  console.log(`Production health smoke test passed: ${CONCURRENT_HEALTH_CHECK_COUNT} concurrent health requests returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during established-connection and startup-handshake stalls, health recovered after each stall was removed, and health also recovered after a full database outage on assigned PORT=${assignedPort}.`);
 } finally {
   await stopApp();
   try {
