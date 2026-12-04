@@ -1,11 +1,14 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
-import { FileCheck2, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Download, FileCheck2, FileSpreadsheet, ShieldAlert, ShieldCheck } from "lucide-react";
 import Header from "@/components/layout/header";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { exportToExcel, exportToPDF } from "@/lib/report-utils";
+import { formatDateTime } from "@/lib/date-utils";
 
 type OperationalRecord = { type: "incident" | "service_request"; label: string; href: string };
 type Evidence = {
@@ -68,6 +71,7 @@ function StatusBadge({ status }: { status: Control["status"] }) {
 export default function ComplianceControlCoverageReport() {
   const [framework, setFramework] = useState("all");
   const [status, setStatus] = useState("all");
+  const [exportError, setExportError] = useState("");
   const { data, isLoading, isError } = useQuery<ReportResponse>({
     queryKey: ["/api/reports/compliance-control-coverage"],
     queryFn: async () => {
@@ -82,6 +86,103 @@ export default function ComplianceControlCoverageReport() {
     (framework === "all" || control.framework === framework) &&
     (status === "all" || control.status === status),
   ), [controls, framework, status]);
+  const coverageSummary = useMemo(() => {
+    const coveredControls = filteredControls.filter(control => control.status === "covered").length;
+    const openReviewControls = filteredControls.filter(control => control.status === "open_review").length;
+    const evidenceGapControls = filteredControls.filter(control => control.status === "evidence_gap").length;
+    const mappedEvidenceCount = filteredControls.reduce((total, control) => total + control.mappingCount, 0);
+    const completeEvidenceCount = filteredControls.reduce((total, control) => total + control.completedEvidenceCount, 0);
+
+    return {
+      coveredControls,
+      openReviewControls,
+      evidenceGapControls,
+      coveragePercent: filteredControls.length ? Math.round(coveredControls / filteredControls.length * 100) : 0,
+      mappedEvidenceCount,
+      completeEvidenceCount,
+      evidenceCompletenessPercent: mappedEvidenceCount
+        ? Math.round(completeEvidenceCount / mappedEvidenceCount * 100)
+        : 0,
+    };
+  }, [filteredControls]);
+
+  const exportRows = useMemo(() => filteredControls.map(control => ({
+    framework: control.framework,
+    controlId: control.controlId,
+    controlTitle: control.controlTitle,
+    status: statusLabel[control.status],
+    mappingCount: control.mappingCount,
+    completedEvidenceCount: control.completedEvidenceCount,
+    openReviewCount: control.openReviewCount,
+    evidenceCompleteness: `${control.evidenceCompleteness}%`,
+    evidenceReferences: control.evidence.length
+      ? control.evidence.map(item =>
+        `${item.articleId} · ${item.title} · v${item.version} · ${item.status.replaceAll("_", " ")}`,
+      ).join("\n")
+      : "None mapped",
+    linkedOperationalRecords: control.evidence.flatMap(item =>
+      item.operationalRecords.map(record => `${record.type === "incident" ? "Incident" : "Service request"}: ${record.label}`),
+    ).join("\n") || "None linked",
+  })), [filteredControls]);
+
+  const exportFilters = useMemo(() => [
+    { label: "Framework", value: framework === "all" ? "All frameworks" : framework },
+    { label: "Control status", value: status === "all" ? "All statuses" : statusLabel[status as Control["status"]] ?? status },
+    { label: "Generated", value: formatDateTime(new Date()) },
+    { label: "Controls in selection", value: String(filteredControls.length) },
+    { label: "Covered controls", value: String(coverageSummary.coveredControls) },
+    { label: "Open review controls", value: String(coverageSummary.openReviewControls) },
+    { label: "Evidence gap controls", value: String(coverageSummary.evidenceGapControls) },
+    { label: "Coverage", value: `${coverageSummary.coveragePercent}%` },
+    {
+      label: "Evidence completeness",
+      value: `${coverageSummary.evidenceCompletenessPercent}% (${coverageSummary.completeEvidenceCount}/${coverageSummary.mappedEvidenceCount})`,
+    },
+  ], [coverageSummary, filteredControls.length, framework, status]);
+
+  const handleExportExcel = async () => {
+    setExportError("");
+    try {
+      await exportToExcel(exportRows, [
+        { header: "Framework", key: "framework", width: 22 },
+        { header: "Control ID", key: "controlId", width: 16 },
+        { header: "Control", key: "controlTitle", width: 32 },
+        { header: "Status", key: "status", width: 16 },
+        { header: "Mapped evidence", key: "mappingCount", width: 16 },
+        { header: "Current published evidence", key: "completedEvidenceCount", width: 24 },
+        { header: "Open reviews", key: "openReviewCount", width: 14 },
+        { header: "Evidence completeness", key: "evidenceCompleteness", width: 22 },
+        { header: "Evidence references", key: "evidenceReferences", width: 54 },
+        { header: "Linked operational records", key: "linkedOperationalRecords", width: 38 },
+      ], "compliance-control-coverage", exportFilters);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "Unable to export control coverage.");
+    }
+  };
+
+  const handleExportPDF = () => {
+    setExportError("");
+    try {
+      exportToPDF(
+        exportRows.map(row => [
+          row.framework, row.controlId, row.controlTitle, row.status,
+          row.mappingCount, row.completedEvidenceCount, row.openReviewCount,
+          row.evidenceCompleteness, row.evidenceReferences, row.linkedOperationalRecords,
+        ]),
+        [
+          "Framework", "Control ID", "Control", "Status", "Mapped evidence",
+          "Current published evidence", "Open reviews", "Evidence completeness",
+          "Evidence references", "Linked operational records",
+        ],
+        "Audit Evidence Coverage by Control",
+        "compliance-control-coverage",
+        "landscape",
+        exportFilters,
+      );
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "Unable to export control coverage.");
+    }
+  };
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -122,7 +223,14 @@ export default function ComplianceControlCoverageReport() {
             </select>
           </label>
           <Badge variant="outline" className="ml-auto">{filteredControls.length} controls</Badge>
+          <Button variant="outline" onClick={() => void handleExportExcel()} disabled={isLoading || !filteredControls.length} aria-label="Export filtered control coverage to Excel">
+            <FileSpreadsheet className="mr-2 h-4 w-4" />Excel
+          </Button>
+          <Button variant="outline" onClick={handleExportPDF} disabled={isLoading || !filteredControls.length} aria-label="Export filtered control coverage to PDF">
+            <Download className="mr-2 h-4 w-4" />PDF
+          </Button>
         </section>
+        {exportError ? <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{exportError}</p> : null}
 
         <Card>
           <CardContent className="overflow-x-auto p-0">
