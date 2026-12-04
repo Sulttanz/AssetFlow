@@ -45,6 +45,11 @@ const reportApprovalOutcome = sql<string>`case
   when ${serviceRequests.approvalStatus} = 'rejected' then 'Rejected'
   else 'Pending'
 end`;
+const excludedSlaRequest = sql<boolean>`(
+  lower(btrim(coalesce(${serviceRequests.fulfillmentStage}, ''))) in ('cancelled', 'rejected')
+  or lower(btrim(coalesce(${serviceRequests.fulfillmentStatus}, ''))) in ('cancelled', 'rejected')
+  or lower(btrim(coalesce(${serviceRequests.approvalStatus}, ''))) = 'rejected'
+)`;
 
 function numberValue(value: unknown): number {
   const parsed = Number(value ?? 0);
@@ -85,18 +90,18 @@ export function registerServiceCatalogFulfillmentReportRoute(app: Express) {
           averageFulfillmentHours: sql<number | null>`avg(extract(epoch from (${serviceRequests.completedAt} - ${serviceRequests.createdAt})) / 3600.0) filter (where ${serviceRequests.completedAt} is not null)`,
           eligibleSlaCount: sql<number>`count(*) filter (
             where ${serviceRequests.fulfillmentDueAt} is not null
-              and ${reportStatus} not in ('Cancelled', 'Rejected')
+              and not ${excludedSlaRequest}
               and (${serviceRequests.completedAt} is not null or ${serviceRequests.fulfillmentDueAt} < now())
           )::int`,
           metSlaCount: sql<number>`count(*) filter (
             where ${serviceRequests.fulfillmentDueAt} is not null
               and ${serviceRequests.completedAt} is not null
               and ${serviceRequests.completedAt} <= ${serviceRequests.fulfillmentDueAt}
-              and ${reportStatus} not in ('Cancelled', 'Rejected')
+              and not ${excludedSlaRequest}
           )::int`,
           breachedSlaCount: sql<number>`count(*) filter (
             where ${serviceRequests.fulfillmentDueAt} is not null
-              and ${reportStatus} not in ('Cancelled', 'Rejected')
+              and not ${excludedSlaRequest}
               and (
                 (${serviceRequests.completedAt} is not null and ${serviceRequests.completedAt} > ${serviceRequests.fulfillmentDueAt})
                 or (${serviceRequests.completedAt} is null and ${serviceRequests.fulfillmentDueAt} < now())

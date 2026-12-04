@@ -2,8 +2,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import type { Server } from "node:http";
+import { eq, inArray } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { serviceRequests } from "@shared/schema";
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { catalogItems, serviceRequests, users } from "@shared/schema";
 
 const state = vi.hoisted(() => ({
   select: vi.fn(),
@@ -13,6 +17,12 @@ const state = vi.hoisted(() => ({
   groupRows: [] as Record<string, unknown>[],
   catalogOptions: [] as Record<string, unknown>[],
 }));
+
+const testDatabaseUrl = process.env.VITEST_TEST_DATABASE_URL;
+const databaseIntegrationEnabled =
+  process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" &&
+  process.env.VITEST_NATIVE_PG === "1" &&
+  Boolean(testDatabaseUrl);
 
 vi.mock("./db", () => ({ db: { select: state.select } }));
 vi.mock("./auth", () => ({
@@ -168,5 +178,163 @@ describe("service catalog fulfillment report route", () => {
       expect(response.status).toBe(400);
     }
     expect(state.select).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(!databaseIntegrationEnabled)("calculates SLA compliance from persisted request lifecycle dates", async () => {
+    if (!testDatabaseUrl) throw new Error("VITEST_TEST_DATABASE_URL is required for SLA report integration tests");
+    const pool = new Pool({ connectionString: testDatabaseUrl });
+    const database = drizzle(pool);
+    const suffix = randomUUID();
+    const requesterId = randomUUID();
+    const catalogItemId = randomUUID();
+    const requestNumbers = Array.from({ length: 7 }, (_, index) => `SLA-${suffix}-${index}`);
+    const now = new Date();
+    const minutesFromNow = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+    const createdAt = minutesFromNow(-60 * 24);
+
+    state.select.mockImplementation((projection: Record<string, unknown>) =>
+      database.select(projection as any) as any,
+    );
+
+    try {
+      await database.insert(users).values({
+        id: requesterId,
+        username: `sla-report-${suffix}`,
+        password: "test-only",
+        firstName: "SLA",
+        lastName: "Report",
+      });
+      await database.insert(catalogItems).values({
+        id: catalogItemId,
+        name: `SLA report fixture ${suffix}`,
+        category: "other",
+      });
+      await database.insert(serviceRequests).values([
+        {
+          requestNumber: requestNumbers[0],
+          title: "On-time completion",
+          description: "SLA report integration fixture",
+          requesterId,
+          catalogItemId,
+          fulfillmentStage: "Completed",
+          fulfillmentStatus: "Completed",
+          createdAt,
+          fulfillmentDueAt: minutesFromNow(-120),
+          completedAt: minutesFromNow(-180),
+        },
+        {
+          requestNumber: requestNumbers[1],
+          title: "Late completion",
+          description: "SLA report integration fixture",
+          requesterId,
+          catalogItemId,
+          fulfillmentStage: "Completed",
+          fulfillmentStatus: "Completed",
+          createdAt,
+          fulfillmentDueAt: minutesFromNow(-120),
+          completedAt: minutesFromNow(-60),
+        },
+        {
+          requestNumber: requestNumbers[2],
+          title: "Overdue open request",
+          description: "SLA report integration fixture",
+          requesterId,
+          catalogItemId,
+          fulfillmentStage: "In Progress",
+          fulfillmentStatus: "Fulfilling",
+          createdAt,
+          fulfillmentDueAt: minutesFromNow(-1),
+        },
+        {
+          requestNumber: requestNumbers[3],
+          title: "Not-yet-due open request",
+          description: "SLA report integration fixture",
+          requesterId,
+          catalogItemId,
+          fulfillmentStage: "Submitted",
+          fulfillmentStatus: "Submitted",
+          createdAt,
+          fulfillmentDueAt: minutesFromNow(60),
+        },
+        {
+          requestNumber: requestNumbers[4],
+          title: "Cancelled request",
+          description: "SLA report integration fixture",
+          requesterId,
+          catalogItemId,
+          fulfillmentStage: "Cancelled",
+          fulfillmentStatus: "Cancelled",
+          createdAt,
+          fulfillmentDueAt: minutesFromNow(-60),
+        },
+        {
+          requestNumber: requestNumbers[5],
+          title: "Rejected request",
+          description: "SLA report integration fixture",
+          requesterId,
+          catalogItemId,
+          fulfillmentStage: "Rejected",
+          fulfillmentStatus: "Rejected",
+          createdAt,
+          fulfillmentDueAt: minutesFromNow(-60),
+        },
+        {
+          requestNumber: requestNumbers[6],
+          title: "Approval-rejected request with an open fulfillment stage",
+          description: "SLA report integration fixture",
+          requesterId,
+          catalogItemId,
+          fulfillmentStage: "In Progress",
+          fulfillmentStatus: "Fulfilling",
+          approvalStatus: "rejected",
+          createdAt,
+          fulfillmentDueAt: minutesFromNow(-60),
+        },
+      ]);
+
+      const response = await fetch(`${baseUrl}/api/reports/service-catalog-fulfillment?catalogItemId=${catalogItemId}`);
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      const rows = new Map(body.groups.map((row: Record<string, unknown>) => [row.status, row]));
+
+      expect(rows.get("Completed")).toMatchObject({
+        requestCount: 2,
+        eligibleSlaCount: 2,
+        metSlaCount: 1,
+        breachedSlaCount: 1,
+        slaComplianceRate: 50,
+      });
+      expect(rows.get("In Progress")).toMatchObject({
+        requestCount: 2,
+        eligibleSlaCount: 1,
+        metSlaCount: 0,
+        breachedSlaCount: 1,
+        slaComplianceRate: 0,
+      });
+      expect(rows.get("Submitted")).toMatchObject({
+        requestCount: 1,
+        eligibleSlaCount: 0,
+        metSlaCount: 0,
+        breachedSlaCount: 0,
+        slaComplianceRate: null,
+      });
+      for (const status of ["Cancelled", "Rejected"]) {
+        expect(rows.get(status)).toMatchObject({
+          requestCount: 1,
+          eligibleSlaCount: 0,
+          metSlaCount: 0,
+          breachedSlaCount: 0,
+          slaComplianceRate: null,
+        });
+      }
+    } finally {
+      await database.delete(serviceRequests).where(
+        // Request numbers are unique to this test run and avoid touching unrelated rows.
+        inArray(serviceRequests.requestNumber, requestNumbers),
+      );
+      await database.delete(catalogItems).where(eq(catalogItems.id, catalogItemId));
+      await database.delete(users).where(eq(users.id, requesterId));
+      await pool.end();
+    }
   });
 });
