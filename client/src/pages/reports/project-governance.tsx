@@ -27,6 +27,16 @@ interface ProjectReport {
     forecastEndDate: string;
     scheduleVarianceDays: number;
   };
+  baselineComparisons: Array<{
+    versionNumber: string;
+    approvedAt: string;
+    baselineBudget: number;
+    baselineStartDate: string;
+    baselineTargetEndDate: string;
+    budgetVariance: number;
+    budgetChange: number;
+    scheduleVarianceDays: number;
+  }>;
   tasks: { total: number; completed: number; byStatus: Record<string, number> };
   milestones: { total: number; completed: number; byStatus: Record<string, number> };
   risks: {
@@ -51,7 +61,7 @@ interface ProjectReport {
 const reportViews: Record<string, { title: string; description: string; icon: typeof CalendarClock }> = {
   "/reports/project-variance": {
     title: "Schedule & Budget Variance",
-    description: "Compare recorded spend and forecast dates with each project's latest approved baseline.",
+    description: "Compare recorded spend and forecast dates with each project’s approved baseline versions.",
     icon: CalendarClock,
   },
   "/reports/project-velocity": {
@@ -111,47 +121,95 @@ function ProjectPicker({ projects, selectedId, onChange }: {
 
 function VarianceReport({ projects }: { projects: ProjectReport[] }) {
   return (
-    <Card className="border-slate-200 bg-white shadow-sm">
-      <CardHeader className="pb-3"><CardTitle className="text-base">Approved baseline comparison</CardTitle><CardDescription>Positive schedule variance means the forecast is earlier than the approved date. Positive budget variance means spend remains under the approved budget.</CardDescription></CardHeader>
-      <CardContent>
-        <div className="hidden overflow-x-auto md:block">
-          <Table>
-            <TableHeader><TableRow><TableHead>Project</TableHead><TableHead>Baseline</TableHead><TableHead className="text-right">Approved budget</TableHead><TableHead className="text-right">Current budget</TableHead><TableHead className="text-right">Actual spend</TableHead><TableHead className="text-right">Budget remaining</TableHead><TableHead>Baseline schedule</TableHead><TableHead>Current forecast</TableHead><TableHead className="text-right">Schedule variance</TableHead></TableRow></TableHeader>
-            <TableBody>{projects.map(project => (
-              <TableRow key={project.projectId}>
-                <TableCell className="font-medium">{project.title}</TableCell>
-                {project.baseline ? <>
-                  <TableCell><Badge variant="outline">{project.baseline.versionNumber}</Badge></TableCell>
-                  <TableCell className="text-right tabular-nums">{money(project.baseline.baselineBudget)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{money(project.budget)} <span className="block text-xs text-muted-foreground">{signedMoney(project.baseline.budgetChange)} vs baseline</span></TableCell>
-                  <TableCell className="text-right tabular-nums">{money(project.actualSpend)}</TableCell>
-                  <TableCell className={`text-right tabular-nums ${project.baseline.budgetVariance < 0 ? "text-rose-700" : "text-emerald-700"}`}>{signedMoney(project.baseline.budgetVariance)}</TableCell>
-                  <TableCell>{formatDate(project.baseline.baselineStartDate)} – {formatDate(project.baseline.baselineTargetEndDate)}</TableCell>
-                  <TableCell>{formatDate(project.startDate)} – {formatDate(project.baseline.forecastEndDate)}</TableCell>
-                  <TableCell className={`text-right tabular-nums ${project.baseline.scheduleVarianceDays < 0 ? "text-rose-700" : "text-emerald-700"}`}>{project.baseline.scheduleVarianceDays > 0 ? "+" : ""}{project.baseline.scheduleVarianceDays} days</TableCell>
-                </> : <TableCell colSpan={8} className="text-muted-foreground">No approved baseline is available for comparison.</TableCell>}
-              </TableRow>
-            ))}
-            {!projects.length && <TableRow><TableCell colSpan={9} className="py-10 text-center text-muted-foreground">No accessible projects are available for this report.</TableCell></TableRow>}
-            </TableBody>
-          </Table>
-        </div>
-        <div className="space-y-3 md:hidden">{projects.map(project => (
-          <article key={project.projectId} className="space-y-2 rounded-lg border border-slate-200 p-3">
-            <div className="flex items-center justify-between gap-2"><h3 className="font-medium">{project.title}</h3>{project.baseline && <Badge variant="outline">{project.baseline.versionNumber}</Badge>}</div>
-            {project.baseline ? <div className="grid grid-cols-2 gap-2 text-sm">
-              <span className="text-muted-foreground">Approved budget</span><span className="text-right">{money(project.baseline.baselineBudget)}</span>
-              <span className="text-muted-foreground">Current budget</span><span className="text-right">{money(project.budget)} ({signedMoney(project.baseline.budgetChange)} vs baseline)</span>
-              <span className="text-muted-foreground">Actual spend</span><span className="text-right">{money(project.actualSpend)}</span>
-              <span className="text-muted-foreground">Budget remaining</span><span className="text-right">{signedMoney(project.baseline.budgetVariance)}</span>
-              <span className="text-muted-foreground">Baseline schedule</span><span className="text-right">{formatDate(project.baseline.baselineStartDate)} – {formatDate(project.baseline.baselineTargetEndDate)}</span>
-              <span className="text-muted-foreground">Current schedule</span><span className="text-right">{formatDate(project.startDate)} – {formatDate(project.baseline.forecastEndDate)}</span>
-              <span className="text-muted-foreground">Schedule variance</span><span className="text-right">{project.baseline.scheduleVarianceDays > 0 ? "+" : ""}{project.baseline.scheduleVarianceDays} days</span>
-            </div> : <p className="text-sm text-muted-foreground">No approved baseline is available for comparison.</p>}
-          </article>
-        ))}{!projects.length && <p className="py-8 text-center text-sm text-muted-foreground">No accessible projects are available for this report.</p>}</div>
-      </CardContent>
-    </Card>
+    <>
+      <Card className="border-slate-200 bg-white shadow-sm">
+        <CardHeader className="pb-3"><CardTitle className="text-base">Latest approved baseline</CardTitle><CardDescription>Positive schedule variance means the forecast is earlier than the approved date. Positive budget remaining means spend is under the approved budget.</CardDescription></CardHeader>
+        <CardContent>
+          <div className="hidden overflow-x-auto md:block">
+            <Table>
+              <TableHeader><TableRow><TableHead>Project</TableHead><TableHead>Baseline</TableHead><TableHead className="text-right">Approved budget</TableHead><TableHead className="text-right">Current budget</TableHead><TableHead className="text-right">Actual spend</TableHead><TableHead className="text-right">Budget remaining</TableHead><TableHead>Baseline schedule</TableHead><TableHead>Current forecast</TableHead><TableHead className="text-right">Schedule variance</TableHead></TableRow></TableHeader>
+              <TableBody>{projects.map(project => (
+                <TableRow key={project.projectId}>
+                  <TableCell className="font-medium">{project.title}</TableCell>
+                  {project.baseline ? <>
+                    <TableCell><Badge variant="outline">{project.baseline.versionNumber}</Badge></TableCell>
+                    <TableCell className="text-right tabular-nums">{money(project.baseline.baselineBudget)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{money(project.budget)} <span className="block text-xs text-muted-foreground">{signedMoney(project.baseline.budgetChange)} vs baseline</span></TableCell>
+                    <TableCell className="text-right tabular-nums">{money(project.actualSpend)}</TableCell>
+                    <TableCell className={`text-right tabular-nums ${project.baseline.budgetVariance < 0 ? "text-rose-700" : "text-emerald-700"}`}>{signedMoney(project.baseline.budgetVariance)}</TableCell>
+                    <TableCell>{formatDate(project.baseline.baselineStartDate)} – {formatDate(project.baseline.baselineTargetEndDate)}</TableCell>
+                    <TableCell>{formatDate(project.startDate)} – {formatDate(project.baseline.forecastEndDate)}</TableCell>
+                    <TableCell className={`text-right tabular-nums ${project.baseline.scheduleVarianceDays < 0 ? "text-rose-700" : "text-emerald-700"}`}>{project.baseline.scheduleVarianceDays > 0 ? "+" : ""}{project.baseline.scheduleVarianceDays} days</TableCell>
+                  </> : <TableCell colSpan={8} className="text-muted-foreground">No approved baseline is available for comparison.</TableCell>}
+                </TableRow>
+              ))}
+              {!projects.length && <TableRow><TableCell colSpan={9} className="py-10 text-center text-muted-foreground">No accessible projects are available for this report.</TableCell></TableRow>}
+              </TableBody>
+            </Table>
+          </div>
+          <div className="space-y-3 md:hidden">{projects.map(project => (
+            <article key={project.projectId} className="space-y-2 rounded-lg border border-slate-200 p-3">
+              <div className="flex items-center justify-between gap-2"><h3 className="font-medium">{project.title}</h3>{project.baseline && <Badge variant="outline">{project.baseline.versionNumber}</Badge>}</div>
+              {project.baseline ? <div className="grid grid-cols-2 gap-2 text-sm">
+                <span className="text-muted-foreground">Approved budget</span><span className="text-right">{money(project.baseline.baselineBudget)}</span>
+                <span className="text-muted-foreground">Current budget</span><span className="text-right">{money(project.budget)} ({signedMoney(project.baseline.budgetChange)} vs baseline)</span>
+                <span className="text-muted-foreground">Actual spend</span><span className="text-right">{money(project.actualSpend)}</span>
+                <span className="text-muted-foreground">Budget remaining</span><span className="text-right">{signedMoney(project.baseline.budgetVariance)}</span>
+                <span className="text-muted-foreground">Baseline schedule</span><span className="text-right">{formatDate(project.baseline.baselineStartDate)} – {formatDate(project.baseline.baselineTargetEndDate)}</span>
+                <span className="text-muted-foreground">Current schedule</span><span className="text-right">{formatDate(project.startDate)} – {formatDate(project.baseline.forecastEndDate)}</span>
+                <span className="text-muted-foreground">Schedule variance</span><span className="text-right">{project.baseline.scheduleVarianceDays > 0 ? "+" : ""}{project.baseline.scheduleVarianceDays} days</span>
+              </div> : <p className="text-sm text-muted-foreground">No approved baseline is available for comparison.</p>}
+            </article>
+          ))}{!projects.length && <p className="py-8 text-center text-sm text-muted-foreground">No accessible projects are available for this report.</p>}</div>
+        </CardContent>
+      </Card>
+      <Card className="border-slate-200 bg-white shadow-sm">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">Delivery against approved baseline history</CardTitle>
+          <CardDescription>Each row compares current actual spend and forecast with the approved version shown. Positive budget remaining means spend is under that version’s budget; positive schedule variance means the forecast is earlier than its target date.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="hidden overflow-x-auto md:block">
+            <Table>
+              <TableHeader><TableRow><TableHead>Project</TableHead><TableHead>Approved version</TableHead><TableHead>Approved on</TableHead><TableHead className="text-right">Approved budget</TableHead><TableHead className="text-right">Budget remaining</TableHead><TableHead className="text-right">Current budget change</TableHead><TableHead>Approved schedule</TableHead><TableHead className="text-right">Schedule variance</TableHead></TableRow></TableHeader>
+              <TableBody>{projects.flatMap(project => project.baselineComparisons.map(comparison => (
+                <TableRow key={`${project.projectId}-${comparison.versionNumber}`}>
+                  <TableCell className="font-medium">{project.title}</TableCell>
+                  <TableCell><Badge variant="outline">{comparison.versionNumber}</Badge></TableCell>
+                  <TableCell>{formatDate(comparison.approvedAt)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{money(comparison.baselineBudget)}</TableCell>
+                  <TableCell className={`text-right tabular-nums ${comparison.budgetVariance < 0 ? "text-rose-700" : "text-emerald-700"}`}>{signedMoney(comparison.budgetVariance)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{signedMoney(comparison.budgetChange)}</TableCell>
+                  <TableCell>{formatDate(comparison.baselineStartDate)} – {formatDate(comparison.baselineTargetEndDate)}</TableCell>
+                  <TableCell className={`text-right tabular-nums ${comparison.scheduleVarianceDays < 0 ? "text-rose-700" : "text-emerald-700"}`}>{comparison.scheduleVarianceDays > 0 ? "+" : ""}{comparison.scheduleVarianceDays} days</TableCell>
+                </TableRow>
+              )))}
+              {!projects.some(project => project.baselineComparisons.length > 0) && <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">No approved baseline versions are available for comparison.</TableCell></TableRow>}
+              </TableBody>
+            </Table>
+          </div>
+          <div className="space-y-3 md:hidden">{projects.map(project => (
+            <article key={project.projectId} className="space-y-3 rounded-lg border border-slate-200 p-3">
+              <h3 className="font-medium">{project.title}</h3>
+              {project.baselineComparisons.map(comparison => (
+                <div key={comparison.versionNumber} className="space-y-2 border-t border-slate-100 pt-3 text-sm">
+                  <div className="flex items-center justify-between gap-2"><span className="text-muted-foreground">Approved version</span><Badge variant="outline">{comparison.versionNumber}</Badge></div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <span className="text-muted-foreground">Approved on</span><span className="text-right">{formatDate(comparison.approvedAt)}</span>
+                    <span className="text-muted-foreground">Approved budget</span><span className="text-right">{money(comparison.baselineBudget)}</span>
+                    <span className="text-muted-foreground">Budget remaining</span><span className="text-right">{signedMoney(comparison.budgetVariance)}</span>
+                    <span className="text-muted-foreground">Current budget change</span><span className="text-right">{signedMoney(comparison.budgetChange)}</span>
+                    <span className="text-muted-foreground">Approved schedule</span><span className="text-right">{formatDate(comparison.baselineStartDate)} – {formatDate(comparison.baselineTargetEndDate)}</span>
+                    <span className="text-muted-foreground">Schedule variance</span><span className="text-right">{comparison.scheduleVarianceDays > 0 ? "+" : ""}{comparison.scheduleVarianceDays} days</span>
+                  </div>
+                </div>
+              ))}
+              {!project.baselineComparisons.length && <p className="text-sm text-muted-foreground">No approved baseline versions are available for comparison.</p>}
+            </article>
+          ))}{!projects.length && <p className="py-8 text-center text-sm text-muted-foreground">No accessible projects are available for this report.</p>}</div>
+        </CardContent>
+      </Card>
+    </>
   );
 }
 

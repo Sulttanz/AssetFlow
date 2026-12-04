@@ -397,17 +397,34 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
       ]);
 
       const latestBaseline = new Map<string, typeof baselineRows[number]>();
+      const baselinesByProject = new Map<string, typeof baselineRows>();
       for (const baseline of baselineRows) {
         if (!latestBaseline.has(baseline.projectId)) latestBaseline.set(baseline.projectId, baseline);
+        const projectBaselines = baselinesByProject.get(baseline.projectId) ?? [];
+        projectBaselines.push(baseline);
+        baselinesByProject.set(baseline.projectId, projectBaselines);
       }
       const report = reportProjects.map(project => {
         const baseline = latestBaseline.get(project.id);
         const currentForecastDate = calendarDate(project.actualEndDate ?? project.targetEndDate);
-        const baselineEndDate = baseline ? calendarDate(baseline.baselineTargetEndDate) : null;
         const utcDays = (value: string) => {
           const [year, month, day] = value.split("-").map(Number);
           return Date.UTC(year, month - 1, day) / 86_400_000;
         };
+        const projectBaselineComparisons = (baselinesByProject.get(project.id) ?? []).map(approvedBaseline => {
+          const approvedEndDate = calendarDate(approvedBaseline.baselineTargetEndDate);
+          return {
+            versionNumber: approvedBaseline.versionNumber,
+            approvedAt: approvedBaseline.createdAt,
+            baselineBudget: Number(approvedBaseline.baselineBudget),
+            baselineStartDate: calendarDate(approvedBaseline.baselineStartDate),
+            baselineTargetEndDate: approvedEndDate,
+            budgetVariance: Number(approvedBaseline.baselineBudget) - Number(project.actualSpend),
+            budgetChange: Number(project.budget) - Number(approvedBaseline.baselineBudget),
+            scheduleVarianceDays: utcDays(approvedEndDate) - utcDays(currentForecastDate),
+          };
+        });
+        const baselineEndDate = baseline ? calendarDate(baseline.baselineTargetEndDate) : null;
         const tasks = taskRows.filter(row => row.projectId === project.id);
         const milestones = milestoneRows.filter(row => row.projectId === project.id);
         const risks = riskRows.filter(row => row.projectId === project.id);
@@ -457,6 +474,7 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
             forecastEndDate: currentForecastDate,
             scheduleVarianceDays: utcDays(baselineEndDate!) - utcDays(currentForecastDate),
           } : null,
+          baselineComparisons: projectBaselineComparisons,
           tasks: countStatuses(tasks),
           milestones: countStatuses(milestones),
           risks: {

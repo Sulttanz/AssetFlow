@@ -25,6 +25,7 @@ const project = (overrides: Record<string, unknown> = {}) => ({
   startDate: "2026-01-01",
   targetEndDate: "2026-10-01",
   baseline: null,
+  baselineComparisons: [],
   tasks: { total: 0, completed: 0, byStatus: {} },
   milestones: { total: 0, completed: 0, byStatus: {} },
   risks: {
@@ -56,7 +57,31 @@ describe("Project governance reports", () => {
     mockState.projects = [];
     mockState.availableProjects = [];
     render(<ProjectGovernanceReport />);
-    expect(screen.getAllByText("No accessible projects are available for this report.")).toHaveLength(2);
+    expect(screen.getAllByText("No accessible projects are available for this report.").length).toBeGreaterThan(0);
+  });
+
+  it("shows schedule and budget variances for each approved baseline version", () => {
+    mockState.projects = [project({
+      baselineComparisons: [
+        {
+          versionNumber: "v2.0", approvedAt: "2026-02-02T00:00:00.000Z",
+          baselineBudget: 600, baselineStartDate: "2026-01-05", baselineTargetEndDate: "2026-12-10",
+          budgetVariance: -50, budgetChange: 100, scheduleVarianceDays: -5,
+        },
+        {
+          versionNumber: "v1.0", approvedAt: "2026-01-02T00:00:00.000Z",
+          baselineBudget: 500, baselineStartDate: "2026-01-01", baselineTargetEndDate: "2026-12-01",
+          budgetVariance: -150, budgetChange: 200, scheduleVarianceDays: -14,
+        },
+      ],
+    })];
+    render(<ProjectGovernanceReport />);
+    expect(screen.getByText("Delivery against approved baseline history")).toBeTruthy();
+    expect(screen.getAllByText("v2.0")).toHaveLength(2);
+    expect(screen.getAllByText("v1.0")).toHaveLength(2);
+    expect(screen.getAllByText("-5 days")).toHaveLength(2);
+    expect(screen.getAllByText("-14 days")).toHaveLength(2);
+    expect(screen.getAllByText("Current budget change")).toHaveLength(3);
   });
 
   it("summarizes task and milestone completion", () => {

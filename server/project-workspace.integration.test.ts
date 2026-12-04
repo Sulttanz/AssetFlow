@@ -23,6 +23,7 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
   const admin = randomUUID();
   const project = randomUUID();
   const emptyProject = randomUUID();
+  const restrictedProject = randomUUID();
   let setupPool: Pool;
   let appPool: Pool;
   let db: typeof import("./db").db;
@@ -62,12 +63,21 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
     })));
     await db.insert(s.projects).values({ id: project, name: "Workspace fixture", title: "Workspace fixture", budget: "10000.00" });
     await db.insert(s.projects).values({ id: emptyProject, name: "Empty fixture", title: "Empty fixture", budget: "0.00" });
+    await db.insert(s.projects).values({ id: restrictedProject, name: "Restricted fixture", title: "Restricted fixture", budget: "900.00" });
     await db.insert(s.projectManagers).values([
       { projectId: project, userId: manager, isPrimary: true },
       { projectId: emptyProject, userId: manager, isPrimary: true },
       { projectId: project, userId: demo, isPrimary: false },
     ]);
     await db.insert(s.projectTeamMembers).values({ projectId: project, userId: member, roleTitle: "Engineer" });
+    await db.insert(s.projectBaselines).values({
+      projectId: restrictedProject,
+      versionNumber: "restricted-v1",
+      baselineBudget: "900.00",
+      baselineStartDate: "2026-01-01",
+      baselineTargetEndDate: "2026-12-31",
+      approvedBy: manager,
+    });
     const app = express();
     app.use(express.json());
     const { registerProjectWorkspaceRoutes } = await import("./project-workspace");
@@ -150,14 +160,26 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
       startDate: new Date("2026-01-10T12:00:00.000Z"),
       targetEndDate: new Date("2026-12-15T12:00:00.000Z"),
     }).where(eq(s.projects.id, emptyProject));
-    await db.insert(s.projectBaselines).values({
-      projectId: emptyProject,
-      versionNumber: "v1.0",
-      baselineBudget: "500.00",
-      baselineStartDate: "2026-01-01",
-      baselineTargetEndDate: "2026-12-01",
-      approvedBy: manager,
-    });
+    await db.insert(s.projectBaselines).values([
+      {
+        projectId: emptyProject,
+        versionNumber: "v1.0",
+        baselineBudget: "500.00",
+        baselineStartDate: "2026-01-01",
+        baselineTargetEndDate: "2026-12-01",
+        approvedBy: manager,
+        createdAt: new Date("2026-01-02T00:00:00.000Z"),
+      },
+      {
+        projectId: emptyProject,
+        versionNumber: "v2.0",
+        baselineBudget: "600.00",
+        baselineStartDate: "2026-01-05",
+        baselineTargetEndDate: "2026-12-10",
+        approvedBy: manager,
+        createdAt: new Date("2026-02-02T00:00:00.000Z"),
+      },
+    ]);
     await db.insert(s.projectTasks).values({ projectId: emptyProject, title: "Deploy update", status: "Done" });
     await db.insert(s.projectMilestones).values({
       projectId: emptyProject,
@@ -179,12 +201,32 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
     expect(response.status).toBe(200);
     const [report] = (await response.json()).projects;
     expect(report.baseline).toMatchObject({
-      versionNumber: "v1.0",
-      baselineBudget: 500,
-      budgetVariance: -150,
-      budgetChange: 200,
-      scheduleVarianceDays: -14,
+      versionNumber: "v2.0",
+      baselineBudget: 600,
+      budgetVariance: -50,
+      budgetChange: 100,
+      scheduleVarianceDays: -5,
     });
+    expect(report.baselineComparisons).toMatchObject([
+      {
+        versionNumber: "v2.0",
+        baselineBudget: 600,
+        budgetVariance: -50,
+        budgetChange: 100,
+        scheduleVarianceDays: -5,
+      },
+      {
+        versionNumber: "v1.0",
+        baselineBudget: 500,
+        budgetVariance: -150,
+        budgetChange: 200,
+        scheduleVarianceDays: -14,
+      },
+    ]);
+    const allAccessibleReport = await (await request("/api/reports/project-governance")).json();
+    expect(allAccessibleReport.projects.map((entry: { projectId: string }) => entry.projectId)).not.toContain(restrictedProject);
+    expect(allAccessibleReport.projects.flatMap((entry: { baselineComparisons: Array<{ versionNumber: string }> }) =>
+      entry.baselineComparisons.map(comparison => comparison.versionNumber))).not.toContain("restricted-v1");
     expect(report.tasks).toMatchObject({ total: 1, completed: 1, byStatus: { Done: 1 } });
     expect(report.milestones).toMatchObject({ total: 1, completed: 1, byStatus: { Completed: 1 } });
     expect(report.risks).toMatchObject({
