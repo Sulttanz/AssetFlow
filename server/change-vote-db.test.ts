@@ -4504,6 +4504,196 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 30_000);
 
+  it("measures a manual status update queued behind a concurrent CAB vote batch", async () => {
+    const voteCount = 8;
+    const managerId = randomUUID();
+    const changeId = randomUUID();
+    const voters = Array.from({ length: voteCount }, () => ({
+      userId: randomUUID(),
+      approvalId: randomUUID(),
+    }));
+    await db.insert(users).values([
+      {
+        id: managerId,
+        username: `status-race-manager-${managerId}`,
+        email: `${managerId}@example.invalid`,
+        password: "test-only",
+        firstName: "Change",
+        lastName: "Manager",
+      },
+      ...voters.map(({ userId }) => ({
+        id: userId,
+        username: `status-race-voter-${userId}`,
+        email: `${userId}@example.invalid`,
+        password: "test-only",
+        firstName: "CAB",
+        lastName: "Voter",
+      })),
+    ]);
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Manual status update behind a vote batch",
+      status: "submitted",
+      cabRequired: true,
+    });
+    await db.insert(changeApprovals).values(voters.map(({ userId, approvalId }) => ({
+      id: approvalId,
+      changeId,
+      approverId: userId,
+      originalApproverId: userId,
+      approverLabel: "CAB Voter",
+      decision: "pending",
+    })));
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockImplementation(async userId =>
+      userId === managerId ? ["change_manage"] : ["change_approve"],
+    );
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const blocker = await appPool.connect();
+    let transactionOpen = false;
+
+    const waitForChangeLockWaiters = async (expected: number, requireStatusUpdate: boolean) => {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        const result = await setupPool.query<{
+          waiting: string;
+          status_waiters: string;
+          total_wait_ms: string | null;
+          maximum_wait_ms: string | null;
+          status_wait_ms: string | null;
+        }>(`
+          SELECT
+            COUNT(*)::text AS waiting,
+            COUNT(*) FILTER (WHERE query ILIKE '%cab_escalation_history%')::text AS status_waiters,
+            COALESCE(SUM(EXTRACT(EPOCH FROM clock_timestamp() - query_start) * 1000), 0)::text
+              AS total_wait_ms,
+            COALESCE(MAX(EXTRACT(EPOCH FROM clock_timestamp() - query_start) * 1000), 0)::text
+              AS maximum_wait_ms,
+            COALESCE(MAX(EXTRACT(EPOCH FROM clock_timestamp() - query_start) * 1000)
+              FILTER (WHERE query ILIKE '%cab_escalation_history%'), 0)::text AS status_wait_ms
+          FROM pg_stat_activity AS activity
+          WHERE activity.datname = current_database()
+            AND activity.state = 'active'
+            AND activity.wait_event_type = 'Lock'
+            AND activity.query ILIKE '%FOR UPDATE%'
+            AND activity.query ILIKE '%"changes"%'
+            AND EXISTS (
+              SELECT 1 FROM pg_locks
+              WHERE pid = activity.pid AND relation = $1::regclass
+            )
+        `, [`"${schema}".changes`]);
+        const sample = result.rows[0];
+        const waiting = Number(sample?.waiting ?? 0);
+        const statusWaiters = Number(sample?.status_waiters ?? 0);
+        if (waiting >= expected && (!requireStatusUpdate || statusWaiters === 1)) {
+          return {
+            waiting,
+            totalWaitMs: Number(sample?.total_wait_ms ?? 0),
+            maximumWaitMs: Number(sample?.maximum_wait_ms ?? 0),
+            statusUpdateWaitMs: Number(sample?.status_wait_ms ?? 0),
+          };
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      throw new Error(
+        `Expected ${expected} change-row lock waiter(s)${requireStatusUpdate ? " including the manual status update" : ""}`,
+      );
+    };
+
+    try {
+      await blocker.query("BEGIN");
+      transactionOpen = true;
+      const lockedChange = await blocker.query(
+        'SELECT id FROM "changes" WHERE id = $1 FOR UPDATE',
+        [changeId],
+      );
+      expect(lockedChange.rowCount).toBe(1);
+
+      const requestStartedAt = new Map<string, bigint>();
+      const castVote = ({ userId, approvalId }: typeof voters[number]) => {
+        requestStartedAt.set(approvalId, process.hrtime.bigint());
+        return fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
+          method: "PUT",
+          headers: { "content-type": "application/json", "x-test-user": userId },
+          body: JSON.stringify({ decision: "approved", comments: "Concurrent status benchmark vote" }),
+        }).then(response => ({
+          response,
+          elapsedMs: Number(process.hrtime.bigint() - requestStartedAt.get(approvalId)!) / 1_000_000,
+        }));
+      };
+
+      const workloadStartedAt = process.hrtime.bigint();
+      const voteResultsPromise = Promise.all(voters.map(castVote));
+      await waitForChangeLockWaiters(voteCount, false);
+
+      const statusStartedAt = process.hrtime.bigint();
+      const statusUpdatePromise = fetch(`${baseUrl}/api/changes/${changeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": managerId },
+        body: JSON.stringify({ status: "in_progress" }),
+      }).then(response => ({
+        response,
+        elapsedMs: Number(process.hrtime.bigint() - statusStartedAt) / 1_000_000,
+      }));
+      const lockWaitSample = await waitForChangeLockWaiters(voteCount + 1, true);
+
+      await blocker.query("COMMIT");
+      transactionOpen = false;
+      const [voteResults, statusResult] = await Promise.all([voteResultsPromise, statusUpdatePromise]);
+      const elapsedMs = Number(process.hrtime.bigint() - workloadStartedAt) / 1_000_000;
+      const voteStatuses = voteResults.map(({ response }) => response.status);
+      expect(voteStatuses).toEqual(Array(voteCount).fill(200));
+      expect(statusResult.response.status).toBe(200);
+      expect(await statusResult.response.json()).toMatchObject({ status: "in_progress" });
+
+      const savedApprovals = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.changeId, changeId));
+      expect(savedApprovals).toHaveLength(voteCount);
+      expect(savedApprovals.every(approval =>
+        approval.decision === "approved" && approval.decidedAt instanceof Date,
+      )).toBe(true);
+      const pendingResult = await appPool.query<{ pending: number }>(`
+        SELECT COUNT(*)::int AS pending
+        FROM "change_approvals"
+        WHERE "change_id" = $1 AND "removed_at" IS NULL
+          AND ("decision" = 'pending' OR "decision" IS NULL)
+      `, [changeId]);
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(pendingResult.rows[0]?.pending).toBe(0);
+      expect(savedChange.status).toBe("in_progress");
+      expect(savedChange.approvedAt).toBeInstanceOf(Date);
+      expect(savedChange.actualStart).toBeInstanceOf(Date);
+      expect(lockWaitSample.statusUpdateWaitMs).toBeGreaterThan(0);
+
+      const requestElapsedMs = voteResults.map(result => result.elapsedMs);
+      console.info("CAB vote batch with queued manual status update", JSON.stringify({
+        voters: voteCount,
+        completedVotes: voteStatuses.filter(status => status === 200).length,
+        totalElapsedMs: elapsedMs,
+        averageVoteRequestMs: requestElapsedMs.reduce((total, value) => total + value, 0) / voteCount,
+        maximumVoteRequestMs: Math.max(...requestElapsedMs),
+        statusUpdateLockWaitMs: lockWaitSample.statusUpdateWaitMs,
+        statusUpdateCompletionMs: statusResult.elapsedMs,
+        observedParentLockWaiters: lockWaitSample.waiting,
+        aggregateParentLockWaitMs: {
+          totalMs: lockWaitSample.totalWaitMs,
+          maximumMs: lockWaitSample.maximumWaitMs,
+        },
+        finalStatus: savedChange.status,
+        pendingCount: pendingResult.rows[0]?.pending,
+      }));
+    } finally {
+      if (transactionOpen) await blocker.query("ROLLBACK");
+      blocker.release();
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, managerId));
+      for (const { userId } of voters) await db.delete(users).where(eq(users.id, userId));
+    }
+  }, 30_000);
+
   it("measures concurrent CAB removals that contend on the same change row", async () => {
     const removalCount = 8;
     const managerId = randomUUID();
