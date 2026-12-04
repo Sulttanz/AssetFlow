@@ -204,6 +204,14 @@ for (const [description, configText] of [
     'run = ["npm", "run", "start"]',
     'run = ["npm", "run",]',
   )],
+  ["scalar deployment run command", replitConfig.replace(
+    'run = ["npm", "run", "start"]',
+    'run = "npm run start"',
+  )],
+  ["unexpected deployment run command", replitConfig.replace(
+    'run = ["npm", "run", "start"]',
+    'run = ["npm", "run", "dev"]',
+  )],
   ["deployment startup build step", replitConfig.replace(
     'run = ["npm", "run", "start"]',
     'run = ["npm", "run", "build", "&&", "npm", "run", "start"]',
