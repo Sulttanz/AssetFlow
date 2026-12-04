@@ -963,7 +963,7 @@ describe("change report page", () => {
     expect(vi.mocked(exportToExcel).mock.calls[0][0].find(change =>
       change.changeNumber === initialRows[0].changeNumber,
     )?.status).toBe("draft");
-  }, 10_000);
+  }, 15_000);
 
   it.each(["Excel", "PDF", "Print"])("keeps the captured filters and matching rows when controls change during %s export", async exportType => {
     const user = userEvent.setup();

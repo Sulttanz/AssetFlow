@@ -34,6 +34,8 @@ assert.match(
 function getDeploymentCommands(configText) {
   let currentTable = [];
   let deploymentTableCount = 0;
+  let deploymentTarget;
+  let deploymentTargetCount = 0;
   let deploymentBuildCommand;
   let deploymentBuildCount = 0;
   let deploymentRunCommand;
@@ -126,11 +128,27 @@ function getDeploymentCommands(configText) {
         fail(`TOML table ${key} cannot also be a key in .replit`, lineNumber);
       }
       if (rootAssignments.has(key)) {
+        if (key === "deploymentTarget") {
+          fail("duplicate deployment target setting in .replit", lineNumber);
+        }
         fail(`duplicate TOML key ${key} in .replit`, lineNumber);
       }
       rootAssignments.add(key);
     }
     const value = parseValue(rawValue, lineNumber);
+    if (key === "deploymentTarget") {
+      if (currentTable.join(".") !== "deployment") {
+        fail("deploymentTarget must be inside the [deployment] table in .replit", lineNumber);
+      }
+      deploymentTargetCount += 1;
+      if (deploymentTargetCount > 1) {
+        fail("duplicate deployment target setting in .replit", lineNumber);
+      }
+      if (value !== "autoscale") {
+        fail('unsupported deploymentTarget in .replit; expected "autoscale"', lineNumber);
+      }
+      deploymentTarget = value;
+    }
     if (currentTable.join(".") === "deployment" && key === "build") {
       deploymentBuildCount += 1;
       if (deploymentBuildCount > 1) {
@@ -148,6 +166,7 @@ function getDeploymentCommands(configText) {
   }
 
   assert.equal(deploymentTableCount, 1, ".replit must define exactly one [deployment] section");
+  assert.equal(deploymentTargetCount, 1, '.replit [deployment] must define exactly one deploymentTarget = "autoscale"');
   assert.equal(deploymentBuildCount, 1, ".replit [deployment] section must define exactly one build command");
   assert.equal(deploymentRunCount, 1, ".replit [deployment] section must define exactly one run command");
   assert.ok(
@@ -158,10 +177,11 @@ function getDeploymentCommands(configText) {
     Array.isArray(deploymentRunCommand) && deploymentRunCommand.every(item => typeof item === "string"),
     ".replit deployment run command must be a string array",
   );
-  return { build: deploymentBuildCommand, run: deploymentRunCommand };
+  return { target: deploymentTarget, build: deploymentBuildCommand, run: deploymentRunCommand };
 }
 
 const expectedDeploymentCommands = {
+  target: "autoscale",
   build: ["npm", "run", "build"],
   run: ["npm", "run", "start"],
 };
@@ -185,6 +205,31 @@ for (const [description, configText] of [
     'run = ["npm", "run", "start"]',
     'run = ["npm", "run", "start"]\nrun = ["npm", "run", "other"]',
   )],
+  ["duplicate deployment target keys", replitConfig.replace(
+    'deploymentTarget = "autoscale"',
+    'deploymentTarget = "autoscale"\ndeploymentTarget = "autoscale"',
+  )],
+  ["missing deployment target", replitConfig.replace('deploymentTarget = "autoscale"\n', "")],
+  ["unquoted deployment target", replitConfig.replace(
+    'deploymentTarget = "autoscale"',
+    "deploymentTarget = autoscale",
+  )],
+  ["non-string deployment target", replitConfig.replace(
+    'deploymentTarget = "autoscale"',
+    'deploymentTarget = ["autoscale"]',
+  )],
+  ["unsupported deployment target value", replitConfig.replace(
+    'deploymentTarget = "autoscale"',
+    'deploymentTarget = "not-supported"',
+  )],
+  ["deployment target in an unrelated table", replitConfig.replace(
+    "[nix]",
+    '[nix]\ndeploymentTarget = "autoscale"',
+  )],
+  ["deployment target outside the deployment table", `deploymentTarget = "autoscale"\n${replitConfig.replace(
+    'deploymentTarget = "autoscale"\n',
+    "",
+  )}`],
   ["deployment array table", replitConfig.replace("[deployment]", "[[deployment]]")],
   ["deployment key and section collision", `deployment = true\n${replitConfig}`],
   ["nested deployment table", `${replitConfig}\n[deployment.build]\ncommand = ["npm", "run", "build"]\n`],
