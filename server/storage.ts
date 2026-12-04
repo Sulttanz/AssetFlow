@@ -5086,6 +5086,8 @@ export class DatabaseStorage implements IStorage {
       }).from(changes)
         .where(eq(changes.id, changeId)).for("update");
       if (!change) return undefined;
+      // Check after locking the parent: an escalation ahead of this vote has
+      // already advanced the review version and made the submitted vote stale.
       if (expectedReviewVersion !== undefined && expectedReviewVersion !== change.cabReviewVersion) return undefined;
 
       const pendingConditions = and(eq(changeApprovals.id, id), eq(changeApprovals.changeId, changeId),

@@ -6920,6 +6920,126 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it.each(["rejection", "escalation"] as const)(
+    "keeps a late rejection harmless when the %s commits first",
+    async first => {
+      const approverId = randomUUID();
+      const changeId = randomUUID();
+      const approvalId = randomUUID();
+      await db.insert(users).values({
+        id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Approver",
+      });
+      await db.insert(changes).values({
+        id: changeId, changeNumber: `TEST-${changeId}`, title: "Rejection racing risk escalation",
+        type: "standard", risk: "low", status: "submitted", cabRequired: true,
+        cabReviewVersion: 1,
+      });
+      await db.insert(changeApprovals).values({
+        id: approvalId, changeId, approverId, originalApproverId: approverId,
+        approverLabel: "CAB Approver", decision: "pending", reviewVersion: 1,
+      });
+
+      const blocker = await appPool.connect();
+      let transactionOpen = false;
+      let votePromise: ReturnType<typeof storage.updateChangeApproval> | undefined;
+      let escalationPromise: ReturnType<typeof storage.updateChangeWithCabStatusGuard> | undefined;
+      const waitForChangeLockWaiters = async (expected: number) => {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const result = await appPool.query<{ waiting: number }>(`
+            SELECT COUNT(*)::int AS waiting
+            FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+              AND state = 'active'
+              AND query ILIKE '%FOR UPDATE%'
+              AND query ILIKE '%"changes"%'
+          `);
+          if ((result.rows[0]?.waiting ?? 0) >= expected) return;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        throw new Error(`Expected ${expected} operation(s) waiting on the change row lock`);
+      };
+
+      try {
+        await blocker.query("BEGIN");
+        transactionOpen = true;
+        const lockedRow = await blocker.query(
+          'SELECT id FROM "changes" WHERE id = $1 FOR UPDATE',
+          [changeId],
+        );
+        expect(lockedRow.rowCount).toBe(1);
+
+        // Both operations carry review version 1, captured before either
+        // transaction can acquire the parent-row lock.
+        const startVote = () => storage.updateChangeApproval(
+          changeId, approvalId, "rejected", "Rejected the original review", 1,
+        );
+        const startEscalation = () => storage.updateChangeWithCabStatusGuard(changeId, { risk: "high" });
+        if (first === "rejection") {
+          votePromise = startVote();
+          await waitForChangeLockWaiters(1);
+          escalationPromise = startEscalation();
+        } else {
+          escalationPromise = startEscalation();
+          await waitForChangeLockWaiters(1);
+          votePromise = startVote();
+        }
+        await waitForChangeLockWaiters(2);
+
+        await blocker.query("COMMIT");
+        transactionOpen = false;
+        const [vote, escalation] = await Promise.all([votePromise, escalationPromise]);
+        expect(escalation.change).toMatchObject({
+          risk: "high", status: "submitted", cabRequired: true, cabReviewVersion: 2,
+        });
+        expect(escalation.cabReviewReset).toBe(true);
+        expect(vote?.decision).toBe(first === "rejection" ? "rejected" : undefined);
+
+        const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+        expect(savedChange).toMatchObject({
+          risk: "high", status: "submitted", cabRequired: true, cabReviewVersion: 2,
+          approvedAt: null,
+        });
+        const [savedApproval] = await db.select().from(changeApprovals)
+          .where(eq(changeApprovals.id, approvalId));
+        expect(savedApproval).toMatchObject({
+          decision: "pending", comments: null, decidedAt: null, reviewVersion: 2,
+        });
+        if (first === "rejection") {
+          expect(savedApproval.decisionHistory).toEqual([expect.objectContaining({
+            decision: "rejected",
+            comments: "Rejected the original review",
+            decidedAt: expect.any(String),
+            supersededAt: expect.any(String),
+            reviewVersion: 1,
+          })]);
+        } else {
+          expect(savedApproval.decisionHistory).toEqual([]);
+        }
+
+        // The former review's rejection cannot be replayed against review 2.
+        expect(await storage.updateChangeApproval(
+          changeId, approvalId, "rejected", "Stale original-review rejection", 1,
+        )).toBeUndefined();
+        const [afterStaleVote] = await db.select().from(changes).where(eq(changes.id, changeId));
+        expect(afterStaleVote).toMatchObject({ status: "submitted", cabReviewVersion: 2 });
+      } catch (error) {
+        if (transactionOpen) {
+          await blocker.query("ROLLBACK");
+          transactionOpen = false;
+        }
+        await Promise.allSettled([votePromise, escalationPromise]
+          .filter((operation): operation is Promise<unknown> => !!operation));
+        throw error;
+      } finally {
+        if (transactionOpen) await blocker.query("ROLLBACK");
+        blocker.release();
+      }
+    },
+    15_000,
+  );
+
   it("persists every CAB review reset even when no approvers have been assigned", async () => {
     const managerId = randomUUID();
     const changeId = randomUUID();
