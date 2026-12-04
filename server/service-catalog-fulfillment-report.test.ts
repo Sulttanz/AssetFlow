@@ -7,7 +7,13 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { catalogItems, serviceRequests, users } from "@shared/schema";
+import {
+  catalogItems,
+  serviceCatalogItems,
+  serviceRequests,
+  serviceRequestsApprovals,
+  users,
+} from "@shared/schema";
 
 const state = vi.hoisted(() => ({
   select: vi.fn(),
@@ -145,6 +151,23 @@ describe("service catalog fulfillment report route", () => {
     expect(durationSql).toContain("created_at");
     expect(slaSql).toContain("fulfillment_due_at");
     expect(slaSql).toContain("completed_at");
+  });
+
+  it("prioritizes recorded approval decisions and distinguishes services with no approval requirement", async () => {
+    await fetch(`${baseUrl}/api/reports/service-catalog-fulfillment`);
+    const approvalOutcomeSql = dialect.sqlToQuery(
+      state.selectedQueries[0].projection.approvalOutcome as Parameters<typeof dialect.sqlToQuery>[0],
+    ).sql;
+
+    const recordedDecision = approvalOutcomeSql.indexOf("service_requests_approvals");
+    const catalogRequirement = approvalOutcomeSql.indexOf("requires_approval");
+    expect(recordedDecision).toBeGreaterThanOrEqual(0);
+    expect(catalogRequirement).toBeGreaterThan(recordedDecision);
+    expect(approvalOutcomeSql).toContain("'Not Required'");
+    expect(approvalOutcomeSql).toContain("'Approved'");
+    expect(approvalOutcomeSql).toContain("'Rejected'");
+    expect(approvalOutcomeSql).toContain("'Pending'");
+    expect(approvalOutcomeSql).toContain("approval_required");
   });
 
   it("returns an empty result and keeps catalog filter options available", async () => {
@@ -333,6 +356,161 @@ describe("service catalog fulfillment report route", () => {
         inArray(serviceRequests.requestNumber, requestNumbers),
       );
       await database.delete(catalogItems).where(eq(catalogItems.id, catalogItemId));
+      await database.delete(users).where(eq(users.id, requesterId));
+      await pool.end();
+    }
+  });
+
+  it.skipIf(!databaseIntegrationEnabled)("reports legacy and structured approval outcomes from persisted policy and decisions", async () => {
+    if (!testDatabaseUrl) throw new Error("VITEST_TEST_DATABASE_URL is required for approval report integration tests");
+    const pool = new Pool({ connectionString: testDatabaseUrl });
+    const database = drizzle(pool);
+    const suffix = randomUUID();
+    const requesterId = randomUUID();
+    const legacyNoApprovalId = randomUUID();
+    const legacyApprovalId = randomUUID();
+    const structuredId = randomUUID();
+    const requestIds = Array.from({ length: 6 }, () => randomUUID());
+    const requestNumbers = requestIds.map((_, index) => `APR-${suffix}-${index}`);
+
+    state.select.mockImplementation((projection: Record<string, unknown>) =>
+      database.select(projection as any) as any,
+    );
+
+    try {
+      await database.insert(users).values({
+        id: requesterId,
+        username: `approval-report-${suffix}`,
+        password: "test-only",
+        firstName: "Approval",
+        lastName: "Report",
+      });
+      await database.insert(catalogItems).values([
+        {
+          id: legacyNoApprovalId,
+          name: `Legacy no approval ${suffix}`,
+          category: "other",
+          approvalRequired: false,
+        },
+        {
+          id: legacyApprovalId,
+          name: `Legacy approval ${suffix}`,
+          category: "other",
+          approvalRequired: true,
+        },
+        {
+          id: structuredId,
+          name: `Structured approval ${suffix}`,
+          category: "other",
+          approvalRequired: false,
+        },
+      ]);
+      await database.insert(serviceCatalogItems).values({
+        id: structuredId,
+        title: `Structured approval ${suffix}`,
+        category: "Other",
+        requiresApproval: true,
+        approverRole: "Manager",
+      });
+      await database.insert(serviceRequests).values([
+        {
+          id: requestIds[0],
+          requestNumber: requestNumbers[0],
+          title: "Legacy service that did not require approval",
+          description: "Approval report integration fixture",
+          requesterId,
+          catalogItemId: legacyNoApprovalId,
+          approvalStatus: "pending",
+        },
+        {
+          id: requestIds[1],
+          requestNumber: requestNumbers[1],
+          title: "Legacy service awaiting approval",
+          description: "Approval report integration fixture",
+          requesterId,
+          catalogItemId: legacyApprovalId,
+          approvalStatus: "pending",
+        },
+        {
+          id: requestIds[2],
+          requestNumber: requestNumbers[2],
+          title: "Structured service awaiting approval",
+          description: "Approval report integration fixture",
+          requesterId,
+          catalogItemId: structuredId,
+          serviceCatalogItemId: structuredId,
+          approvalStatus: "pending",
+        },
+        {
+          id: requestIds[3],
+          requestNumber: requestNumbers[3],
+          title: "Structured service awaiting approval without an approval row",
+          description: "Approval report integration fixture",
+          requesterId,
+          catalogItemId: structuredId,
+          serviceCatalogItemId: structuredId,
+          approvalStatus: "pending",
+        },
+        {
+          id: requestIds[4],
+          requestNumber: requestNumbers[4],
+          title: "Structured service with approved decision",
+          description: "Approval report integration fixture",
+          requesterId,
+          catalogItemId: structuredId,
+          serviceCatalogItemId: structuredId,
+          approvalStatus: "pending",
+        },
+        {
+          id: requestIds[5],
+          requestNumber: requestNumbers[5],
+          title: "Structured service with rejected decision",
+          description: "Approval report integration fixture",
+          requesterId,
+          catalogItemId: structuredId,
+          serviceCatalogItemId: structuredId,
+          approvalStatus: "pending",
+        },
+      ]);
+      await database.insert(serviceRequestsApprovals).values([
+        { ticketId: requestIds[2], approverRole: "Manager", status: "Pending" },
+        {
+          ticketId: requestIds[4],
+          approverRole: "Manager",
+          status: "Approved",
+          comments: "Approved for the requested service.",
+          decidedAt: new Date(),
+        },
+        {
+          ticketId: requestIds[5],
+          approverRole: "Manager",
+          status: "Rejected",
+          comments: "The requested service is not approved.",
+          decidedAt: new Date(),
+        },
+      ]);
+
+      const response = await fetch(`${baseUrl}/api/reports/service-catalog-fulfillment`);
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      const outcomes = new Map(
+        body.groups.map((row: Record<string, unknown>) => [`${row.catalogItemId}:${row.approvalOutcome}`, row]),
+      );
+
+      expect(outcomes.has(`${legacyNoApprovalId}:Not Required`)).toBe(true);
+      expect(outcomes.has(`${legacyApprovalId}:Pending`)).toBe(true);
+      expect(outcomes.get(`${structuredId}:Pending`)).toMatchObject({ requestCount: 2 });
+      expect(outcomes.has(`${structuredId}:Approved`)).toBe(true);
+      expect(outcomes.has(`${structuredId}:Rejected`)).toBe(true);
+    } finally {
+      await database.delete(serviceRequestsApprovals).where(inArray(serviceRequestsApprovals.ticketId, requestIds));
+      await database.delete(serviceRequests).where(inArray(serviceRequests.id, requestIds));
+      await database.delete(serviceCatalogItems).where(eq(serviceCatalogItems.id, structuredId));
+      await database.delete(catalogItems).where(inArray(catalogItems.id, [
+        legacyNoApprovalId,
+        legacyApprovalId,
+        structuredId,
+      ]));
       await database.delete(users).where(eq(users.id, requesterId));
       await pool.end();
     }
