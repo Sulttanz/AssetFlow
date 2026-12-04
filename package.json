@@ -18,6 +18,7 @@
     "migrate:backup-evidence": "tsx scripts/migrate-backup-evidence.ts",
     "test:build-audit-gate": "node scripts/build-audit-gate-check.mjs && node --test scripts/check-production-bundle.test.mjs",
     "test:production-bundle": "node --test scripts/check-production-bundle.test.mjs",
+    "test:production-startup": "npm run build && node scripts/test-production-startup.mjs",
     "check:production-bundle": "node scripts/check-production-bundle.mjs",
     "test:tailwind-selector-parser": "node scripts/check-tailwind-selector-parser.mjs",
     "audit:security": "npm audit --omit=dev --audit-level=high",
