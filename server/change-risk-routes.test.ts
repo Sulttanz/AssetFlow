@@ -354,15 +354,75 @@ describe.runIf(enabled)("IT risk API in isolated PostgreSQL", () => {
       features.enabled = new Set(["risk_management", "itsm", "cmdb", "asset_management"]);
     }
   });
-  it("rolls back assessment writes when the audit insert fails", async () => {
+  it("preserves linked change and owner when an audit insert fails", async () => {
+    const [originalChange] = await db.insert(s.changes).values({
+      changeNumber: `CHG-RISK-AUDIT-${randomUUID().slice(0, 8)}`,
+      title: "Original linked change",
+      requestedById: manager,
+    }).returning();
+    const [replacementChange] = await db.insert(s.changes).values({
+      changeNumber: `CHG-RISK-REPLACE-${randomUUID().slice(0, 8)}`,
+      title: "Replacement linked change",
+      requestedById: manager,
+    }).returning();
+    const created = await request("/api/risks", "POST", {
+      ...payload,
+      title: "Risk with protected links",
+      description: "Keep the original change and owner when audit storage is unavailable.",
+      changeId: originalChange.id,
+      ownerId: engineer,
+    });
+    expect(created.status).toBe(201);
+    const path = `/api/risks/${created.body.id}`;
+    const beforeResponse = await request(path);
+    expect(beforeResponse.status).toBe(200);
+    expect(beforeResponse.body).toMatchObject({
+      changeId: originalChange.id,
+      ownerId: engineer,
+      change: { id: originalChange.id, title: originalChange.title },
+      owner: { id: engineer, username: "engineer" },
+    });
+    const persistedRisk = async () => {
+      const result = await pool.query(
+        `SELECT * FROM "${schema}".risk_register WHERE id = $1`,
+        [created.body.id],
+      );
+      expect(result.rows).toHaveLength(1);
+      return result.rows[0];
+    };
+    const persistedReviews = async () => {
+      const result = await pool.query(
+        `SELECT * FROM "${schema}".risk_review_history
+         WHERE risk_id = $1 ORDER BY created_at, id`,
+        [created.body.id],
+      );
+      return result.rows;
+    };
+    const beforeRow = await persistedRisk();
+    const beforeReviews = await persistedReviews();
+    expect(beforeReviews).toHaveLength(1);
+
     const trigger = `CREATE FUNCTION "${schema}".fail_risk_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'risk audit failure'; END $$`;
     await pool.query(trigger);
-    await pool.query(`CREATE TRIGGER fail_risk_audit BEFORE INSERT ON "${schema}".audit_logs FOR EACH ROW EXECUTE FUNCTION "${schema}".fail_risk_audit()`);
     try {
-      const response = await request(`/api/risks/${riskId}`, "PUT", { title: "Must not persist" });
-      expect(response.status).toBe(500);
-      expect((await request(`/api/risks/${riskId}`)).body.title).not.toBe("Must not persist");
-    } finally { await pool.query(`DROP TRIGGER fail_risk_audit ON "${schema}".audit_logs`); }
+      await pool.query(`CREATE TRIGGER fail_risk_audit BEFORE INSERT ON "${schema}".audit_logs FOR EACH ROW EXECUTE FUNCTION "${schema}".fail_risk_audit()`);
+      for (const update of [
+        { title: "Must not persist" },
+        { changeId: replacementChange.id, ownerId: manager },
+        { changeId: null, ownerId: null },
+      ]) {
+        const response = await request(path, "PUT", update);
+        expect(response.status).toBe(500);
+        expect(await persistedRisk()).toEqual(beforeRow);
+        expect(await persistedReviews()).toEqual(beforeReviews);
+        const freshResponse = await request(path);
+        expect(freshResponse.status).toBe(200);
+        expect(freshResponse.body).toEqual(beforeResponse.body);
+      }
+    } finally {
+      await pool.query(`DROP TRIGGER IF EXISTS fail_risk_audit ON "${schema}".audit_logs`);
+      await pool.query(`DROP FUNCTION IF EXISTS "${schema}".fail_risk_audit()`);
+    }
   });
   it("keeps risk numbers unique and untruncated after 999", async () => {
     await pool.query(`SELECT setval('"${schema}".risk_register_number_seq'::regclass, 999)`);
