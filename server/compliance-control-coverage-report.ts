@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import { and, eq, inArray } from "drizzle-orm";
 import {
+  complianceFrameworkControls,
   incidents,
   kbArticleControlMappings,
   kbArticles,
@@ -51,22 +52,30 @@ export function registerComplianceControlCoverageReportRoute(app: Express) {
         ["ticket_view_all", "system_admin"].includes(permission),
       ) && await isFeatureEnabled("itsm");
 
-      const mappings = await db.select({
-        framework: kbArticleControlMappings.framework,
-        controlId: kbArticleControlMappings.controlId,
-        controlTitle: kbArticleControlMappings.controlTitle,
-        articleId: kbArticles.id,
-        articleTitle: kbArticles.title,
-        articleStatus: kbArticles.status,
-        articleCategory: kbArticles.category,
-        articleVersion: kbArticles.version,
-        mappedVersion: kbArticleControlMappings.articleVersion,
-        isSystemGuide: kbArticles.isSystemGuide,
-        authorId: kbArticles.authorId,
-        ownerId: kbArticles.ownerId,
-      }).from(kbArticleControlMappings)
-        .innerJoin(kbArticles, eq(kbArticleControlMappings.articleId, kbArticles.id))
-        .where(eq(kbArticleControlMappings.isActive, true));
+      const [catalogControls, mappings] = await Promise.all([
+        db.select({
+          framework: complianceFrameworkControls.framework,
+          controlId: complianceFrameworkControls.controlId,
+          controlTitle: complianceFrameworkControls.controlTitle,
+        }).from(complianceFrameworkControls)
+          .where(eq(complianceFrameworkControls.isActive, true)),
+        db.select({
+          framework: kbArticleControlMappings.framework,
+          controlId: kbArticleControlMappings.controlId,
+          controlTitle: kbArticleControlMappings.controlTitle,
+          articleId: kbArticles.id,
+          articleTitle: kbArticles.title,
+          articleStatus: kbArticles.status,
+          articleCategory: kbArticles.category,
+          articleVersion: kbArticles.version,
+          mappedVersion: kbArticleControlMappings.articleVersion,
+          isSystemGuide: kbArticles.isSystemGuide,
+          authorId: kbArticles.authorId,
+          ownerId: kbArticles.ownerId,
+        }).from(kbArticleControlMappings)
+          .innerJoin(kbArticles, eq(kbArticleControlMappings.articleId, kbArticles.id))
+          .where(eq(kbArticleControlMappings.isActive, true)),
+      ]);
 
       const canReadArticle = (row: typeof mappings[number]) => {
         const category = String(row.articleCategory ?? "").trim().toLowerCase();
@@ -117,6 +126,18 @@ export function registerComplianceControlCoverageReportRoute(app: Express) {
       }
 
       const controls = new Map<string, ControlGroup>();
+      for (const control of catalogControls) {
+        const key = controlKey(control.framework, control.controlId);
+        controls.set(key, {
+          framework: control.framework.trim(),
+          controlId: control.controlId.trim(),
+          controlTitle: control.controlTitle.trim(),
+          mappingCount: 0,
+          evidence: [],
+          completedEvidenceCount: 0,
+          openReviewCount: 0,
+        });
+      }
       for (const row of mappings) {
         const key = controlKey(row.framework, row.controlId);
         let control = controls.get(key);

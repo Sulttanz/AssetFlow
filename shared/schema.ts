@@ -3008,6 +3008,21 @@ export const kbArticleControlMappings = pgTable("kb_article_control_mappings", {
 ]);
 export type KbArticleControlMapping = typeof kbArticleControlMappings.$inferSelect;
 
+export const complianceFrameworkControls = pgTable("compliance_framework_controls", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  framework: text("framework").notNull(),
+  controlId: text("control_id").notNull(),
+  controlTitle: text("control_title").notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().default(sql`now()`),
+  updatedAt: timestamp("updated_at").notNull().default(sql`now()`),
+}, table => [
+  uniqueIndex("compliance_framework_controls_unique_ci")
+    .on(sql`lower(btrim(${table.framework}))`, sql`lower(btrim(${table.controlId}))`),
+  index("compliance_framework_controls_framework_idx").on(table.framework, table.controlId),
+]);
+export type ComplianceFrameworkControl = typeof complianceFrameworkControls.$inferSelect;
+
 export const insertKbArticleSchema = createInsertSchema(kbArticles).omit({ id: true, createdAt: true, updatedAt: true, views: true, helpfulCount: true, notHelpfulCount: true, authorLabel: true, ownerLabel: true, isSystemGuide: true, reviewedById: true, reviewedAt: true, publishedAt: true });
 export type KbArticle = typeof kbArticles.$inferSelect;
 export type InsertKbArticle = z.infer<typeof insertKbArticleSchema>;

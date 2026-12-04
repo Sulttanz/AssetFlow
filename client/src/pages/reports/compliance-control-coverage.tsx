@@ -88,9 +88,9 @@ export default function ComplianceControlCoverageReport() {
       <Header title="Audit Evidence Coverage by Control" description="Framework coverage, mapped evidence, and open control reviews" showSearch={false} showAddButton={false} />
       <main className="flex-1 space-y-6 p-4 md:p-6">
         <section aria-label="Control coverage summary" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-          <Card><CardHeader className="pb-2"><CardTitle className="flex items-center gap-2 text-sm"><ShieldCheck className="h-4 w-4 text-emerald-600" />Control coverage</CardTitle></CardHeader><CardContent><p className="text-2xl font-semibold">{isLoading ? "—" : `${data?.summary.coveragePercent ?? 0}%`}</p><p className="text-xs text-muted-foreground">{data?.summary.coveredControls ?? 0} covered of {data?.summary.totalControls ?? 0} mapped controls</p></CardContent></Card>
+          <Card><CardHeader className="pb-2"><CardTitle className="flex items-center gap-2 text-sm"><ShieldCheck className="h-4 w-4 text-emerald-600" />Control coverage</CardTitle></CardHeader><CardContent><p className="text-2xl font-semibold">{isLoading ? "—" : `${data?.summary.coveragePercent ?? 0}%`}</p><p className="text-xs text-muted-foreground">{data?.summary.coveredControls ?? 0} covered of {data?.summary.totalControls ?? 0} framework controls</p></CardContent></Card>
           <Card><CardHeader className="pb-2"><CardTitle className="flex items-center gap-2 text-sm"><FileCheck2 className="h-4 w-4 text-blue-600" />Evidence completeness</CardTitle></CardHeader><CardContent><p className="text-2xl font-semibold">{isLoading ? "—" : `${data?.summary.evidenceCompletenessPercent ?? 0}%`}</p><p className="text-xs text-muted-foreground">{data?.summary.completeEvidenceCount ?? 0} current published of {data?.summary.mappedEvidenceCount ?? 0} mapped evidence records</p></CardContent></Card>
-          <Card><CardHeader className="pb-2"><CardTitle className="flex items-center gap-2 text-sm"><FileCheck2 className="h-4 w-4 text-blue-600" />Mapped controls</CardTitle></CardHeader><CardContent><p className="text-2xl font-semibold">{isLoading ? "—" : data?.summary.totalControls ?? 0}</p><p className="text-xs text-muted-foreground">Across {frameworks.length} frameworks</p></CardContent></Card>
+          <Card><CardHeader className="pb-2"><CardTitle className="flex items-center gap-2 text-sm"><FileCheck2 className="h-4 w-4 text-blue-600" />Framework controls</CardTitle></CardHeader><CardContent><p className="text-2xl font-semibold">{isLoading ? "—" : data?.summary.totalControls ?? 0}</p><p className="text-xs text-muted-foreground">Across {frameworks.length} frameworks</p></CardContent></Card>
           <Card><CardHeader className="pb-2"><CardTitle className="flex items-center gap-2 text-sm"><ShieldAlert className="h-4 w-4 text-amber-600" />Open reviews</CardTitle></CardHeader><CardContent><p className="text-2xl font-semibold">{isLoading ? "—" : data?.summary.openReviews ?? 0}</p><p className="text-xs text-muted-foreground">Mapped evidence awaiting review</p></CardContent></Card>
           <Card><CardHeader className="pb-2"><CardTitle className="flex items-center gap-2 text-sm"><ShieldAlert className="h-4 w-4 text-rose-600" />Evidence gaps</CardTitle></CardHeader><CardContent><p className="text-2xl font-semibold">{isLoading ? "—" : data?.summary.evidenceGaps ?? 0}</p><p className="text-xs text-muted-foreground">Controls without current published evidence</p></CardContent></Card>
         </section>
@@ -128,8 +128,8 @@ export default function ComplianceControlCoverageReport() {
           <CardContent className="overflow-x-auto p-0">
             {isLoading ? <div className="flex h-40 items-center justify-center text-sm text-muted-foreground">Loading control coverage…</div>
               : !filteredControls.length ? <div className="flex h-40 flex-col items-center justify-center gap-1 px-4 text-center text-sm text-muted-foreground">
-                <p>No mapped controls are available for this selection.</p>
-                <p>Control totals include frameworks and controls currently mapped to knowledge-base evidence.</p>
+                <p>No framework controls are available for this selection.</p>
+                <p>Control totals include active catalog controls, including those without evidence mappings.</p>
               </div>
                 : <Table>
                   <TableHeader><TableRow><TableHead>Framework / control</TableHead><TableHead>Status</TableHead><TableHead>Evidence completeness</TableHead><TableHead>Mapped evidence</TableHead><TableHead>Linked operational records</TableHead></TableRow></TableHeader>
@@ -137,7 +137,7 @@ export default function ComplianceControlCoverageReport() {
                     <TableCell className="min-w-52"><p className="font-medium">{control.framework} · {control.controlId}</p><p className="text-sm text-muted-foreground">{control.controlTitle}</p></TableCell>
                     <TableCell><StatusBadge status={control.status} />{control.openReviewCount > 0 && <p className="mt-1 text-xs text-muted-foreground">{control.openReviewCount} awaiting review</p>}</TableCell>
                     <TableCell>{control.evidenceCompleteness}%<p className="text-xs text-muted-foreground">{control.completedEvidenceCount} current published of {control.mappingCount} mappings</p></TableCell>
-                    <TableCell className="min-w-56">{control.evidence.length ? <ul className="space-y-1">{control.evidence.map((item, index) => <li key={`${item.articleId}-${item.version}-${index}`}>
+                    <TableCell className="min-w-56">{control.mappingCount === 0 ? <span className="text-sm font-medium text-rose-700">No evidence mapped</span> : control.evidence.length ? <ul className="space-y-1">{control.evidence.map((item, index) => <li key={`${item.articleId}-${item.version}-${index}`}>
                       <Link href={item.href} className="font-medium text-blue-700 underline-offset-4 hover:underline">{item.title}</Link>
                       <span className="ml-1 text-xs text-muted-foreground">v{item.version} · {item.status.replaceAll("_", " ")}</span>
                     </li>)}</ul> : <span className="text-sm text-muted-foreground">No readable evidence is published.</span>}</TableCell>

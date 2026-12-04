@@ -39,6 +39,7 @@ export const RESET_PROTECTED_TABLES = [
   "catalog_items", "service_catalog_items", "incident_catalog_items",
   "system_settings", "settings", "module_settings",
   "outbound_email_settings", "outbound_email_deliveries",
+  "compliance_framework_controls",
   "dropdown_options", "locations", "departments", "warehouse_locations", "sla_policies",
     "change_blackouts", "finance_tax_settings", "finance_tax_rates", "finance_document_sequences",
 ] as const;

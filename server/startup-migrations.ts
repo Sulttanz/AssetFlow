@@ -181,6 +181,18 @@ export function assertAdditiveMigration(sql: string, name: string): void {
 
   if (!statements.length) throw new Error(`Migration ${name} is empty.`);
 
+  const allowedFrameworkCatalogBackfill = [
+    "DO $migration$ BEGIN IF to_regclass('kb_article_control_mappings') IS NOT NULL THEN",
+    "EXECUTE $backfill$ INSERT INTO compliance_framework_controls (framework, control_id, control_title)",
+    "SELECT DISTINCT ON (lower(btrim(framework)), lower(btrim(control_id)))",
+    "btrim(framework), btrim(control_id), btrim(control_title)",
+    "FROM kb_article_control_mappings",
+    "WHERE btrim(framework) <> '' AND btrim(control_id) <> '' AND btrim(control_title) <> ''",
+    "ORDER BY lower(btrim(framework)), lower(btrim(control_id)), created_at DESC, id DESC",
+    "ON CONFLICT (lower(btrim(framework)), lower(btrim(control_id))) DO NOTHING",
+    "$backfill$; END IF; END $migration$",
+  ].join(" ");
+
   for (const statement of statements) {
     // This data-preserving relaxation is intentionally narrower than permitting
     // arbitrary ALTER COLUMN, DROP, or UPDATE statements in startup migrations.
@@ -214,6 +226,8 @@ export function assertAdditiveMigration(sql: string, name: string): void {
       (name === "20261217_location_department_imports.sql" &&
         /^DO \$locations_departments\$\s*BEGIN\s*IF NOT EXISTS\s*\([\s\S]*\)\s*THEN\s*ALTER TABLE departments\s+ADD CONSTRAINT departments_location_id_fkey\s+FOREIGN KEY \(location_id\) REFERENCES locations\(id\)\s+ON DELETE SET NULL NOT VALID;\s*END IF;\s*END;\s*\$locations_departments\$$/i.test(statement)) ||
       /^INSERT INTO\b[\s\S]*\bON CONFLICT\b[\s\S]*\bDO NOTHING$/i.test(statement) ||
+      (name === "20270104_compliance_framework_control_catalog.sql" &&
+        statement.replace(/\s+/g, " ").trim() === allowedFrameworkCatalogBackfill) ||
       /^INSERT INTO module_settings\s*\(module_key,\s*enabled\)\s*VALUES\s*\('project_management',\s*true\)\s*ON CONFLICT\s*\(module_key\)\s*DO UPDATE SET enabled = true\s+WHERE module_settings\.updated_by IS NULL$/i.test(statement) ||
       /^CREATE OR REPLACE FUNCTION project_management_touch_updated_at\(\)\s+RETURNS trigger\s+LANGUAGE plpgsql\s+AS \$\$\s*BEGIN\s*NEW\.updated_at\s*:=\s*CURRENT_TIMESTAMP;\s*RETURN NEW;\s*END;\s*\$\$$/i.test(statement) ||
       (name === "20270101_access_governance_workflow.sql" &&

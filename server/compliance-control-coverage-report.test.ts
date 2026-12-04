@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import express from "express";
 import type { Server } from "node:http";
 import {
+  complianceFrameworkControls,
   incidents,
   kbArticleControlMappings,
   kbTicketLinks,
@@ -14,6 +15,7 @@ const state = vi.hoisted(() => ({
   isFeatureEnabled: vi.fn(),
   getUserPermissions: vi.fn(),
   mappingRows: [] as Record<string, any>[],
+  catalogRows: [] as Record<string, any>[],
   ticketLinkRows: [] as Record<string, any>[],
   incidentRows: [] as Record<string, any>[],
   serviceRequestRows: [] as Record<string, any>[],
@@ -58,6 +60,7 @@ describe("compliance control coverage report route", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     state.mappingRows = [];
+    state.catalogRows = [];
     state.ticketLinkRows = [];
     state.incidentRows = [];
     state.serviceRequestRows = [];
@@ -71,8 +74,10 @@ describe("compliance control coverage report route", () => {
         innerJoin() { return builder; },
         where() { return builder; },
         then(resolve: (rows: Record<string, any>[]) => unknown, reject?: (reason: unknown) => unknown) {
-          const rows = query.table === kbArticleControlMappings
-            ? state.mappingRows
+          const rows = query.table === complianceFrameworkControls
+            ? state.catalogRows
+            : query.table === kbArticleControlMappings
+              ? state.mappingRows
             : query.table === kbTicketLinks
               ? state.ticketLinkRows
               : query.table === incidents
@@ -108,6 +113,12 @@ describe("compliance control coverage report route", () => {
         isSystemGuide: false, authorId: null, ownerId: null,
       },
     ];
+    state.catalogRows = [
+      { framework: "ISO 27001", controlId: "A.5.1", controlTitle: "Policies for information security" },
+      { framework: "ISO 27001", controlId: "A.5.2", controlTitle: "Roles and responsibilities" },
+      { framework: "ISO 27001", controlId: "A.5.3", controlTitle: "Segregation of duties" },
+      { framework: "ISO 27001", controlId: "A.5.4", controlTitle: "Management responsibilities" },
+    ];
     state.ticketLinkRows = [{ articleId: "policy-1", incidentId: "incident-1", serviceRequestId: null }];
     state.incidentRows = [{ id: "incident-1", number: "INC-101" }];
     state.isFeatureEnabled.mockImplementation(async (moduleKey: string) =>
@@ -119,27 +130,36 @@ describe("compliance control coverage report route", () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.summary).toEqual({
-      totalControls: 3,
+      totalControls: 4,
       coveredControls: 1,
       openReviews: 1,
-      evidenceGaps: 1,
-      coveragePercent: 33,
+      evidenceGaps: 2,
+      coveragePercent: 25,
       mappedEvidenceCount: 3,
       completeEvidenceCount: 1,
       evidenceCompletenessPercent: 33,
     });
     expect(body.frameworks).toEqual([{
       framework: "ISO 27001",
-      totalControls: 3,
+      totalControls: 4,
       coveredControls: 1,
       openReviews: 1,
-      evidenceGaps: 1,
-      coveragePercent: 33,
+      evidenceGaps: 2,
+      coveragePercent: 25,
       mappedEvidenceCount: 3,
       completeEvidenceCount: 1,
       evidenceCompletenessPercent: 33,
-      statusCounts: { covered: 1, open_review: 1, evidence_gap: 1 },
+      statusCounts: { covered: 1, open_review: 1, evidence_gap: 2 },
     }]);
+    expect(body.controls.find((control: Record<string, any>) => control.controlId === "A.5.4")).toMatchObject({
+      controlTitle: "Management responsibilities",
+      mappingCount: 0,
+      completedEvidenceCount: 0,
+      openReviewCount: 0,
+      evidenceCompleteness: 0,
+      status: "evidence_gap",
+      evidence: [],
+    });
     expect(body.controls[0].evidence[0]).toMatchObject({
       title: "Security policy",
       href: "/knowledge-base?articleId=policy-1",
@@ -151,16 +171,27 @@ describe("compliance control coverage report route", () => {
     });
   });
 
-  it("returns an empty report when no controls have been mapped", async () => {
+  it("includes active catalog controls when no evidence mappings exist", async () => {
+    state.catalogRows = [{ framework: "SOC 2", controlId: "CC1.1", controlTitle: "Governance and oversight" }];
     const response = await fetch(`${baseUrl}/api/reports/compliance-control-coverage`);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      frameworks: [],
-      controls: [],
-      summary: {
-        totalControls: 0, coveredControls: 0, openReviews: 0, evidenceGaps: 0, coveragePercent: 0,
-        mappedEvidenceCount: 0, completeEvidenceCount: 0, evidenceCompletenessPercent: 0,
-      },
+    const body = await response.json();
+    expect(body.summary).toMatchObject({
+      totalControls: 1, coveredControls: 0, evidenceGaps: 1, coveragePercent: 0,
+      mappedEvidenceCount: 0, completeEvidenceCount: 0, evidenceCompletenessPercent: 0,
+    });
+    expect(body.controls[0]).toMatchObject({
+      framework: "SOC 2", controlId: "CC1.1", controlTitle: "Governance and oversight",
+      mappingCount: 0, status: "evidence_gap", evidence: [],
+    });
+  });
+
+  it("returns an empty report when no catalog controls exist", async () => {
+    const response = await fetch(`${baseUrl}/api/reports/compliance-control-coverage`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      frameworks: [], controls: [],
+      summary: { totalControls: 0, coveredControls: 0, evidenceGaps: 0, coveragePercent: 0 },
     });
   });
 
