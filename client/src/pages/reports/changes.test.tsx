@@ -884,85 +884,118 @@ describe("change report page", () => {
     await waitFor(() => expect(savedLayouts).toHaveLength(0));
   }, 15_000);
 
-  it("keeps export membership stable when matching and non-matching filters change between batches", async () => {
-    const user = userEvent.setup();
-    const initialRows = Array.from({ length: 250 }, (_, index) => ({
-      id: `moving-change-${index + 1}`,
-      changeNumber: `MOV-${String(index + 1).padStart(3, "0")}`,
-      title: `Include change ${index + 1}`,
-      type: "normal",
-      status: "completed",
-      priority: "medium",
-      risk: "low",
-      createdAt: new Date(Date.UTC(2026, 9, 1) - index * 60_000).toISOString(),
-      approvals: [],
-      removedApprovals: [],
-    }));
-    const initiallyNonMatching = {
-      ...initialRows[0],
-      id: "moving-change-outside",
-      changeNumber: "MOV-OUTSIDE",
-      title: "Outside search",
-      type: "emergency",
-      status: "draft",
-      risk: "high",
-    };
-    reportRows = [...initialRows, initiallyNonMatching];
+  it.each(["Excel", "PDF", "Print"])(
+    "keeps %s rows in snapshot order when matching and non-matching filters change between batches",
+    async exportType => {
+      const user = userEvent.setup();
+      const initialRows = Array.from({ length: 250 }, (_, index) => ({
+        id: `moving-change-${index + 1}`,
+        changeNumber: `MOV-${String(index + 1).padStart(3, "0")}`,
+        title: `Include change ${index + 1}`,
+        type: "normal",
+        status: "completed",
+        priority: "medium",
+        risk: "low",
+        createdAt: new Date(Date.UTC(2026, 9, 1) - index * 60_000).toISOString(),
+        approvals: [],
+        removedApprovals: [],
+      }));
+      const initiallyNonMatching = {
+        ...initialRows[0],
+        id: "moving-change-outside",
+        changeNumber: "MOV-OUTSIDE",
+        title: "Outside search",
+        type: "emergency",
+        status: "draft",
+        risk: "high",
+      };
+      reportRows = [...initialRows, initiallyNonMatching];
 
-    let releasePageTwo!: () => void;
-    exportPageTwoGate = new Promise<void>((resolve) => {
-      releasePageTwo = resolve;
-    });
-    let pageTwoRequested!: () => void;
-    const pageTwoRequest = new Promise<void>((resolve) => {
-      pageTwoRequested = resolve;
-    });
-    onExportPageTwoRequest = pageTwoRequested;
+      let releasePageTwo!: () => void;
+      exportPageTwoGate = new Promise<void>((resolve) => {
+        releasePageTwo = resolve;
+      });
+      let pageTwoRequested!: () => void;
+      const pageTwoRequest = new Promise<void>((resolve) => {
+        pageTwoRequested = resolve;
+      });
+      onExportPageTwoRequest = pageTwoRequested;
 
-    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
-    expect(await screen.findByText("Include change 1")).toBeTruthy();
-    const searchInput = screen.getByPlaceholderText("Search change #, title...");
-    await user.type(searchInput, "Include change");
-    await user.click(screen.getAllByRole("combobox").filter(element => element.getAttribute("aria-label") !== "Appearance")[0]);
-    await user.click(screen.getByRole("option", { name: "Completed" }));
-    await user.click(screen.getAllByRole("combobox").filter(element => element.getAttribute("aria-label") !== "Appearance")[1]);
-    await user.click(screen.getByRole("option", { name: "Normal" }));
-    await user.click(screen.getAllByRole("combobox").filter(element => element.getAttribute("aria-label") !== "Appearance")[2]);
-    await user.click(screen.getByRole("option", { name: "Low" }));
-    await waitFor(() => {
-      expect(screen.getByText((_, element) =>
-        element?.tagName === "P" && element.textContent?.includes("250 matching changes") === true,
-      )).toBeTruthy();
-    });
-    await user.click(screen.getByRole("button", { name: "Excel" }));
-    await pageTwoRequest;
+      render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+      expect(await screen.findByText("Include change 1")).toBeTruthy();
+      const searchInput = screen.getByPlaceholderText("Search change #, title...");
+      await user.type(searchInput, "Include change");
+      await user.click(screen.getAllByRole("combobox").filter(element => element.getAttribute("aria-label") !== "Appearance")[0]);
+      await user.click(screen.getByRole("option", { name: "Completed" }));
+      await user.click(screen.getAllByRole("combobox").filter(element => element.getAttribute("aria-label") !== "Appearance")[1]);
+      await user.click(screen.getByRole("option", { name: "Normal" }));
+      await user.click(screen.getAllByRole("combobox").filter(element => element.getAttribute("aria-label") !== "Appearance")[2]);
+      await user.click(screen.getByRole("option", { name: "Low" }));
+      await waitFor(() => {
+        expect(screen.getByText((_, element) =>
+          element?.tagName === "P" && element.textContent?.includes("250 matching changes") === true,
+        )).toBeTruthy();
+      });
+      await user.click(screen.getByRole("button", { name: exportType }));
+      await pageTwoRequest;
 
-    reportRows = reportRows.map(change => {
-      if (change.id === initialRows[0].id) return { ...change, status: "draft" };
-      if (change.id === initialRows[100].id) return { ...change, changeNumber: "MOV-000" };
-      if (change.id === initiallyNonMatching.id) {
-        return { ...change, title: "Include change now matching", type: "normal", status: "completed", risk: "low" };
+      reportRows = reportRows.map(change => {
+        if (change.id === initialRows[0].id) return { ...change, status: "draft" };
+        if (change.id === initialRows[100].id) return { ...change, changeNumber: "MOV-000" };
+        if (change.id === initiallyNonMatching.id) {
+          return { ...change, title: "Include change now matching", type: "normal", status: "completed", risk: "low" };
+        }
+        return change;
+      });
+      releasePageTwo();
+
+      await waitFor(() => {
+        if (exportType === "Excel") expect(exportToExcel).toHaveBeenCalledOnce();
+        if (exportType === "PDF") expect(exportToPDF).toHaveBeenCalledOnce();
+        if (exportType === "Print") expect(printMock).toHaveBeenCalledOnce();
+      });
+
+      const snapshotRows = [...initialRows].reverse();
+      const expectedNumbers = snapshotRows.map(change =>
+        change.id === initialRows[100].id ? "MOV-000" : change.changeNumber,
+      );
+      let exportedNumbers: string[];
+      let exportedTitles: string[];
+      if (exportType === "Excel") {
+        const rows = vi.mocked(exportToExcel).mock.calls[0][0];
+        exportedNumbers = rows.map(change => change.changeNumber);
+        exportedTitles = rows.map(change => change.title);
+      } else if (exportType === "PDF") {
+        const [rows, headers] = vi.mocked(exportToPDF).mock.calls[0];
+        const numberIndex = headers.indexOf("Change #");
+        const titleIndex = headers.indexOf("Title");
+        expect(numberIndex).toBeGreaterThanOrEqual(0);
+        expect(titleIndex).toBeGreaterThanOrEqual(0);
+        exportedNumbers = rows.map(row => row[numberIndex]);
+        exportedTitles = rows.map(row => row[titleIndex]);
+      } else {
+        const table = within(screen.getByRole("table"));
+        const headers = table.getAllByRole("columnheader").map(header => header.textContent?.trim());
+        const numberIndex = headers.indexOf("Change #");
+        const titleIndex = headers.indexOf("Title");
+        expect(numberIndex).toBeGreaterThanOrEqual(0);
+        expect(titleIndex).toBeGreaterThanOrEqual(0);
+        const rows = table.getAllByRole("row").slice(1);
+        exportedNumbers = rows.map(row => within(row).getAllByRole("cell")[numberIndex].textContent?.trim() ?? "");
+        exportedTitles = rows.map(row => within(row).getAllByRole("cell")[titleIndex].textContent?.trim() ?? "");
       }
-      return change;
-    });
-    releasePageTwo();
 
-    await waitFor(() => expect(exportToExcel).toHaveBeenCalledOnce());
-    const exportedNumbers = vi.mocked(exportToExcel).mock.calls[0][0].map(change => change.changeNumber);
-    const snapshotRows = [...initialRows].reverse();
-    const expectedNumbers = snapshotRows.map(change =>
-      change.id === initialRows[100].id ? "MOV-000" : change.changeNumber,
-    );
-    expect(exportedNumbers).toHaveLength(initialRows.length);
-    expect(new Set(exportedNumbers).size).toBe(initialRows.length);
-    expect(new Set(exportedNumbers)).toEqual(new Set(expectedNumbers));
-    expect(exportedNumbers).not.toContain(initiallyNonMatching.changeNumber);
-    expect(vi.mocked(exportToExcel).mock.calls[0][0].map(change => change.title))
-      .toEqual(snapshotRows.map(change => change.title));
-    expect(exportedNumbers[initialRows.length - 1 - 100]).toBe("MOV-000");
-    expect(vi.mocked(exportToExcel).mock.calls[0][0].find(change =>
-      change.changeNumber === initialRows[0].changeNumber,
-    )?.status).toBe("draft");
+      expect(exportedNumbers).toHaveLength(initialRows.length);
+      expect(new Set(exportedNumbers).size).toBe(initialRows.length);
+      expect(new Set(exportedNumbers)).toEqual(new Set(expectedNumbers));
+      expect(exportedNumbers).not.toContain(initiallyNonMatching.changeNumber);
+      expect(exportedTitles).toEqual(snapshotRows.map(change => change.title));
+      expect(exportedNumbers[initialRows.length - 1 - 100]).toBe("MOV-000");
+      if (exportType === "Excel") {
+        expect(vi.mocked(exportToExcel).mock.calls[0][0].find(change =>
+          change.changeNumber === initialRows[0].changeNumber,
+        )?.status).toBe("draft");
+      }
   }, 15_000);
 
   it.each(["Excel", "PDF", "Print"])("keeps the captured filters and matching rows when controls change during %s export", async exportType => {
