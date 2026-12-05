@@ -18,6 +18,49 @@ const change = (id: string, scheduledStart: string, scheduledEnd: string) => ({
   risk: null,
 });
 
+const daylightSavingCases = [
+  {
+    zone: "America/New_York",
+    transition: "spring-forward",
+    scheduledStart: "2026-03-08T04:30:00.000Z",
+    scheduledEnd: "2026-03-08T07:30:00.000Z",
+    transitionWindowStart: "2026-03-08T06:55:00.000Z",
+    transitionWindowEnd: "2026-03-08T07:05:00.000Z",
+    localStartDate: "2026-03-07",
+    localEndDate: "2026-03-08",
+  },
+  {
+    zone: "America/New_York",
+    transition: "fall-back",
+    scheduledStart: "2026-11-01T03:30:00.000Z",
+    scheduledEnd: "2026-11-01T07:30:00.000Z",
+    transitionWindowStart: "2026-11-01T05:55:00.000Z",
+    transitionWindowEnd: "2026-11-01T06:05:00.000Z",
+    localStartDate: "2026-10-31",
+    localEndDate: "2026-11-01",
+  },
+  {
+    zone: "Europe/Berlin",
+    transition: "spring-forward",
+    scheduledStart: "2026-03-28T22:30:00.000Z",
+    scheduledEnd: "2026-03-29T02:30:00.000Z",
+    transitionWindowStart: "2026-03-29T00:55:00.000Z",
+    transitionWindowEnd: "2026-03-29T01:05:00.000Z",
+    localStartDate: "2026-03-28",
+    localEndDate: "2026-03-29",
+  },
+  {
+    zone: "Europe/Berlin",
+    transition: "fall-back",
+    scheduledStart: "2026-10-24T21:30:00.000Z",
+    scheduledEnd: "2026-10-25T02:30:00.000Z",
+    transitionWindowStart: "2026-10-25T00:55:00.000Z",
+    transitionWindowEnd: "2026-10-25T01:05:00.000Z",
+    localStartDate: "2026-10-24",
+    localEndDate: "2026-10-25",
+  },
+] as const;
+
 describe("change calendar conflict detection", () => {
   it("flags intersecting timed change windows, including windows crossing midnight", () => {
     expect(changeWindowsOverlap(
@@ -64,6 +107,81 @@ describe("change calendar conflict detection", () => {
       change("CHG-1", "2026-12-31T23:30:00.000Z", "2027-01-01T00:30:00.000Z"),
       timeZone,
     )).toEqual({ startDate, endDate });
+  });
+
+  it.each(daylightSavingCases)(
+    "preserves local date ranges and blackout conflicts during $zone $transition",
+    ({
+      zone,
+      scheduledStart,
+      scheduledEnd,
+      transitionWindowStart,
+      transitionWindowEnd,
+      localStartDate,
+      localEndDate,
+    }) => {
+      const scheduledChange = change("CHG-DST", scheduledStart, scheduledEnd);
+      const changeAcrossTransition = change("CHG-DST-OVERLAP", transitionWindowStart, transitionWindowEnd);
+      const dayAfterEnd = new Date(`${localEndDate}T00:00:00.000Z`);
+      dayAfterEnd.setUTCDate(dayAfterEnd.getUTCDate() + 1);
+      const dayAfterEndDate = dayAfterEnd.toISOString().slice(0, 10);
+
+      expect(changeCalendarDateRange(scheduledChange, zone)).toEqual({
+        startDate: localStartDate,
+        endDate: localEndDate,
+      });
+      expect(blackoutOverlapsChange(
+        scheduledChange,
+        { startDate: localStartDate, endDate: localStartDate },
+        zone,
+      )).toBe(true);
+      expect(blackoutOverlapsChange(
+        scheduledChange,
+        { startDate: localEndDate, endDate: localEndDate },
+        zone,
+      )).toBe(true);
+      expect(blackoutOverlapsChange(
+        scheduledChange,
+        { startDate: dayAfterEndDate, endDate: dayAfterEndDate },
+        zone,
+      )).toBe(false);
+      expect(getCalendarCollisionIds([scheduledChange, changeAcrossTransition], [], zone)).toEqual(
+        new Set(["CHG-DST", "CHG-DST-OVERLAP"]),
+      );
+      expect(getCalendarCollisionIds(
+        [scheduledChange],
+        [{ startDate: localEndDate, endDate: localEndDate }],
+        zone,
+      )).toEqual(new Set(["CHG-DST"]));
+    },
+  );
+
+  it("does not mark separate occurrences of the repeated fall-back hour as a timed collision", () => {
+    const firstOccurrence = change(
+      "CHG-EDT",
+      "2026-11-01T05:15:00.000Z",
+      "2026-11-01T05:45:00.000Z",
+    );
+    const secondOccurrence = change(
+      "CHG-EST",
+      "2026-11-01T06:15:00.000Z",
+      "2026-11-01T06:45:00.000Z",
+    );
+
+    expect(changeCalendarDateRange(firstOccurrence, "America/New_York")).toEqual({
+      startDate: "2026-11-01",
+      endDate: "2026-11-01",
+    });
+    expect(changeCalendarDateRange(secondOccurrence, "America/New_York")).toEqual({
+      startDate: "2026-11-01",
+      endDate: "2026-11-01",
+    });
+    expect(changeWindowsOverlap(firstOccurrence, secondOccurrence)).toBe(false);
+    expect(getCalendarCollisionIds(
+      [firstOccurrence, secondOccurrence],
+      [],
+      "America/New_York",
+    )).toEqual(new Set());
   });
 
   it("keeps local-midnight entries on both viewer days when their UTC dates differ", () => {
