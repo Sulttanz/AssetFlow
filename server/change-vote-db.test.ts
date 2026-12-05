@@ -7046,7 +7046,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
   );
 
   it.each(["removal", "assignment"] as const)(
-    "does not reopen a removed CAB assignment when %s reaches the database first",
+    "keeps removed CAB history consistent when %s gets the change lock first",
     async first => {
       const managerId = randomUUID();
       const approverId = randomUUID();
@@ -7067,52 +7067,80 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         approverLabel: "CAB Approver", decision: "pending",
       });
 
-      let operationCount = 0;
-      let releaseOperations!: () => void;
-      const bothOperationsStarted = new Promise<void>(resolve => { releaseOperations = resolve; });
-      const waitForBothOperations = async () => {
-        if (++operationCount === 2) releaseOperations();
-        await bothOperationsStarted;
+      const blocker = await appPool.connect();
+      let transactionOpen = false;
+      let assignmentPromise: Promise<Response> | undefined;
+      let removalPromise: Promise<Response> | undefined;
+      let blockerPid = 0;
+      const waitForLockWaiters = async (expected: number) => {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const result = await appPool.query<{ waiting: number }>(`
+            WITH RECURSIVE blocked_chain(pid) AS (
+              SELECT activity.pid
+              FROM pg_stat_activity AS activity
+              WHERE $1 = ANY(pg_blocking_pids(activity.pid))
+                AND activity.wait_event_type = 'Lock'
+                AND activity.state = 'active'
+                AND activity.query ILIKE '%FOR UPDATE%'
+                AND activity.query ILIKE '%"changes"%'
+              UNION
+              SELECT activity.pid
+              FROM pg_stat_activity AS activity
+              JOIN blocked_chain AS upstream
+                ON upstream.pid = ANY(pg_blocking_pids(activity.pid))
+              WHERE activity.wait_event_type = 'Lock'
+                AND activity.state = 'active'
+                AND activity.query ILIKE '%FOR UPDATE%'
+                AND activity.query ILIKE '%"changes"%'
+            )
+            SELECT COUNT(*)::int AS waiting
+            FROM blocked_chain
+          `, [blockerPid]);
+          if ((result.rows[0]?.waiting ?? 0) >= expected) return;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        throw new Error(`Expected ${expected} CAB operation(s) waiting on the change row lock`);
       };
-      let releaseFirst!: () => void;
-      const firstCommitted = new Promise<void>(resolve => { releaseFirst = resolve; });
-      const originalAssignment = storage.createChangeApproval.bind(storage);
-      const originalRemove = storage.removeChangeApproval.bind(storage);
       const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
-      const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
-      const assignmentSpy = vi.spyOn(storage, "createChangeApproval").mockImplementation(async (...args) => {
-        await waitForBothOperations();
-        if (first === "removal") await firstCommitted;
-        try {
-          return await originalAssignment(...args);
-        } finally {
-          if (first === "assignment") releaseFirst();
-        }
-      });
-      const removeSpy = vi.spyOn(storage, "removeChangeApproval").mockImplementation(async (...args) => {
-        await waitForBothOperations();
-        if (first === "assignment") await firstCommitted;
-        try {
-          return await originalRemove(...args);
-        } finally {
-          if (first === "removal") releaseFirst();
-        }
-      });
 
       try {
-        const [assignment, removal] = await Promise.all([
-          fetch(`${baseUrl}/api/changes/${changeId}/approvals`, {
-            method: "POST",
-            headers: { "content-type": "application/json", "x-test-user": managerId },
-            body: JSON.stringify({ approverId }),
-          }),
-          fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
-            method: "DELETE",
-            headers: { "x-test-user": managerId },
-          }),
-        ]);
+        await blocker.query("BEGIN");
+        transactionOpen = true;
+        const { rows: blockerRows } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+        blockerPid = blockerRows[0]?.pid ?? 0;
+        if (!blockerPid) throw new Error("Could not identify the CAB lock blocker connection");
+        const lockedRow = await blocker.query(
+          'SELECT id FROM "changes" WHERE id = $1 FOR UPDATE',
+          [changeId],
+        );
+        expect(lockedRow.rowCount).toBe(1);
 
-        expect(operationCount).toBe(2);
+        const startAssignment = () => fetch(`${baseUrl}/api/changes/${changeId}/approvals`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-test-user": managerId },
+          body: JSON.stringify({ approverId }),
+        });
+        const startRemoval = () => fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
+          method: "DELETE",
+          headers: { "x-test-user": managerId },
+        });
+        // Queue the first request at PostgreSQL's real parent-row lock before
+        // starting the second, then let the database decide both outcomes.
+        if (first === "removal") {
+          removalPromise = startRemoval();
+          await waitForLockWaiters(1);
+          assignmentPromise = startAssignment();
+        } else {
+          assignmentPromise = startAssignment();
+          await waitForLockWaiters(1);
+          removalPromise = startRemoval();
+        }
+        await waitForLockWaiters(2);
+        await blocker.query("COMMIT");
+        transactionOpen = false;
+
+        const [assignment, removal] = await Promise.all([assignmentPromise!, removalPromise!]);
         expect(assignment.status).toBe(409);
         expect(removal.status).toBe(200);
         const expectedAssignmentCode = first === "removal" ? "CAB_APPROVER_REMOVED" : "CAB_APPROVER_DUPLICATE";
@@ -7132,10 +7160,13 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         expect(history[0].removedAt).toBeInstanceOf(Date);
         expect(await storage.getChangeApprovals(changeId)).toEqual([]);
       } finally {
-        assignmentSpy.mockRestore();
-        removeSpy.mockRestore();
+        if (transactionOpen) await blocker.query("ROLLBACK");
+        blocker.release();
+        await Promise.allSettled([
+          ...(assignmentPromise ? [assignmentPromise] : []),
+          ...(removalPromise ? [removalPromise] : []),
+        ]);
         permissionSpy.mockRestore();
-        auditSpy.mockRestore();
       }
     },
     15_000,
