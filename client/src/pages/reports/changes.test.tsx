@@ -128,6 +128,7 @@ describe("change report page", () => {
   let savedPageSizes: Map<string, unknown>;
   let pageSizePatchGate: Promise<void> | null;
   let onPageSizePatchStarted: (() => void) | null;
+  let failPageSizePatchCount: number;
 
   beforeEach(() => {
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -145,6 +146,7 @@ describe("change report page", () => {
     savedPageSizes = new Map();
     pageSizePatchGate = null;
     onPageSizePatchStarted = null;
+    failPageSizePatchCount = 0;
     vi.mocked(exportToExcel).mockClear();
     vi.mocked(exportToPDF).mockClear();
     vi.mocked(exportLargeChangeReport).mockReset().mockResolvedValue(0);
@@ -173,6 +175,15 @@ describe("change report page", () => {
           if (pageSizePatchGate) {
             onPageSizePatchStarted?.();
             await pageSizePatchGate;
+          }
+          if (failPageSizePatchCount > 0) {
+            failPageSizePatchCount -= 1;
+            return {
+              ok: false,
+              status: 503,
+              json: async () => ({ message: "Preferences are temporarily unavailable." }),
+              text: async (): Promise<string> => "Preferences are temporarily unavailable.",
+            };
           }
           const inputPreference = JSON.parse(String(init?.body));
           savedPageSizes.set(userId, inputPreference.changeReportPageSize);
@@ -477,6 +488,33 @@ describe("change report page", () => {
 
     expect(await screen.findByText("Page 1 of 3")).toBeTruthy();
     expect(requests.some(url => new URL(url, "http://report.test").searchParams.get("pageSize") === "25")).toBe(true);
+  });
+
+  it("keeps the report usable and retries the latest selected page size after a save failure", async () => {
+    const user = userEvent.setup();
+    failPageSizePatchCount = 2;
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    const pageSizeSelect = screen.getByRole("combobox", { name: "Rows per page" });
+    await user.click(pageSizeSelect);
+    await user.click(screen.getByRole("option", { name: "25" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+
+    await user.click(pageSizeSelect);
+    await user.click(screen.getByRole("option", { name: "100" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(pageSizeSelect.textContent).toContain("100");
+    expect(await screen.findByText("Page 1 of 1")).toBeTruthy();
+    expect(screen.getByText("Mixed CAB decisions")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Retry save" }));
+    await waitFor(() => expect(savedPageSizes.get("viewer-1")).toBe(100));
+    expect(screen.queryByRole("alert")).toBeNull();
+    const savedPageSizeRequests = vi.mocked(fetch).mock.calls
+      .filter(([, init]) => init?.method === "PATCH")
+      .map(([, init]) => JSON.parse(String(init?.body)).changeReportPageSize);
+    expect(savedPageSizeRequests).toEqual([25, 100, 100]);
   });
 
   it.each([10, 75, "invalid"])("uses the default page size for an unsupported account value: %s", async (savedValue) => {

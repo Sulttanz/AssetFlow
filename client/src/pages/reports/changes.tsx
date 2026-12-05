@@ -182,9 +182,12 @@ export default function ChangesReport() {
   const [scheduledStartTo, setScheduledStartTo] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(() => getLegacySavedPageSize(user?.id));
+  const [pageSizeSaveErrorUserId, setPageSizeSaveErrorUserId] = useState<string | null>(null);
   const pageSizeSaveQueue = useRef(Promise.resolve());
   const activePageSizeUserId = useRef(user?.id);
   activePageSizeUserId.current = user?.id;
+  const latestPageSizePreference = useRef({ userId: user?.id, pageSize });
+  latestPageSizePreference.current = { userId: user?.id, pageSize };
   const migratedLegacyPreferenceUser = useRef<string | null>(null);
   const [exportFieldPreference, setExportFieldPreference] = useState(() => ({
     userId: user?.id,
@@ -276,15 +279,14 @@ export default function ChangesReport() {
           && current?.changeReportPageSize !== result.changeReportPageSize) return current;
         return { ...current, changeReportPageSize: result.changeReportPageSize };
       });
+      if (latestPageSizePreference.current.userId === variables.userId
+        && latestPageSizePreference.current.pageSize === variables.pageSize) {
+        setPageSizeSaveErrorUserId(current => current === variables.userId ? null : current);
+      }
     },
     onError: (_error, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/profile/preferences", variables.userId] });
       if (activePageSizeUserId.current !== variables.userId) return;
-      toast({
-        title: "Could not save page size",
-        description: "Your choice could not be saved to your account. It may reset when you reopen the report.",
-        variant: "destructive",
-      });
+      setPageSizeSaveErrorUserId(variables.userId);
     },
   });
   const createLayout = useMutation({
@@ -387,6 +389,7 @@ export default function ChangesReport() {
     if (!user?.id) {
       setPageSize(DEFAULT_PAGE_SIZE);
       setPage(1);
+      setPageSizeSaveErrorUserId(null);
       return;
     }
     if (!pageSizePreferenceQuery.isFetched) return;
@@ -407,11 +410,13 @@ export default function ChangesReport() {
     setPageSize(legacyPageSize);
     if (legacyPageSize !== DEFAULT_PAGE_SIZE && migratedLegacyPreferenceUser.current !== user.id) {
       migratedLegacyPreferenceUser.current = user.id;
+      latestPageSizePreference.current = { userId: user.id, pageSize: legacyPageSize };
       savePageSizePreference.mutate({ userId: user.id, pageSize: legacyPageSize });
     }
   }, [pageSizePreferenceQuery.data, pageSizePreferenceQuery.isError, pageSizePreferenceQuery.isFetched, user?.id]);
 
   useEffect(() => {
+    setPageSizeSaveErrorUserId(null);
     setSelectedLayoutId("none");
     setLayoutName("");
     setLayoutError("");
@@ -449,9 +454,15 @@ export default function ChangesReport() {
     return () => clearTimeout(timer);
   }, [search, debouncedSearch]);
 
-  const activePageSize = pageSizePreferenceQuery.isError
-    ? DEFAULT_PAGE_SIZE
+  const pageSizeSaveFailed = Boolean(user?.id && pageSizeSaveErrorUserId === user.id);
+  const activePageSize = pageSizeSaveFailed || pageSizePreferenceQuery.isError
+    ? pageSize
     : normalizePageSize(pageSizePreferenceQuery.data?.changeReportPageSize) ?? pageSize;
+  const retryPageSizeSave = () => {
+    const latest = latestPageSizePreference.current;
+    if (!user?.id || latest.userId !== user.id) return;
+    savePageSizePreference.mutate({ userId: user.id, pageSize: latest.pageSize });
+  };
   const { data: report, isLoading, isFetching, isError } = useQuery<ChangeReportPage>({
     queryKey: ["/api/reports/changes", page, activePageSize, debouncedSearch, statusFilter, typeFilter, riskFilter, scheduledStartFrom, scheduledStartTo],
     enabled: !user?.id || pageSizePreferenceQuery.isFetched,
@@ -1179,6 +1190,7 @@ export default function ChangesReport() {
                 if (!PAGE_SIZE_OPTIONS.includes(nextPageSize as typeof PAGE_SIZE_OPTIONS[number])) return;
                 setPageSize(nextPageSize);
                 if (user?.id) {
+                  latestPageSizePreference.current = { userId: user.id, pageSize: nextPageSize };
                   queryClient.setQueryData(pageSizePreferenceKey, (current: { changeReportPageSize?: unknown } | undefined) => ({
                     ...current,
                     changeReportPageSize: nextPageSize,
@@ -1195,6 +1207,19 @@ export default function ChangesReport() {
                 </SelectContent>
               </Select>
             </div>
+            {pageSizeSaveFailed && (
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive" role="alert" aria-live="assertive">
+                <span>Your selected page size is still in use, but could not be saved to your account.</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={savePageSizePreference.isPending}
+                  onClick={retryPageSizeSave}
+                >
+                  {savePageSizePreference.isPending ? "Saving…" : "Retry save"}
+                </Button>
+              </div>
+            )}
             {(search || statusFilter !== "all" || typeFilter !== "all" || riskFilter !== "all" || scheduledStartFrom || scheduledStartTo) && (
               <Button variant="ghost" size="sm" onClick={() => { setSearch(""); setDebouncedSearch(""); setStatusFilter("all"); setTypeFilter("all"); setRiskFilter("all"); setScheduledStartFrom(""); setScheduledStartTo(""); setPage(1); }}>
                 Clear filters
