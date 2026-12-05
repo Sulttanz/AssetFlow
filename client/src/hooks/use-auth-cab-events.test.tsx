@@ -98,6 +98,12 @@ async function flushAsyncWork() {
   });
 }
 
+function dispatchPageShow(persisted: boolean) {
+  const event = new Event("pageshow");
+  Object.defineProperty(event, "persisted", { value: persisted });
+  act(() => window.dispatchEvent(event));
+}
+
 afterEach(() => {
   cleanup();
   queryClient.clear();
@@ -897,6 +903,68 @@ it("deduplicates session checks when focus and visibility return together", asyn
   expect(queryClient.getQueryData(["/api/private"])).toEqual({ secret: "private page data" });
   expect(screen.getByText("private page data")).toBeTruthy();
   expect(screen.queryByText("Sign-in page")).toBeNull();
+});
+
+it("rechecks a valid session when browser history restores a protected page", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  const fetchSession = vi.fn().mockResolvedValue(
+    response(200, { id: "alice", isActive: true, username: "alice" }),
+  );
+  vi.stubGlobal("fetch", fetchSession);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "private page data" });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <ProtectedRoute path="/" component={PrivatePage} />
+        <Route path="/auth"><div>Sign-in page</div></Route>
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText("private page data")).toBeTruthy();
+
+  dispatchPageShow(false);
+  expect(fetchSession).not.toHaveBeenCalled();
+  dispatchPageShow(true);
+
+  await waitFor(() => expect(fetchSession).toHaveBeenCalledWith("/api/user", { credentials: "include" }));
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(queryClient.getQueryData(["/api/user"])).toEqual({
+    id: "alice",
+    isActive: true,
+    username: "alice",
+  });
+  expect(queryClient.getQueryData(["/api/private"])).toEqual({ secret: "private page data" });
+  expect(screen.getByText("private page data")).toBeTruthy();
+  expect(screen.queryByText("Sign-in page")).toBeNull();
+});
+
+it("clears a revoked session when browser history restores a protected page", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  const fetchSession = vi.fn().mockResolvedValue(response(401));
+  vi.stubGlobal("fetch", fetchSession);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "private page data" });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <ProtectedRoute path="/" component={PrivatePage} />
+        <Route path="/auth"><div>Sign-in page</div></Route>
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText("private page data")).toBeTruthy();
+  dispatchPageShow(true);
+
+  await waitFor(() => {
+    expect(fetchSession).toHaveBeenCalledWith("/api/user", { credentials: "include" });
+    expect(queryClient.getQueryData(["/api/user"])).toBeNull();
+    expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+    expect(screen.queryByText("private page data")).toBeNull();
+    expect(screen.getByText("Sign-in page")).toBeTruthy();
+  });
 });
 
 it.each([

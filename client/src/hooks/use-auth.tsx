@@ -70,15 +70,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") checkSession();
     };
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) checkSession();
+    };
 
     const interval = setInterval(checkSession, AUTH_SESSION_RECHECK_INTERVAL_MS);
     window.addEventListener("focus", checkSession);
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pageshow", handlePageShow);
 
     return () => {
       clearInterval(interval);
       window.removeEventListener("focus", checkSession);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pageshow", handlePageShow);
     };
   }, [user?.id]);
 
