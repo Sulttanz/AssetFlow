@@ -1438,30 +1438,66 @@ describe("change report page", () => {
     });
   });
 
-  it.each(["Excel", "PDF", "Print"])("shows a retry after a failed batch for %s export", async (exportType) => {
+  it.each(["Excel", "PDF", "Print"])("retries %s with the original filters after controls change", async (exportType) => {
     const user = userEvent.setup();
-    reportRows = Array.from({ length: 251 }, (_, index) => ({
+    const capturedRows = Array.from({ length: 251 }, (_, index) => ({
       id: `retry-change-${index + 1}`,
       changeNumber: `RETRY-${index + 1}`,
-      title: `Retry change ${index + 1}`,
-      type: "normal",
+      title: `Retry cohort row ${index + 1}`,
+      type: "emergency",
       status: "completed",
       priority: "medium",
-      risk: "low",
-      createdAt: "2026-10-01T00:00:00.000Z",
+      risk: "high",
+      createdAt: "2026-10-02T00:00:00.000Z",
+      scheduledStart: "2026-10-02T00:00:00.000Z",
       approvals: [],
       removedApprovals: [],
     }));
+    const editedControlsOnlyRow = {
+      ...capturedRows[0],
+      id: "edited-controls-only",
+      changeNumber: "EDIT-001",
+      title: "Edited controls only row",
+      type: "normal",
+      status: "draft",
+      risk: "low",
+      scheduledStart: "2026-12-01T00:00:00.000Z",
+    };
+    reportRows = [...capturedRows, editedControlsOnlyRow];
     failExportPage = 2;
 
     render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Retry cohort row 1")).toBeTruthy();
     const searchInput = screen.getByPlaceholderText("Search change #, title...");
-    await user.type(searchInput, "Retry change");
-    expect(await screen.findByText("Retry change 1")).toBeTruthy();
+    fireEvent.change(searchInput, { target: { value: "Retry cohort" } });
+    const filterSelects = () => screen.getAllByRole("combobox").filter(element =>
+      element.getAttribute("aria-label") !== "Appearance"
+      && element.getAttribute("aria-label") !== "Rows per page",
+    );
+    const chooseFilter = async (index: number, option: string) => {
+      await user.click(filterSelects()[index]);
+      await user.click(screen.getByRole("option", { name: option }));
+    };
+    await chooseFilter(0, "Completed");
+    await chooseFilter(1, "Emergency");
+    await chooseFilter(2, "High");
+    fireEvent.change(screen.getByLabelText("Scheduled start from"), { target: { value: "2026-10-01" } });
+    fireEvent.change(screen.getByLabelText("Scheduled start through"), { target: { value: "2026-10-03" } });
+    const capturedQueryMatches = (url: string) => {
+      const params = new URL(url, "http://report.test").searchParams;
+      return params.get("search") === "Retry cohort"
+        && params.get("status") === "completed"
+        && params.get("type") === "emergency"
+        && params.get("risk") === "high"
+        && params.get("scheduledStartFrom") === "2026-10-01"
+        && params.get("scheduledStartTo") === "2026-10-03";
+    };
     await waitFor(() => {
-      expect(requests.some(url =>
-        new URL(url, "http://report.test").searchParams.get("search") === "Retry change",
-      )).toBe(true);
+      expect(requests.some(capturedQueryMatches)).toBe(true);
+      expect(screen.getByText((_, element) =>
+        element?.tagName === "P" && element.textContent?.includes("251 matching changes") === true,
+      )).toBeTruthy();
+      expect(queryClient.isFetching()).toBe(0);
     });
     requests = [];
 
@@ -1472,13 +1508,10 @@ describe("change report page", () => {
     expect(exportToExcel).not.toHaveBeenCalled();
     expect(exportToPDF).not.toHaveBeenCalled();
     expect(printMock).not.toHaveBeenCalled();
-    expect(requests.filter(url =>
-      new URL(url, "http://report.test").searchParams.has("exportChangeIds"),
-    )).toHaveLength(2);
     for (const url of requests) {
       const params = new URL(url, "http://report.test").searchParams;
       if (params.get("exportSnapshot") === "true") {
-        expect(params.get("search")).toBe("Retry change");
+        expect(capturedQueryMatches(url)).toBe(true);
       }
       if (params.has("exportChangeIds")) {
         expect(params.get("pageSize")).toBe("100");
@@ -1486,14 +1519,40 @@ describe("change report page", () => {
       }
     }
 
+    fireEvent.change(searchInput, { target: { value: "Edited controls only" } });
+    await chooseFilter(0, "Draft");
+    await chooseFilter(1, "Normal");
+    await chooseFilter(2, "Low");
+    fireEvent.change(screen.getByLabelText("Scheduled start from"), { target: { value: "2026-11-20" } });
+    fireEvent.change(screen.getByLabelText("Scheduled start through"), { target: { value: "2026-12-31" } });
+    expect(await screen.findByText("Edited controls only row")).toBeTruthy();
+    await waitFor(() => {
+      expect(requests.some(url => {
+        const params = new URL(url, "http://report.test").searchParams;
+        return params.get("search") === "Edited controls only"
+          && params.get("status") === "draft"
+          && params.get("type") === "normal"
+          && params.get("risk") === "low"
+          && params.get("scheduledStartFrom") === "2026-11-20"
+          && params.get("scheduledStartTo") === "2026-12-31";
+      })).toBe(true);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    const retryStartIndex = requests.length;
     failExportPage = null;
-    await user.click(within(errorNotice).getByRole("button", { name: `Retry ${exportType}` }));
+    await user.click(screen.getByRole("button", { name: `Retry ${exportType}` }));
     await waitFor(() => {
       if (exportType === "Excel") expect(exportToExcel).toHaveBeenCalled();
       if (exportType === "PDF") expect(exportToPDF).toHaveBeenCalled();
       if (exportType === "Print") expect(printMock).toHaveBeenCalled();
     });
     expect(screen.queryByRole("alert")).toBeNull();
+    const retrySnapshot = requests.slice(retryStartIndex).find(url =>
+      new URL(url, "http://report.test").searchParams.get("exportSnapshot") === "true",
+    );
+    expect(retrySnapshot).toBeTruthy();
+    expect(capturedQueryMatches(retrySnapshot!)).toBe(true);
     const retryRequests = requests.filter(url =>
       new URL(url, "http://report.test").searchParams.has("exportChangeIds"),
     );
@@ -1502,6 +1561,42 @@ describe("change report page", () => {
     )).toEqual(["1", "2", "1", "2", "3"]);
     for (const url of retryRequests.slice(2)) {
       expect(new URL(url, "http://report.test").searchParams.has("search")).toBe(false);
+    }
+
+    const retriedIds = retryRequests.slice(2).flatMap(url =>
+      new URL(url, "http://report.test").searchParams.get("exportChangeIds")?.split(",") ?? [],
+    );
+    expect(new Set(retriedIds)).toEqual(new Set(capturedRows.map(change => change.id)));
+    expect(retriedIds).not.toContain(editedControlsOnlyRow.id);
+    const expectedFilters = [
+      { label: "Search change #, title...", value: "Retry cohort" },
+      { label: "Status", value: "Completed" },
+      { label: "Type", value: "Emergency" },
+      { label: "Risk", value: "High" },
+      { label: "Scheduled start from", value: formatDate("2026-10-01") },
+      { label: "Scheduled start through", value: formatDate("2026-10-03") },
+    ];
+    const expectedTitles = capturedRows.map(change => change.title);
+    if (exportType === "Excel") {
+      const [rows, , , filters] = vi.mocked(exportToExcel).mock.calls[0];
+      expect(filters).toEqual(expectedFilters);
+      expect(new Set(rows.map(row => row.title))).toEqual(new Set(expectedTitles));
+    } else if (exportType === "PDF") {
+      const [rows, headers, , , , filters] = vi.mocked(exportToPDF).mock.calls[0];
+      expect(filters).toEqual(expectedFilters);
+      const titleIndex = headers.indexOf("Title");
+      expect(titleIndex).toBeGreaterThanOrEqual(0);
+      expect(new Set(rows.map(row => row[titleIndex]))).toEqual(new Set(expectedTitles));
+    } else {
+      expect(screen.getByText("Applied filters")).toBeTruthy();
+      expect(screen.getByText("Search change #, title...: Retry cohort")).toBeTruthy();
+      expect(screen.getByText("Status: Completed")).toBeTruthy();
+      expect(screen.getByText("Type: Emergency")).toBeTruthy();
+      expect(screen.getByText("Risk: High")).toBeTruthy();
+      expect(screen.getByText(`Scheduled start from: ${formatDate("2026-10-01")}`)).toBeTruthy();
+      expect(screen.getByText(`Scheduled start through: ${formatDate("2026-10-03")}`)).toBeTruthy();
+      expect(screen.getAllByText(/Retry cohort row \d+/)).toHaveLength(capturedRows.length);
+      expect(screen.queryByText("Edited controls only row")).toBeNull();
     }
   });
 
