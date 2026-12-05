@@ -226,63 +226,78 @@ describe("CAB alert storage query", () => {
       isolatedUrl.searchParams.set("options", `-c search_path=${schema}`);
       plannerPool = new Pool({ connectionString: isolatedUrl.toString() });
 
-      await plannerPool.query(`
-        CREATE TABLE changes (
-          id varchar PRIMARY KEY,
-          change_number text NOT NULL,
-          title text NOT NULL,
-          type text NOT NULL,
-          created_at timestamp NOT NULL
+      const plannerClient = await plannerPool.connect();
+      try {
+        const schemaResult = await plannerClient.query<{ active_schema: string | null }>(
+          "SELECT current_schema() AS active_schema",
         );
-        CREATE TABLE change_approvals (
-          id varchar PRIMARY KEY,
-          change_id varchar NOT NULL,
-          approver_id varchar,
-          decision text,
-          removed_at timestamp
-        )
-      `);
+        const activeSchema = schemaResult.rows[0]?.active_schema;
+        if (activeSchema !== schema) {
+          throw new Error(
+            `CAB alert planner test expected schema "${schema}", but the connection uses "${activeSchema ?? "NULL"}"`,
+          );
+        }
 
-      const indexMigration = await readFile(
-        new URL("../migrations/20261004_cab_pending_approver_lookup_idx.sql", import.meta.url),
-        "utf8",
-      );
-      await plannerPool.query(indexMigration);
+        await plannerClient.query(`
+          CREATE TABLE changes (
+            id varchar PRIMARY KEY,
+            change_number text NOT NULL,
+            title text NOT NULL,
+            type text NOT NULL,
+            created_at timestamp NOT NULL
+          );
+          CREATE TABLE change_approvals (
+            id varchar PRIMARY KEY,
+            change_id varchar NOT NULL,
+            approver_id varchar,
+            decision text,
+            removed_at timestamp
+          )
+        `);
 
-      // Model a large approval history: multiple votes per change, many
-      // approvers, completed and removed assignments, plus legacy NULL votes.
-      await plannerPool.query(`
-        INSERT INTO changes (id, change_number, title, type, created_at)
-        SELECT
-          'change-' || change_id,
-          'CHG-' || lpad(change_id::text, 6, '0'),
-          'Historical CAB change ' || change_id,
-          CASE WHEN change_id % 7 = 0 THEN 'emergency' ELSE 'normal' END,
-          now() - (change_id || ' minutes')::interval
-        FROM generate_series(1, 15000) AS change_rows(change_id);
+        const indexMigration = await readFile(
+          new URL("../migrations/20261004_cab_pending_approver_lookup_idx.sql", import.meta.url),
+          "utf8",
+        );
+        await plannerClient.query(indexMigration);
 
-        INSERT INTO change_approvals (id, change_id, approver_id, decision, removed_at)
-        SELECT
-          'approval-' || approval_no,
-          'change-' || (((approval_no - 1) / 4) + 1),
-          CASE
-            WHEN approval_no <= 3 THEN 'selective-target'
-            ELSE 'reviewer-' || (approval_no % 256)
-          END,
-          CASE
-            WHEN approval_no = 2 THEN NULL
-            WHEN approval_no <= 3 THEN 'pending'
-            WHEN approval_no % 5 = 0 THEN 'pending'
-            WHEN approval_no % 5 = 1 THEN NULL
-            WHEN approval_no % 2 = 0 THEN 'approved'
-            ELSE 'rejected'
-          END,
-          CASE WHEN approval_no % 19 = 0 THEN now() ELSE NULL END
-        FROM generate_series(1, 60000) AS approval_rows(approval_no);
+        // Model a large approval history: multiple votes per change, many
+        // approvers, completed and removed assignments, plus legacy NULL votes.
+        await plannerClient.query(`
+          INSERT INTO changes (id, change_number, title, type, created_at)
+          SELECT
+            'change-' || change_id,
+            'CHG-' || lpad(change_id::text, 6, '0'),
+            'Historical CAB change ' || change_id,
+            CASE WHEN change_id % 7 = 0 THEN 'emergency' ELSE 'normal' END,
+            now() - (change_id || ' minutes')::interval
+          FROM generate_series(1, 15000) AS change_rows(change_id);
 
-        ANALYZE changes;
-        ANALYZE change_approvals
-      `);
+          INSERT INTO change_approvals (id, change_id, approver_id, decision, removed_at)
+          SELECT
+            'approval-' || approval_no,
+            'change-' || (((approval_no - 1) / 4) + 1),
+            CASE
+              WHEN approval_no <= 3 THEN 'selective-target'
+              ELSE 'reviewer-' || (approval_no % 256)
+            END,
+            CASE
+              WHEN approval_no = 2 THEN NULL
+              WHEN approval_no <= 3 THEN 'pending'
+              WHEN approval_no % 5 = 0 THEN 'pending'
+              WHEN approval_no % 5 = 1 THEN NULL
+              WHEN approval_no % 2 = 0 THEN 'approved'
+              ELSE 'rejected'
+            END,
+            CASE WHEN approval_no % 19 = 0 THEN now() ELSE NULL END
+          FROM generate_series(1, 60000) AS approval_rows(approval_no);
+
+          ANALYZE changes;
+          ANALYZE change_approvals
+        `);
+      } finally {
+        plannerClient.release();
+      }
     });
 
     afterAll(async () => {
