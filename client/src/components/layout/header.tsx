@@ -15,13 +15,14 @@ import { useModules } from "@/hooks/use-modules";
 import { useLanguage } from "@/hooks/use-language";
 
 interface Alert {
-  type: "warranty" | "maintenance" | "budget" | "license" | "ticket" | "cab" | "service_contract" | "incident_sla" | "project_risk_review" | "change_blackout";
+  type: "warranty" | "maintenance" | "budget" | "license" | "ticket" | "cab" | "service_contract" | "incident_sla" | "project_risk_review" | "change_blackout" | "account_security";
   message: string;
   severity: "critical" | "warning" | "info" | "high" | "medium" | "low";
   assetId?: number;
   budgetId?: number;
   ticketId?: string;
   changeId?: string;
+  notificationId?: string;
   link?: string;
 }
 
@@ -50,6 +51,7 @@ const alertIcons: Record<string, React.ComponentType<{ className?: string }>> = 
   incident_sla: AlertTriangle,
   project_risk_review: Shield,
   change_blackout: CalendarDays,
+  account_security: Shield,
 };
 
 const severityColors: Record<string, string> = {
@@ -72,6 +74,7 @@ const alertNav: Record<string, string> = {
   incident_sla: "/incidents/tracker",
   project_risk_review: "/projects",
   change_blackout: "/changes/tracker",
+  account_security: "/users",
 };
 
 export default function Header({
@@ -98,11 +101,16 @@ export default function Header({
   const { data: allAlerts = [] } = useQuery<Alert[]>({
     queryKey: ["/api/alerts"],
     refetchInterval: 60_000,
-    enabled: assetEnabled || itsmEnabled || projectsEnabled,
+    // Account-security notices are core and must remain reachable without
+    // any optional business module enabled.
+    enabled: true,
   });
-  const alerts = allAlerts.filter(alert =>
-    alert.type === "project_risk_review" ? projectsEnabled :
-      ["ticket", "cab", "incident_sla", "change_blackout"].includes(alert.type) ? itsmEnabled : assetEnabled);
+  const alerts = allAlerts.filter(alert => {
+    if (alert.type === "account_security") return true;
+    if (alert.type === "project_risk_review") return projectsEnabled;
+    if (["ticket", "cab", "incident_sla", "change_blackout"].includes(alert.type)) return itsmEnabled;
+    return assetEnabled;
+  });
 
   const criticalCount = alerts.filter((a) => a.severity === "critical" || a.severity === "high").length;
   const badgeCount = alerts.length;
@@ -189,7 +197,7 @@ export default function Header({
                         <div className="px-4 py-2 bg-muted/50">
                           <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground flex items-center gap-1">
                             <Icon className="h-3 w-3" />
-                            {t(type === "project_risk_review" ? "Project Risk Reviews" : type === "warranty" ? "Warranty Expiring" : type === "maintenance" ? "Overdue Maintenance" : type === "budget" ? "Budget Alerts" : type === "ticket" ? "Ticket SLA Alerts" : type === "incident_sla" ? "Incident SLA Escalations" : type === "cab" ? "CAB Votes" : type === "change_blackout" ? "Change Blackout Alerts" : type === "service_contract" ? "Support Contract Renewals" : "License Alerts")}
+                            {t(type === "project_risk_review" ? "Project Risk Reviews" : type === "account_security" ? "Account Security Alerts" : type === "warranty" ? "Warranty Expiring" : type === "maintenance" ? "Overdue Maintenance" : type === "budget" ? "Budget Alerts" : type === "ticket" ? "Ticket SLA Alerts" : type === "incident_sla" ? "Incident SLA Escalations" : type === "cab" ? "CAB Votes" : type === "change_blackout" ? "Change Blackout Alerts" : type === "service_contract" ? "Support Contract Renewals" : "License Alerts")}
                           </span>
                         </div>
                         {items.map((alert, idx) => (

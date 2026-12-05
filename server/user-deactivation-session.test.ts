@@ -15,6 +15,9 @@ const authTestState = vi.hoisted(() => ({
   auditLogInsertError: null as Error | null,
   adminRecipients: ["admin"] as string[],
   notifications: [] as Array<Record<string, unknown>>,
+  moduleSettings: new Map<string, boolean>(),
+  notificationSelectCalls: 0,
+  accountSecuritySelectIndex: 0,
   auditLogs: [] as Array<Record<string, unknown>>,
   lookupGate: null as null | { username: string; entered: () => void; wait: Promise<void> },
   sessionSaveGate: null as null | { entered: () => void; wait: Promise<void>; saved: () => void },
@@ -64,6 +67,10 @@ const authTestState = vi.hoisted(() => ({
 vi.mock("./storage", () => ({
   storage: {
     getUser: vi.fn(async (id: string) => authTestState.users.get(id)),
+    getModuleSetting: vi.fn(async (moduleKey: string) => {
+      const enabled = authTestState.moduleSettings.get(moduleKey);
+      return enabled === undefined ? undefined : { moduleKey, enabled };
+    }),
     getUserByUsername: vi.fn(async (username: string) => {
       const user = Array.from(authTestState.users.values()).find(user => user.username === username);
       const gate = authTestState.lookupGate;
@@ -74,7 +81,15 @@ vi.mock("./storage", () => ({
       return user;
     }),
     getUserRoles: vi.fn(async () => []),
-    getUserPermissions: vi.fn(async () => ["user_update", "user_view"]),
+    getUserPermissions: vi.fn(async (userId: string) => userId === "admin"
+      ? ["system_admin", "user_update", "user_view"]
+      : ["user_update", "user_view"]),
+    getAssets: vi.fn(async () => []),
+    getMaintenanceSchedules: vi.fn(async () => []),
+    getBudgets: vi.fn(async () => []),
+    getTickets: vi.fn(async () => []),
+    getPendingCabAlertChanges: vi.fn(async () => []),
+    getDisabledCabAlertChanges: vi.fn(async () => []),
     getPermissions: vi.fn(async () => []),
     getRolesWithDetails: vi.fn(async () => []),
     createAuditLog: vi.fn(async (log: Record<string, unknown>) => {
@@ -95,6 +110,20 @@ vi.mock("./storage", () => ({
 
 vi.mock("./db", () => ({
   db: {
+    select: vi.fn(() => {
+      const selectIndex = authTestState.notificationSelectCalls++;
+      const query: any = {};
+      query.from = vi.fn(() => query);
+      query.where = vi.fn(() => query);
+      query.orderBy = vi.fn(() => query);
+      query.limit = vi.fn(async () => selectIndex === authTestState.accountSecuritySelectIndex
+        ? authTestState.notifications.filter(notification =>
+          notification.userId === "admin" &&
+          notification.type === "account_security" &&
+          notification.isRead !== true)
+        : []);
+      return query;
+    }),
     selectDistinct: vi.fn(() => {
       const query: any = {
         innerJoin: vi.fn(),
@@ -201,7 +230,6 @@ describe("user deactivation session revocation", () => {
   });
 
   beforeEach(() => {
-    loginAddressCounter = 1;
     authTestState.sessions.clear();
     authTestState.users.clear();
     authTestState.sessionDeleteError = null;
@@ -211,6 +239,9 @@ describe("user deactivation session revocation", () => {
     authTestState.auditLogInsertError = null;
     authTestState.adminRecipients = ["admin"];
     authTestState.notifications.length = 0;
+    authTestState.moduleSettings.clear();
+    authTestState.notificationSelectCalls = 0;
+    authTestState.accountSecuritySelectIndex = 0;
     authTestState.auditLogs.length = 0;
     authTestState.advisoryLocks.clear();
     authTestState.lookupGate = null;
@@ -449,6 +480,47 @@ describe("user deactivation session revocation", () => {
       errorLog.mockRestore();
     }
   });
+
+  it.each(["asset_management", "itsm"] as const)(
+    "returns account-security alerts to the active system administrator when %s is disabled",
+    async disabledModule => {
+      await signIn("target");
+      const adminSession = await signIn("admin");
+      authTestState.sessionDeleteError = new Error("Session store unavailable");
+      authTestState.moduleSettings.set("asset_management", disabledModule !== "asset_management");
+      authTestState.moduleSettings.set("itsm", disabledModule !== "itsm");
+      authTestState.moduleSettings.set("project_management", false);
+      // The one enabled optional module may issue its own notification query
+      // before the always-available account-security query.
+      authTestState.accountSecuritySelectIndex = 1;
+      const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      try {
+        const deactivation = await setAccountActive(adminSession, false);
+        expect(deactivation.status).toBe(500);
+        expect(authTestState.users.get("admin")?.isActive).toBe(true);
+        expect(authTestState.notifications).toContainEqual(expect.objectContaining({
+          userId: "admin",
+          type: "account_security",
+          title: "Account deactivation blocked",
+        }));
+
+        const alertsResponse = await fetch(`${baseUrl}/api/alerts`, {
+          headers: { cookie: adminSession },
+        });
+        expect(alertsResponse.status).toBe(200);
+        const alerts = await alertsResponse.json();
+        expect(alerts).toContainEqual(expect.objectContaining({
+          type: "account_security",
+          severity: "high",
+          title: "Account deactivation blocked",
+          link: "/users",
+        }));
+      } finally {
+        errorLog.mockRestore();
+      }
+    },
+  );
 
   it("keeps deactivation blocked and the response generic when failure auditing cannot be saved", async () => {
     const targetSession = await signIn("target");

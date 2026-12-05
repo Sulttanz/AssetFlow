@@ -70,6 +70,35 @@ describe("change blackout alerts", () => {
   });
 });
 
+describe("account security alerts", () => {
+  const alert = {
+    type: "account_security",
+    severity: "high",
+    title: "Account deactivation blocked",
+    message: "Deactivation of an account was blocked because its sessions could not be revoked.",
+    link: "/users",
+  };
+
+  it.each([
+    { name: "all optional modules are disabled", enabled: [] as string[] },
+    { name: "Asset Management is disabled", enabled: ["itsm"] },
+  ])("shows account-security notices when $name", ({ enabled }) => {
+    mocks.moduleEnabled.mockImplementation(key => enabled.includes(key));
+    mocks.query.mockReturnValue({ data: [alert] });
+
+    render(<Header title="Dashboard" />);
+
+    expect(mocks.query).toHaveBeenCalledWith(expect.objectContaining({
+      queryKey: ["/api/alerts"],
+      enabled: true,
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Notifications, 1 alerts" }));
+    expect(screen.getByText("Account Security Alerts")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: alert.message }));
+    expect(mocks.navigate).toHaveBeenCalledWith("/users");
+  });
+});
+
 describe("compact dashboard header", () => {
   it("places title, subtitle, timeframe controls and notification in one compact responsive panel", () => {
     render(
