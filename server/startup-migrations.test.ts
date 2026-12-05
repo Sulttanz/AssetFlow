@@ -546,6 +546,42 @@ describe("on-prem startup migrations", () => {
         );
       });
     });
+
+    it("rejects same-name CAB lease indexes with incorrect columns or order", async () => {
+      const malformedIndexes = [
+        {
+          indexName: "cab_stream_leases_user_expiry_idx",
+          expectedColumns: "user_id, expires_at",
+          wrongIndex: "CREATE INDEX cab_stream_leases_user_expiry_idx ON cab_stream_leases (expires_at, user_id)",
+          validIndex: "CREATE INDEX cab_stream_leases_expiry_idx ON cab_stream_leases (expires_at)",
+        },
+        {
+          indexName: "cab_stream_leases_expiry_idx",
+          expectedColumns: "expires_at",
+          wrongIndex: "CREATE INDEX cab_stream_leases_expiry_idx ON cab_stream_leases (session_id)",
+          validIndex: "CREATE INDEX cab_stream_leases_user_expiry_idx ON cab_stream_leases (user_id, expires_at)",
+        },
+      ];
+
+      for (const malformed of malformedIndexes) {
+        await withIsolatedCabLeaseSchema(async (client) => {
+          await client.query(`
+            CREATE TABLE cab_stream_leases (
+              id varchar(36) PRIMARY KEY,
+              user_id varchar NOT NULL,
+              session_id text NOT NULL,
+              expires_at timestamptz NOT NULL
+            );
+            ${malformed.wrongIndex};
+            ${malformed.validIndex};
+          `);
+
+          await expect(assertCabStreamLeasesTable(client)).rejects.toThrow(
+            new RegExp(`${malformed.indexName} \\(${malformed.expectedColumns}\\)`, "i"),
+          );
+        });
+      }
+    });
   });
 
   it("compares configured release versions numerically", () => {
