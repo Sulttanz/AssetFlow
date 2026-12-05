@@ -25,6 +25,13 @@ assert.match(
   /^\s{2}workflow_dispatch:\s*$/m,
   "dependency audit workflow must be manually runnable",
 );
+const pullRequestTrigger = scheduledAudit.match(
+  /^\s{2}pull_request:\s*\n((?:\s{4,}.*(?:\n|$))+)/m,
+)?.[1];
+assert.ok(pullRequestTrigger, "dependency audit workflow must run for pull requests");
+assert.match(pullRequestTrigger, /^\s{4}paths:\s*$/m, "pull request audit must be limited to dependency changes");
+assert.match(pullRequestTrigger, /^\s{6}-\s*"?package\.json"?\s*$/m, "pull request audit must cover package.json changes");
+assert.match(pullRequestTrigger, /^\s{6}-\s*"?package-lock\.json"?\s*$/m, "pull request audit must cover package-lock.json changes");
 assert.match(
   scheduledAudit,
   /^\s+run: npm run audit:security:all\s*$/m,

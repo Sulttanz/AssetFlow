@@ -1,6 +1,10 @@
 name: Dependency security audit
 
 on:
+  pull_request:
+    paths:
+      - package.json
+      - package-lock.json
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
