@@ -83,57 +83,72 @@ describe("CAB overview pending count plan", () => {
     isolatedUrl.searchParams.set("options", `-c search_path=${schema}`);
     plannerPool = new Pool({ connectionString: isolatedUrl.toString() });
 
-    await plannerPool.query(`
-      CREATE TABLE change_approvals (
-        id varchar PRIMARY KEY,
-        change_id varchar NOT NULL,
-        approver_id varchar,
-        original_approver_id varchar NOT NULL,
-        approver_label text NOT NULL,
-        decision text,
-        comments text,
-        decided_at timestamp,
-        removed_at timestamp,
-        removed_by_id varchar,
-        removed_by_label text,
-        created_at timestamp NOT NULL DEFAULT now()
-      )
-    `);
+    const setupClient = await plannerPool.connect();
+    try {
+      const schemaResult = await setupClient.query<{ active_schema: string | null }>(
+        "SELECT current_schema() AS active_schema",
+      );
+      const activeSchema = schemaResult.rows[0]?.active_schema;
+      if (activeSchema !== schema) {
+        throw new Error(
+          `CAB overview planner test expected schema "${schema}", but the connection uses "${activeSchema ?? "NULL"}"`,
+        );
+      }
 
-    const approverIndexMigration = await readFile(
-      new URL("../migrations/20261004_cab_pending_approver_lookup_idx.sql", import.meta.url),
-      "utf8",
-    );
-    await plannerPool.query(approverIndexMigration);
+      await setupClient.query(`
+        CREATE TABLE change_approvals (
+          id varchar PRIMARY KEY,
+          change_id varchar NOT NULL,
+          approver_id varchar,
+          original_approver_id varchar NOT NULL,
+          approver_label text NOT NULL,
+          decision text,
+          comments text,
+          decided_at timestamp,
+          removed_at timestamp,
+          removed_by_id varchar,
+          removed_by_label text,
+          created_at timestamp NOT NULL DEFAULT now()
+        )
+      `);
 
-    // Representative history: active pending votes, legacy undecided votes,
-    // completed decisions, removed assignments, and many approvers.
-    await plannerPool.query(`
-      INSERT INTO change_approvals (
-        id, change_id, approver_id, original_approver_id, approver_label,
-        decision, comments, decided_at, removed_at, removed_by_id, removed_by_label
-      )
-      SELECT
-        'approval-' || approval_no,
-        'change-' || (((approval_no - 1) / 4) + 1),
-        'reviewer-' || (approval_no % 256),
-        'reviewer-' || (approval_no % 256),
-        'Reviewer ' || (approval_no % 256),
-        CASE
-          WHEN approval_no % 5 = 0 THEN 'pending'
-          WHEN approval_no % 5 = 1 THEN NULL
-          WHEN approval_no % 2 = 0 THEN 'approved'
-          ELSE 'rejected'
-        END,
-        CASE WHEN approval_no % 5 IN (2, 3) THEN 'Historical decision comment' ELSE NULL END,
-        CASE WHEN approval_no % 5 IN (2, 3) THEN now() ELSE NULL END,
-        CASE WHEN approval_no % 19 = 0 THEN now() ELSE NULL END,
-        CASE WHEN approval_no % 19 = 0 THEN 'former-reviewer' ELSE NULL END,
-        CASE WHEN approval_no % 19 = 0 THEN 'Former reviewer' ELSE NULL END
-      FROM generate_series(1, 60000) AS approval_rows(approval_no);
+      const approverIndexMigration = await readFile(
+        new URL("../migrations/20261004_cab_pending_approver_lookup_idx.sql", import.meta.url),
+        "utf8",
+      );
+      await setupClient.query(approverIndexMigration);
 
-      ANALYZE change_approvals
-    `);
+      // Representative history: active pending votes, legacy undecided votes,
+      // completed decisions, removed assignments, and many approvers.
+      await setupClient.query(`
+        INSERT INTO change_approvals (
+          id, change_id, approver_id, original_approver_id, approver_label,
+          decision, comments, decided_at, removed_at, removed_by_id, removed_by_label
+        )
+        SELECT
+          'approval-' || approval_no,
+          'change-' || (((approval_no - 1) / 4) + 1),
+          'reviewer-' || (approval_no % 256),
+          'reviewer-' || (approval_no % 256),
+          'Reviewer ' || (approval_no % 256),
+          CASE
+            WHEN approval_no % 5 = 0 THEN 'pending'
+            WHEN approval_no % 5 = 1 THEN NULL
+            WHEN approval_no % 2 = 0 THEN 'approved'
+            ELSE 'rejected'
+          END,
+          CASE WHEN approval_no % 5 IN (2, 3) THEN 'Historical decision comment' ELSE NULL END,
+          CASE WHEN approval_no % 5 IN (2, 3) THEN now() ELSE NULL END,
+          CASE WHEN approval_no % 19 = 0 THEN now() ELSE NULL END,
+          CASE WHEN approval_no % 19 = 0 THEN 'former-reviewer' ELSE NULL END,
+          CASE WHEN approval_no % 19 = 0 THEN 'Former reviewer' ELSE NULL END
+        FROM generate_series(1, 60000) AS approval_rows(approval_no);
+
+        ANALYZE change_approvals
+      `);
+    } finally {
+      setupClient.release();
+    }
   });
 
   afterAll(async () => {
