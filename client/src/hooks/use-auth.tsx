@@ -288,7 +288,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const res = await apiRequest("POST", "/api/login", credentials);
       return await res.json() as AuthenticatedUser;
     },
-    onSuccess: () => {
+    onSuccess: (signedInUser) => {
+      // A successful login replaces this account's previous session; notify
+      // only tabs that still hold this user's cached private state.
+      notifyOtherTabsOfSessionRevocation(signedInUser.id);
       // Don't cache the login response - let AuthProvider fetch complete user data with permissions
       queryClient.invalidateQueries({ queryKey: ["/api/user"] });
       toast({

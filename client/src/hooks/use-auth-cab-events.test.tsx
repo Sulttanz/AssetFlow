@@ -82,6 +82,11 @@ function LogoutButton() {
   return <button onClick={() => logoutMutation.mutate()}>Log out</button>;
 }
 
+function LoginButton() {
+  const { loginMutation } = useAuth();
+  return <button onClick={() => loginMutation.mutate({ username: "alice", password: "correct-password" })}>Log in</button>;
+}
+
 function AuthStatus() {
   const { user } = useAuth();
   return <div>{user ? "Signed in" : "Signed out"}</div>;
@@ -355,6 +360,76 @@ it("notifies other tabs only after a manual logout succeeds", async () => {
   });
   expect(queryClient.getQueryData(["/api/user"])).toBeNull();
   expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+
+  unsubscribe();
+});
+
+it("notifies only the displaced account's tabs after a login succeeds", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+  const aliceTabClient = new QueryClient();
+  aliceTabClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  aliceTabClient.setQueryData(["/api/private"], { secret: "alice private data" });
+  const aliceTabChannel = new FakeBroadcastChannel("session-revoked");
+  const unsubscribeAlice = subscribeToSessionRevocation(aliceTabClient, aliceTabChannel);
+
+  const bobTabClient = new QueryClient();
+  bobTabClient.setQueryData(["/api/user"], { id: "bob", isActive: true });
+  bobTabClient.setQueryData(["/api/private"], { secret: "bob private data" });
+  const bobTabChannel = new FakeBroadcastChannel("session-revoked");
+  const unsubscribeBob = subscribeToSessionRevocation(bobTabClient, bobTabChannel);
+
+  queryClient.setQueryData(["/api/user"], null);
+  vi.stubGlobal("fetch", vi.fn((url: RequestInfo | URL) => Promise.resolve(
+    url === "/api/login"
+      ? response(200, { id: "alice", isActive: true, username: "alice" })
+      : response(200, { id: "alice", isActive: true, username: "alice" }),
+  )));
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><LoginButton /></AuthProvider>
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+  await waitFor(() => {
+    expect(aliceTabClient.getQueryData(["/api/user"])).toBeNull();
+    expect(aliceTabClient.getQueryData(["/api/private"])).toBeUndefined();
+  });
+  expect(bobTabClient.getQueryData(["/api/user"])).toEqual({ id: "bob", isActive: true });
+  expect(bobTabClient.getQueryData(["/api/private"])).toEqual({ secret: "bob private data" });
+  expect(FakeBroadcastChannel.instances.flatMap(channel => channel.postedMessages)).toEqual([
+    { type: "session-revoked", userId: "alice" },
+  ]);
+
+  unsubscribeAlice();
+  unsubscribeBob();
+});
+
+it("leaves existing tabs unchanged when a login fails", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+  const otherTabClient = new QueryClient();
+  otherTabClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  otherTabClient.setQueryData(["/api/private"], { secret: "alice private data" });
+  const otherTabChannel = new FakeBroadcastChannel("session-revoked");
+  const unsubscribe = subscribeToSessionRevocation(otherTabClient, otherTabChannel);
+
+  queryClient.setQueryData(["/api/user"], null);
+  const failedLogin = vi.fn().mockResolvedValue(response(401));
+  vi.stubGlobal("fetch", failedLogin);
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><LoginButton /></AuthProvider>
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+  await waitFor(() => expect(failedLogin).toHaveBeenCalledWith("/api/login", expect.objectContaining({ method: "POST" })));
+  await flushAsyncWork();
+  expect(FakeBroadcastChannel.instances.flatMap(channel => channel.postedMessages)).toEqual([]);
+  expect(otherTabClient.getQueryData(["/api/user"])).toEqual({ id: "alice", isActive: true });
+  expect(otherTabClient.getQueryData(["/api/private"])).toEqual({ secret: "alice private data" });
 
   unsubscribe();
 });

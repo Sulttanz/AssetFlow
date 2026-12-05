@@ -151,12 +151,12 @@ describe("Applications Catalog enterprise metadata", () => {
     expect(screen.getByText("https://finance.example.test")).toBeTruthy();
     expect(screen.getByText("Required for salary payments and regulatory close.")).toBeTruthy();
     expect(screen.getByText(/RTO: 4 hours · RPO: 30 minutes/)).toBeTruthy();
-    await waitFor(() => expect(requestedUrls).toContain(`/api/applications/${application.id}/servers`));
-    fireEvent.click(screen.getByRole("tab", { name: "Hosted Infrastructure (1)" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Critical application may be impacted by unavailable infrastructure.");
-    expect(screen.getByText("Hosts payroll transactions.")).toBeTruthy();
-    expect(screen.getByText("Storage controller outage")).toBeTruthy();
-    expect(screen.getByText("Infrastructure Admin")).toBeTruthy();
+    await waitFor(() => expect(requestedUrls).toContain(`/api/applications/${application.id}/servers`));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Hosted Infrastructure (1)" }), { button: 0 });
+    expect(await screen.findByText("Stores payroll transactions.")).toBeTruthy();
+    expect(await screen.findByText(/Storage controller outage/)).toBeTruthy();
+    expect(await screen.findByText("Infrastructure Admin")).toBeTruthy();
 
     client.clear();
     cleanup();
@@ -191,9 +191,9 @@ describe("Applications Catalog enterprise metadata", () => {
     expect(screen.getByLabelText("نقطة الاستعادة المستهدفة")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "إلغاء" }));
     fireEvent.click(screen.getByRole("button", { name: "عرض تفاصيل Finance Suite" }));
-    fireEvent.click(await screen.findByRole("tab", { name: /البنية التحتية المستضافة/ }));
     expect((await screen.findByRole("alert")).textContent).toContain("قد يتأثر التطبيق الحرج بسبب تعطل البنية التحتية.");
-    expect(screen.getByText("سجل الحالة والانقطاع")).toBeTruthy();
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: /البنية التحتية المستضافة/ }), { button: 0 });
+    expect(await screen.findByText("سجل الحالة والانقطاع")).toBeTruthy();
     client.clear();
   });
 });

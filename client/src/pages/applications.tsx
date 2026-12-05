@@ -317,6 +317,11 @@ export default function Applications() {
             <DialogDescription>{t("Application profile and its mapped hosted infrastructure.")}</DialogDescription>
           </DialogHeader>
           {detailRecord && (
+            <>
+            {criticalApplicationHasUnavailableHost && <div role="alert" className="rounded-md border border-amber-400 bg-amber-50 p-3 text-sm dark:bg-amber-950/30">
+              <p className="font-semibold">{t("Critical application may be impacted by unavailable infrastructure.")}</p>
+              <p className="mt-1">{t("Unavailable or degraded hosts:")} {unavailableHostedServers.map(server => `${server.hostname} (${t(labelize(server.status))})`).join(", ")}</p>
+            </div>}
             <Tabs key={detailRecord.id} defaultValue="overview">
               <TabsList><TabsTrigger value="overview">{t("Overview")}</TabsTrigger><TabsTrigger value="infrastructure">{t("Hosted Infrastructure")} ({hostedServers.length})</TabsTrigger></TabsList>
               <TabsContent value="overview" className="grid gap-4 pt-4 sm:grid-cols-2">
@@ -334,10 +339,6 @@ export default function Applications() {
                 <div className="sm:col-span-2"><p className="text-xs font-medium uppercase text-muted-foreground">{t("Criticality Rationale / Business Impact")}</p><p className="mt-1 whitespace-pre-wrap">{detailRecord.criticalityRationale || "—"}</p></div>
               </TabsContent>
               <TabsContent value="infrastructure" className="pt-4">
-                {criticalApplicationHasUnavailableHost && <div role="alert" className="mb-4 rounded-md border border-amber-400 bg-amber-50 p-3 text-sm dark:bg-amber-950/30">
-                  <p className="font-semibold">{t("Critical application may be impacted by unavailable infrastructure.")}</p>
-                  <p className="mt-1">{t("Unavailable or degraded hosts:")} {unavailableHostedServers.map(server => `${server.hostname} (${t(labelize(server.status))})`).join(", ")}</p>
-                </div>}
                 <div className="overflow-x-auto rounded-lg border">
                   <Table>
                     <TableHeader><TableRow><TableHead>{t("Server")}</TableHead><TableHead>{t("Server Purpose")}</TableHead><TableHead>{t("IP Address")}</TableHead><TableHead>{t("Environment")}</TableHead><TableHead>{t("Platform")}</TableHead><TableHead>{t("Criticality")}</TableHead><TableHead>{t("RTO / RPO")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead>{t("Status and outage history")}</TableHead></TableRow></TableHeader>
@@ -364,6 +365,7 @@ export default function Applications() {
                 </div>
               </TabsContent>
             </Tabs>
+            </>
           )}
         </DialogContent>
       </Dialog>
