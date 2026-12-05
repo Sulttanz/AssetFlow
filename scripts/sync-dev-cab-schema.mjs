@@ -128,6 +128,36 @@ function stripOuterParentheses(expression) {
   return result;
 }
 
+function skipWhitespace(sql, index) {
+  while (index < sql.length && /\s/.test(sql[index])) index += 1;
+  return index;
+}
+
+function readSqlIdentifier(sql, startIndex) {
+  if (sql[startIndex] === '"') {
+    let value = "";
+    for (let index = startIndex + 1; index < sql.length;) {
+      if (sql[index] === '"') {
+        if (sql[index + 1] === '"') {
+          value += '"';
+          index += 2;
+        } else {
+          return value ? { value, end: index + 1 } : null;
+        }
+      } else {
+        value += sql[index];
+        index += 1;
+      }
+    }
+    return null;
+  }
+
+  const identifier = sql.slice(startIndex).match(/^[a-z_][a-z0-9_$]*/i);
+  return identifier
+    ? { value: identifier[0].toLowerCase(), end: startIndex + identifier[0].length }
+    : null;
+}
+
 // Compare SQL tokens rather than whitespace or keyword casing. String and
 // quoted-identifier contents stay exact so a retry cannot discard a different
 // predicate or expression that only looks similar after normalization.
@@ -201,9 +231,37 @@ function getConcurrentIndexMigration(sql, name) {
     .join("\n")
     .trim();
   const headerMatch = executableSql.match(
-    /^CREATE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)\s+ON\s+(?:([a-z_][a-z0-9_]*)\.)?([a-z_][a-z0-9_]*)\s*\(/i,
+    /^CREATE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)\s+ON\s+/i,
   );
-  const openingIndex = headerMatch?.[0].lastIndexOf("(") ?? -1;
+  let targetIndex = headerMatch?.[0].length ?? -1;
+  let schemaName = null;
+  let tableName = null;
+  if (targetIndex >= 0) {
+    const firstIdentifier = readSqlIdentifier(
+      executableSql,
+      skipWhitespace(executableSql, targetIndex),
+    );
+    if (firstIdentifier) {
+      targetIndex = skipWhitespace(executableSql, firstIdentifier.end);
+      if (executableSql[targetIndex] === ".") {
+        schemaName = firstIdentifier.value;
+        const tableIdentifier = readSqlIdentifier(
+          executableSql,
+          skipWhitespace(executableSql, targetIndex + 1),
+        );
+        if (tableIdentifier) {
+          tableName = tableIdentifier.value;
+          targetIndex = skipWhitespace(executableSql, tableIdentifier.end);
+          if (executableSql[targetIndex] === ".") tableName = null;
+        }
+      } else {
+        tableName = firstIdentifier.value;
+      }
+    }
+  }
+  const openingIndex = targetIndex >= 0 && executableSql[targetIndex] === "("
+    ? targetIndex
+    : -1;
   const closingIndex = openingIndex < 0
     ? -1
     : findMatchingParenthesis(executableSql, openingIndex);
@@ -225,13 +283,13 @@ function getConcurrentIndexMigration(sql, name) {
       `Migration ${name} opts into concurrent-index execution but is not a supported CREATE INDEX statement with default B-tree keys and an optional WHERE predicate.`,
     );
   }
-  const schemaName = headerMatch[2]?.toLowerCase() ?? null;
-  const tableName = headerMatch[3].toLowerCase();
   return {
     indexName: headerMatch[1].toLowerCase(),
     schemaName,
     tableName,
-    relationName: schemaName ? `${schemaName}.${tableName}` : tableName,
+    relationName: schemaName
+      ? `${quoteIdentifier(schemaName)}.${quoteIdentifier(tableName)}`
+      : quoteIdentifier(tableName),
     keys,
     predicate,
     sql: executableSql.replace(/^CREATE\s+INDEX\s+/i, "CREATE INDEX CONCURRENTLY "),
@@ -300,6 +358,7 @@ async function prepareConcurrentIndexRetry(client, definition) {
       index_info.indisvalid,
       index_info.indisready,
       index_info.indisunique,
+      index_info.indrelid = table_class.oid AS targets_requested_table,
       index_info.indnatts = index_info.indnkeyatts AS has_no_included_columns,
       access_method.amname AS access_method,
       ARRAY(
@@ -323,7 +382,7 @@ async function prepareConcurrentIndexRetry(client, definition) {
 
   const matchesIndexShape =
     existing.relkind === "i" &&
-    existing.table_name === definition.tableName &&
+    existing.targets_requested_table === true &&
     existing.indisunique === false &&
     existing.has_no_included_columns === true &&
     existing.access_method === "btree";

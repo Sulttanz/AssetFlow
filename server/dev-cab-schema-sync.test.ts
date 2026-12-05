@@ -213,7 +213,7 @@ describe("development SQL migration sync", () => {
     await applyDevSqlMigrations(client, { directory });
 
     expect(client.query.mock.calls.some(([sql, parameters]) =>
-      sql.includes("to_regclass($2)") && parameters?.[1] === "reporting.sample_history",
+      sql.includes("to_regclass($2)") && parameters?.[1] === '"reporting"."sample_history"',
     )).toBe(true);
     expect(client.query.mock.calls.some(([sql]) =>
       sql ===
@@ -320,6 +320,86 @@ describe("development SQL migration sync against PostgreSQL", () => {
         if (client) {
           await client.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`);
           await client.query(`DROP SCHEMA IF EXISTS ${quotedLedgerSchema} CASCADE`);
+          client.release();
+        }
+        await pool.end();
+      }
+    },
+    60_000,
+  );
+
+  it.skipIf(!integrationDatabaseUrl)(
+    "resolves quoted schema and table names exactly for concurrent index migrations",
+    async () => {
+      const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
+      const suffix = randomUUID().replaceAll("-", "");
+      const schemaName = `CAB "Quoted" ${suffix.slice(0, 8)}`;
+      const tableName = 'Change "Approvals"';
+      const ledgerSchema = `cab_quoted_ledger_${suffix}`;
+      const quoteIdentifier = (identifier: string) =>
+        `"${identifier.replaceAll('"', '""')}"`;
+      const quotedSchema = quoteIdentifier(schemaName);
+      const quotedTable = quoteIdentifier(tableName);
+      const quotedLedgerSchema = quoteIdentifier(ledgerSchema);
+      const migrationName = "001_quoted_target_idx.sql";
+      const migrationSql = [
+        "-- replit: concurrent-index",
+        "CREATE INDEX IF NOT EXISTS quoted_target_idx",
+        `  ON ${quotedSchema}.${quotedTable} (change_id);`,
+      ].join("\n");
+      const directory = await createMigrationDirectory({ [migrationName]: migrationSql });
+      let client: Awaited<ReturnType<typeof pool.connect>> | undefined;
+
+      try {
+        client = await pool.connect();
+        await client.query(`CREATE SCHEMA ${quotedSchema}`);
+        await client.query(`
+          CREATE TABLE ${quotedSchema}.${quotedTable} (
+            change_id varchar NOT NULL,
+            other_id varchar NOT NULL
+          )
+        `);
+        await client.query(
+          `CREATE INDEX quoted_target_idx ON ${quotedSchema}.${quotedTable} (other_id)`,
+        );
+        await client.query(
+          `CREATE SCHEMA ${quotedLedgerSchema}`,
+        );
+
+        const captureTargetIndex = async () => {
+          const { rows } = await client!.query(
+            `SELECT indexdef FROM pg_indexes
+             WHERE schemaname = $1 AND tablename = $2 AND indexname = 'quoted_target_idx'`,
+            [schemaName, tableName],
+          );
+          return rows;
+        };
+        const conflictingIndexBefore = await captureTargetIndex();
+        await expect(
+          applyDevSqlMigrations(client, { directory, ledgerSchema }),
+        ).rejects.toThrow(
+          `Index ${schemaName}.quoted_target_idx exists with a different table or definition; refusing to replace it.`,
+        );
+        expect(await captureTargetIndex()).toEqual(conflictingIndexBefore);
+
+        await client.query(
+          `DROP INDEX ${quotedSchema}.${quoteIdentifier("quoted_target_idx")}`,
+        );
+        const result = await applyDevSqlMigrations(client, { directory, ledgerSchema });
+        expect(result).toEqual({
+          applied: [migrationName],
+          alreadyApplied: [],
+          deferred: null,
+        });
+        expect(await captureTargetIndex()).toHaveLength(1);
+        const { rows: [ledgerEntry] } = await client.query(
+          `SELECT migration_name FROM ${quotedLedgerSchema}.sql_migrations`,
+        );
+        expect(ledgerEntry?.migration_name).toBe(migrationName);
+      } finally {
+        if (client) {
+          await client.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`).catch(() => {});
+          await client.query(`DROP SCHEMA IF EXISTS ${quotedLedgerSchema} CASCADE`).catch(() => {});
           client.release();
         }
         await pool.end();
