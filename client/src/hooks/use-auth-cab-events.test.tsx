@@ -1036,6 +1036,41 @@ it("deduplicates session checks when focus and visibility return together", asyn
   expect(screen.queryByText("Sign-in page")).toBeNull();
 });
 
+it("skips the periodic session check while hidden and checks again when visible", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("EventSource", FakeEventSource);
+  let visibilityState: DocumentVisibilityState = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibilityState);
+  const fetchSession = vi.fn().mockResolvedValue(
+    response(200, { id: "alice", isActive: true, username: "alice" }),
+  );
+  vi.stubGlobal("fetch", fetchSession);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><div /></AuthProvider>
+    </QueryClientProvider>,
+  );
+
+  visibilityState = "hidden";
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await flushAsyncWork();
+  });
+
+  expect(fetchSession).not.toHaveBeenCalled();
+
+  visibilityState = "visible";
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await flushAsyncWork();
+  });
+  expect(fetchSession).toHaveBeenCalledTimes(1);
+  expect(fetchSession).toHaveBeenCalledWith("/api/user", { credentials: "include" });
+});
+
 it("rechecks a valid session when browser history restores a protected page", async () => {
   vi.stubGlobal("EventSource", FakeEventSource);
   const fetchSession = vi.fn().mockResolvedValue(
