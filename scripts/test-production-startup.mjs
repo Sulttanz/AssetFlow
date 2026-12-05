@@ -283,6 +283,7 @@ try {
       DATABASE_URL: databaseUrl.toString(),
       DB_DRIVER: "pg",
       SESSION_SECRET: "production-startup-smoke-session-secret",
+      READINESS_POOL_SATURATION_TEST: "1",
       HOST: "127.0.0.1",
       PORT: String(assignedPort),
       UPLOAD_DIR: uploadsDirectory,
@@ -308,11 +309,38 @@ try {
     postgresProxy.setStalled(false);
   }
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "stalled PostgreSQL handshake recovery");
+  try {
+    const poolSaturationResponse = await fetch(`http://127.0.0.1:${assignedPort}/api/health/test/pool-saturation`, {
+      method: "POST",
+      signal: AbortSignal.timeout(10_000),
+    });
+    const poolSaturationBody = await poolSaturationResponse.json().catch(() => null);
+    assert.equal(poolSaturationResponse.status, 200, `Could not occupy the application PostgreSQL pool: ${JSON.stringify(poolSaturationBody)}.`);
+    assert.deepEqual(
+      poolSaturationBody,
+      { status: "saturated", connections: 10 },
+      "The pool saturation test must hold every regular PostgreSQL pool connection.",
+    );
+    await assertUnavailableConcurrentlyWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
+  } finally {
+    const releaseResponse = await fetch(`http://127.0.0.1:${assignedPort}/api/health/test/pool-saturation`, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(20_000),
+    });
+    const releaseBody = await releaseResponse.json().catch(() => null);
+    assert.equal(releaseResponse.status, 200, `Could not release the application PostgreSQL pool: ${JSON.stringify(releaseBody)}.`);
+    assert.deepEqual(
+      releaseBody,
+      { status: "released", connections: 10 },
+      "The pool saturation test must release every held connection.",
+    );
+  }
+  await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "application pool saturation recovery");
   await stopPostgres();
   await waitForHealthStatus(assignedPort, 503, "unavailable", 20_000, "database outage");
   await startPostgres(databasePort);
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "database recovery");
-  console.log(`Production health smoke test passed: ${CONCURRENT_HEALTH_CHECK_COUNT} concurrent health requests returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during established-connection and startup-handshake stalls, health recovered after each stall was removed, and health also recovered after a full database outage on assigned PORT=${assignedPort}.`);
+  console.log(`Production health smoke test passed: ${CONCURRENT_HEALTH_CHECK_COUNT} concurrent health requests returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during established-connection and startup-handshake stalls and application pool saturation, health recovered after each condition was removed, and health also recovered after a full database outage on assigned PORT=${assignedPort}.`);
 } finally {
   await stopApp();
   try {

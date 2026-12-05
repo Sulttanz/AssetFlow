@@ -1,6 +1,7 @@
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import type { Server } from "node:http";
+import type { PoolClient } from "pg";
 import { createGracefulShutdown, registerShutdownTask, stopBackgroundTasks } from "./graceful-shutdown";
 import { setupVite, serveStatic, log } from "./vite";
 import { startCabEventListener } from "./cab-events";
@@ -65,6 +66,50 @@ app.use(securityHeaders);
 app.use("/api/report-exports/xlsx", express.json({ limit: "10mb" }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
+let readinessTestPoolClients: PoolClient[] = [];
+let readinessTestPoolQueries: Array<Promise<{ error?: unknown }>> = [];
+if (process.env.READINESS_POOL_SATURATION_TEST === "1") {
+  app.post("/api/health/test/pool-saturation", async (_req, res) => {
+    if (readinessTestPoolClients.length > 0) {
+      return void res.status(409).json({ status: "already-saturated" });
+    }
+
+    const { pool, DATABASE_POOL_MAX } = await import("./db");
+    const clients: PoolClient[] = [];
+    try {
+      for (let index = 0; index < DATABASE_POOL_MAX; index += 1) {
+        clients.push(await pool.connect());
+      }
+      const queries = clients.map(client =>
+        client.query("SELECT pg_sleep(10)").then(
+          () => ({}),
+          (error: unknown) => ({ error }),
+        ),
+      );
+      readinessTestPoolClients = clients;
+      readinessTestPoolQueries = queries;
+      res.json({ status: "saturated", connections: clients.length });
+    } catch (error) {
+      for (const client of clients) client.release();
+      throw error;
+    }
+  });
+  app.delete("/api/health/test/pool-saturation", async (_req, res) => {
+    const queryResults = await Promise.all(readinessTestPoolQueries);
+    const released = readinessTestPoolClients.length;
+    for (const client of readinessTestPoolClients) client.release();
+    readinessTestPoolClients = [];
+    readinessTestPoolQueries = [];
+    const failedQuery = queryResults.find(result => result.error);
+    if (failedQuery) {
+      return void res.status(503).json({
+        status: "query-failed",
+        error: failedQuery.error instanceof Error ? failedQuery.error.message : String(failedQuery.error),
+      });
+    }
+    res.json({ status: "released", connections: released });
+  });
+}
 app.use("/api", apiSecurityMiddleware());
 app.use("/api/data-migrations", dataMigrationRateLimit);
 app.use("/api/import", dataMigrationRateLimit);

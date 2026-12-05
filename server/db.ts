@@ -15,6 +15,7 @@ if (!process.env.DATABASE_URL) {
 }
 
 const connectionString = process.env.DATABASE_URL;
+export const DATABASE_POOL_MAX = 10;
 const useNativePostgresForVitest =
   process.env.NODE_ENV === "test" && process.env.VITEST_NATIVE_PG === "1";
 const databaseDriver = useNativePostgresForVitest
@@ -25,7 +26,11 @@ let activePool: InstanceType<typeof NeonPool> | PgPool;
 let activeDatabase: ReturnType<typeof drizzlePg>;
 
 if (databaseDriver === "pg") {
-  const pool = new PgPool({ connectionString, connectionTimeoutMillis: 10_000 });
+  const pool = new PgPool({
+    connectionString,
+    connectionTimeoutMillis: 10_000,
+    max: DATABASE_POOL_MAX,
+  });
   activePool = pool;
   activeDatabase = drizzlePg(pool, { schema });
 } else {
