@@ -168,6 +168,33 @@ describe("CAB assignment history lookup index", () => {
     ]);
   });
 
+  it("closes the setup pool without dropping a schema when CREATE SCHEMA fails", async () => {
+    const schema = "cab_assignment_plan_create_schema_failure";
+    const setupQueries: string[] = [];
+    const setupEnd = vi.fn(async () => undefined);
+    const setupPool = {
+      query: vi.fn(async (sql: string) => {
+        setupQueries.push(sql);
+        throw new Error("simulated schema creation failure");
+      }),
+      end: setupEnd,
+    } as unknown as Pool;
+    const createPool = vi.fn().mockReturnValue(setupPool);
+    const initialize = vi.fn(async () => undefined);
+
+    await expect(createCabAssignmentPlannerPools(
+      "postgres://test.invalid/database",
+      schema,
+      initialize,
+      createPool,
+    )).rejects.toThrow("simulated schema creation failure");
+
+    expect(setupEnd).toHaveBeenCalledOnce();
+    expect(setupQueries).toEqual([`CREATE SCHEMA "${schema}"`]);
+    expect(createPool).toHaveBeenCalledOnce();
+    expect(initialize).not.toHaveBeenCalled();
+  });
+
   it("declares a non-unique index matching serialized assignment history lookups", () => {
     const index = getTableConfig(changeApprovals).indexes.find(
       candidate => candidate.config.name === "change_approvals_change_original_approver_idx",
