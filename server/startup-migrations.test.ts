@@ -434,6 +434,80 @@ describe("on-prem startup migrations", () => {
       });
     });
 
+    it("rolls back a failed migration, releases the lock, and allows a corrected retry", async () => {
+      const filename = "20270201_retry_after_failure.sql";
+      tempDirectory = await mkdtemp(
+        path.join(os.tmpdir(), "onprem-migration-retry-test-"),
+      );
+      const failingSql = `
+        CREATE TABLE IF NOT EXISTS retry_probe (id integer);
+        ALTER TABLE retry_missing_table ADD COLUMN IF NOT EXISTS failed text;
+      `;
+      await writeFile(path.join(tempDirectory, filename), failingSql);
+
+      await withIsolatedCabLeaseDatabase(async (pool) => {
+        const [failedAttemptClient, retryClient] = await Promise.all([
+          pool.connect(),
+          pool.connect(),
+        ]);
+        try {
+          await expect(applyStartupMigrations(failedAttemptClient, tempDirectory!))
+            .rejects.toMatchObject({
+              name: "StartupMigrationError",
+              diagnostic: {
+                stage: "migration",
+                migration: filename,
+                sqlState: "42P01",
+              },
+            });
+
+          const rollbackResult = await failedAttemptClient.query(
+            "SELECT to_regclass('retry_probe') AS table_name",
+          );
+          expect(rollbackResult.rows[0]?.table_name).toBeNull();
+          const failedLedgerResult = await failedAttemptClient.query(
+            `SELECT count(*)::int AS migration_count
+             FROM onprem_deploy.sql_migrations
+             WHERE migration_name = $1`,
+            [filename],
+          );
+          expect(failedLedgerResult.rows[0]?.migration_count).toBe(0);
+
+          await retryClient.query("SET statement_timeout TO '5000ms'");
+          const correctedSql = `
+            CREATE TABLE IF NOT EXISTS retry_probe (id integer);
+            ALTER TABLE retry_probe ADD COLUMN IF NOT EXISTS completed boolean;
+          `;
+          await writeFile(path.join(tempDirectory!, filename), correctedSql);
+          await expect(applyStartupMigrations(retryClient, tempDirectory!))
+            .resolves.toMatchObject({
+              applied: [filename],
+              alreadyApplied: [],
+            });
+
+          const correctedSchemaResult = await retryClient.query(
+            `SELECT column_name
+             FROM information_schema.columns
+             WHERE table_schema = current_schema()
+               AND table_name = 'retry_probe'
+             ORDER BY ordinal_position`,
+          );
+          expect(correctedSchemaResult.rows.map((row) => row.column_name))
+            .toEqual(["id", "completed"]);
+          const retryLedgerResult = await retryClient.query(
+            `SELECT count(*)::int AS migration_count
+             FROM onprem_deploy.sql_migrations
+             WHERE migration_name = $1`,
+            [filename],
+          );
+          expect(retryLedgerResult.rows[0]?.migration_count).toBe(1);
+        } finally {
+          failedAttemptClient.release();
+          retryClient.release();
+        }
+      });
+    }, 15000);
+
     it("stops startup verification when a required lease column is missing", async () => {
       await withIsolatedCabLeaseSchema(async (client) => {
         await client.query(`
