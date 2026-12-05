@@ -361,6 +361,8 @@ const arabic: Record<string, string> = {
   "Open incidents": "الحوادث المفتوحة",
   "No open incidents reported.": "لا توجد حوادث مفتوحة.",
   "CAB approvals": "اعتمادات لجنة التغيير",
+  "CAB alerts are paused": "تنبيهات لجنة التغيير متوقفة مؤقتاً",
+  "ITSM is disabled. Updates will resume after it is enabled and the CAB alert stream reconnects.": "نظام إدارة خدمات تقنية المعلومات معطّل. ستُستأنف التحديثات بعد تفعيله وإعادة اتصال تدفق تنبيهات لجنة التغيير.",
   "awaiting decision": "بانتظار القرار",
   "SLA breach risk": "مخاطر تجاوز اتفاقية مستوى الخدمة",
   "at-risk incidents": "حوادث معرضة للمخاطر",

@@ -8,6 +8,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
+import CabAlertStreamStatus from "@/components/layout/cab-alert-stream-status";
 import { ProtectedRoute } from "@/lib/protected-route";
 import NotFound from "@/pages/not-found";
 import AuthPage from "@/pages/auth-page";
@@ -139,6 +140,7 @@ function Router() {
             <div className="app-workspace flex min-h-[100dvh] bg-background overflow-x-hidden">
               <Sidebar />
               <div className="app-content min-w-0 flex-1 overflow-auto pt-14 md:pt-0" data-scroll-container>
+                <CabAlertStreamStatus />
                 <Suspense fallback={<div className="flex min-h-[50vh] items-center justify-center text-sm text-muted-foreground" role="status">Loading workspace…</div>}>
                 <Switch>
                   <ProtectedRoute path="/" component={HomeRedirect} />

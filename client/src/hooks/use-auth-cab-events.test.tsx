@@ -65,10 +65,14 @@ function response(status: number, body?: unknown): Response {
   } as Response;
 }
 
-function renderAuthWithStream() {
+function renderAuthWithStream(showCabPauseState = false) {
   vi.stubGlobal("EventSource", FakeEventSource);
   queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
-  render(<QueryClientProvider client={queryClient}><AuthProvider><div /></AuthProvider></QueryClientProvider>);
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>{showCabPauseState ? <CabPauseState /> : <div />}</AuthProvider>
+    </QueryClientProvider>,
+  );
   return FakeEventSource.instances[0];
 }
 
@@ -95,6 +99,11 @@ function LoginAsBobButton() {
 function AuthStatus() {
   const { user } = useAuth();
   return <div>{user ? "Signed in" : "Signed out"}</div>;
+}
+
+function CabPauseState() {
+  const { cabAlertsPaused } = useAuth();
+  return <div data-testid="cab-pause-state">{cabAlertsPaused ? "paused" : "not-paused"}</div>;
 }
 
 async function flushAsyncWork() {
@@ -1375,11 +1384,12 @@ it("reopens the CAB stream after ITSM is restored without retrying while disable
     .mockResolvedValueOnce(response(200, [{ key: "itsm", enabled: true }]))
     .mockResolvedValueOnce(response(200, { id: "alice", isActive: true }));
   vi.stubGlobal("fetch", fetchAccess);
-  const firstStream = renderAuthWithStream();
+  const firstStream = renderAuthWithStream(true);
 
   firstStream.dispatchEvent(new Event("error"));
   await flushAsyncWork();
   expect(firstStream.close).toHaveBeenCalledOnce();
+  expect(screen.getByTestId("cab-pause-state").textContent).toBe("paused");
   expect(FakeEventSource.instances).toHaveLength(2);
   expect(FakeEventSource.instances[1].url).toBe("/api/module-settings/events");
   expect(fetchAccess).toHaveBeenCalledTimes(2);
@@ -1406,6 +1416,12 @@ it("reopens the CAB stream after ITSM is restored without retrying while disable
   expect(fetchAccess).toHaveBeenCalledTimes(6);
   expect(FakeEventSource.instances[1].close).toHaveBeenCalledOnce();
   expect(FakeEventSource.instances[2].url).toBe("/api/changes/events");
+  expect(screen.getByTestId("cab-pause-state").textContent).toBe("paused");
+
+  await act(async () => {
+    FakeEventSource.instances[2].dispatchEvent(new Event("open"));
+  });
+  expect(screen.getByTestId("cab-pause-state").textContent).toBe("not-paused");
 });
 
 it("recovers one CAB stream after the restoration stream disconnects", async () => {

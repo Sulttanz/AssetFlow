@@ -1,4 +1,4 @@
-import { createContext, ReactNode, useContext, useEffect } from "react";
+import { createContext, ReactNode, useContext, useEffect, useState } from "react";
 import {
   useQuery,
   useMutation,
@@ -22,6 +22,7 @@ type AuthContextType = {
   user: AuthenticatedUser | null;
   isLoading: boolean;
   error: Error | null;
+  cabAlertsPaused: boolean;
   loginMutation: UseMutationResult<AuthenticatedUser, Error, LoginData>;
   logoutMutation: UseMutationResult<void, Error, void>;
   registerMutation: UseMutationResult<SelectUser, Error, InsertUser>;
@@ -36,6 +37,7 @@ export const AuthContext = createContext<AuthContextType | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { toast } = useToast();
+  const [cabAlertsPaused, setCabAlertsPaused] = useState(false);
   const {
     data: user,
     error,
@@ -159,7 +161,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user?.id, user?.sessionIdleTimeoutMs]);
 
   useEffect(() => {
-    if (!user?.id) return;
+    if (!user?.id) {
+      setCabAlertsPaused(false);
+      return;
+    }
     let disposed = false;
     let checkingAccess = false;
     let pendingAccessCheck = false;
@@ -184,7 +189,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const closeEvents = () => {
       if (!events) return;
-      events.removeEventListener("open", refreshCab);
+      events.removeEventListener("open", handleEventsOpen);
       events.removeEventListener("cab-change", refreshCab);
       events.removeEventListener("error", handleError);
       events.close();
@@ -198,6 +203,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accessEvents.close();
       accessEvents = null;
     };
+
+    function handleEventsOpen() {
+      if (!itsmDisabled) setCabAlertsPaused(false);
+      refreshCab();
+    }
 
     function handleItsmEnabled() {
       void checkForRestoredAccess();
@@ -252,6 +262,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (disposed || !itsmDisabled) return;
         if (!currentUser || !currentUser.isActive || currentUser.id !== user.id) {
           itsmDisabled = false;
+          setCabAlertsPaused(false);
           closeAccessEvents();
           return;
         }
@@ -283,6 +294,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const currentUser = await fetchCurrentUser();
         if (disposed || source !== events) return;
         if (!currentUser || !currentUser.isActive || currentUser.id !== user.id) {
+          setCabAlertsPaused(false);
           closeEvents();
           return;
         }
@@ -296,6 +308,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           modules.some((module) => module.key === "itsm" && !module.enabled)
         ) {
           itsmDisabled = true;
+          setCabAlertsPaused(true);
           closeEvents();
           scheduleAccessRecheck();
           startAccessEvents();
@@ -316,7 +329,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (disposed || events || itsmDisabled) return;
       const source = new EventSource("/api/changes/events");
       events = source;
-      source.addEventListener("open", refreshCab);
+      source.addEventListener("open", handleEventsOpen);
       source.addEventListener("cab-change", refreshCab);
       source.addEventListener("error", handleError);
     }
@@ -325,6 +338,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     startEvents();
     return () => {
       disposed = true;
+      setCabAlertsPaused(false);
       if (accessRecheckTimer) clearTimeout(accessRecheckTimer);
       closeEvents();
       closeAccessEvents();
@@ -431,6 +445,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user: user ?? null,
         isLoading,
         error,
+        cabAlertsPaused,
         loginMutation,
         logoutMutation,
         registerMutation,
