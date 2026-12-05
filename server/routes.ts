@@ -1,4 +1,4 @@
-import type { Express, RequestHandler } from "express";
+import type { Express, RequestHandler, Response as ExpressResponse } from "express";
 import { randomUUID } from "node:crypto";
 import { ensureDropdownIntegrity } from "./dropdown-integrity";
 import { DropdownProtectionError } from "./dropdown-governance";
@@ -12758,6 +12758,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
       return overlap ? [{ ...blackout, ...overlap }] : [];
     });
   }
+  function hasUnacknowledgedBlackoutConflicts(
+    conflicts: Awaited<ReturnType<typeof getChangeBlackoutConflicts>>,
+    acknowledged: unknown,
+  ) {
+    const acknowledgedKeys = new Set(Array.isArray(acknowledged)
+      ? acknowledged
+        .filter((item: any) => item && typeof item.id === "string" &&
+          typeof item.overlapStartDate === "string" && typeof item.overlapEndDate === "string")
+        .map((item: any) => `${item.id}|${item.overlapStartDate}|${item.overlapEndDate}`)
+      : []);
+    return conflicts.some(conflict =>
+      !acknowledgedKeys.has(`${conflict.id}|${conflict.overlapStartDate}|${conflict.overlapEndDate}`),
+    );
+  }
+  function sendBlackoutAcknowledgementRequired(res: ExpressResponse, blackoutConflicts: Awaited<ReturnType<typeof getChangeBlackoutConflicts>>) {
+    return res.status(409).json({
+      message: "Review and acknowledge the current blackout conflicts before saving this change.",
+      code: "BLACKOUT_ACKNOWLEDGEMENT_REQUIRED",
+      blackoutConflicts,
+    });
+  }
 
   app.get("/api/changes/blackout-conflicts", requireAuth, requireModule("itsm"), requirePermission("change_manage"), async (req, res) => {
     const parsed = z.object({
@@ -12978,6 +12999,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const user = req.user as any;
       const body = { ...req.body };
       delete body.cabReviewVersion;
+      const acknowledgedBlackoutConflicts = body.acknowledgedBlackoutConflicts;
+      delete body.acknowledgedBlackoutConflicts;
       const targetIds = changeTargetSchema.parse(body);
       const targetApplicationIds = targetIds.targetApplicationIds ?? [];
       const targetServerIds = targetIds.targetServerIds ?? [];
@@ -13018,6 +13041,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       } else if (!canManageChanges && !canManageProjects && !projectMember) {
         return res.status(403).json({ message: "Change creation is limited to authorized staff or users assigned to the selected project." });
+      }
+      if (canManageChanges) {
+        const blackoutConflicts = await getChangeBlackoutConflicts(body);
+        if (hasUnacknowledgedBlackoutConflicts(blackoutConflicts, acknowledgedBlackoutConflicts)) {
+          return sendBlackoutAcknowledgementRequired(res, blackoutConflicts);
+        }
       }
       if (cmdbEnabled) await validateChangeCiTargets(db, targetApplicationIds, targetServerIds);
       if (assetManagementEnabled) await validateChangeAssetTargets(db, targetAssetIds);
@@ -13073,6 +13102,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const oldChange = await storage.getChange(req.params.id);
       const body = { ...req.body };
       delete body.cabReviewVersion;
+      const acknowledgedBlackoutConflicts = body.acknowledgedBlackoutConflicts;
+      delete body.acknowledgedBlackoutConflicts;
       const targetIds = changeTargetSchema.parse(body);
       const cmdbEnabled = await isFeatureEnabled("cmdb");
       if (!cmdbEnabled && (targetIds.targetApplicationIds?.length || targetIds.targetServerIds?.length)) return sendFeatureNotEnabled(res, "cmdb");
@@ -13093,6 +13124,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (body.actualEnd)      body.actualEnd      = new Date(body.actualEnd);
       if (!body.assignedToId)  body.assignedToId   = null;
       if (!body.departmentId)  body.departmentId   = null;
+      const blackoutConflicts = await getChangeBlackoutConflicts({
+        scheduledStart: body.scheduledStart !== undefined ? body.scheduledStart : oldChange?.scheduledStart,
+        scheduledEnd: body.scheduledEnd !== undefined ? body.scheduledEnd : oldChange?.scheduledEnd,
+      });
+      if (hasUnacknowledgedBlackoutConflicts(blackoutConflicts, acknowledgedBlackoutConflicts)) {
+        return sendBlackoutAcknowledgementRequired(res, blackoutConflicts);
+      }
 
       // The storage transaction locks the change row shared with CAB votes,
       // then derives CAB requirements from the locked resulting type/risk and

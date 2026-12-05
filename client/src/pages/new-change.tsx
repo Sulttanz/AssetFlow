@@ -9,7 +9,11 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { CalendarDateField } from "@/components/ui/calendar-date-field";
 import { ChangeImpactSelector } from "@/components/cmdb/change-impact-selector";
-import { ChangeBlackoutScheduleWarning } from "@/components/change-blackout-schedule-warning";
+import {
+  ChangeBlackoutAcknowledgement,
+  ChangeBlackoutScheduleWarning,
+  type ChangeBlackoutConflict,
+} from "@/components/change-blackout-schedule-warning";
 import { apiRequest, getQueryFn, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth, useHasPermission } from "@/hooks/use-auth";
@@ -49,6 +53,8 @@ export default function NewChangePage() {
   const [targetServerIds, setTargetServerIds] = useState<string[]>([]);
   const [targetAssetIds, setTargetAssetIds] = useState<string[]>([]);
   const [validationError, setValidationError] = useState("");
+  const [saveBlackoutConflicts, setSaveBlackoutConflicts] = useState<ChangeBlackoutConflict[]>([]);
+  const [blackoutAcknowledged, setBlackoutAcknowledged] = useState(false);
   const options = useQuery<ChangeOptions>({
     queryKey: [isEndUser ? "/api/portal/incidents/options" : "/api/incidents/options"],
     queryFn: getQueryFn({ on401: "throw" }),
@@ -62,17 +68,36 @@ export default function NewChangePage() {
       title: string; description: string; type: ChangeType; priority: Rating; risk: Rating; impact: string;
       implementationPlan: string; rollbackPlan: string; testPlan: string; scheduledStart: string; scheduledEnd: string; projectId: string | null;
       targetApplicationIds: string[]; targetServerIds: string[]; targetAssetIds: string[];
+      acknowledgedBlackoutConflicts: Pick<ChangeBlackoutConflict, "id" | "overlapStartDate" | "overlapEndDate">[];
     }) => (await apiRequest("POST", "/api/changes", payload)).json(),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/changes"] });
+      setSaveBlackoutConflicts([]);
+      setBlackoutAcknowledged(false);
       toast({
         title: isEndUser ? "Project change request submitted" : "Change draft created",
         description: isEndUser ? "The request is awaiting IT Manager / CAB review." : "The proposal is saved as a draft for review in the change workbench.",
       });
       navigate(isEndUser ? "/portal" : "/changes");
     },
-    onError: (error: Error) => toast({ title: "Change could not be created", description: error.message, variant: "destructive" }),
+    onError: (error: Error) => {
+      const responseBody = error.message.slice(error.message.indexOf(":") + 1).trim();
+      let payload: { code?: string; blackoutConflicts?: ChangeBlackoutConflict[] } = {};
+      try { payload = JSON.parse(responseBody); } catch { /* Show the normal save error below. */ }
+      if (payload.code === "BLACKOUT_ACKNOWLEDGEMENT_REQUIRED") {
+        setSaveBlackoutConflicts(payload.blackoutConflicts ?? []);
+        setBlackoutAcknowledged(false);
+        return;
+      }
+      toast({ title: "Change could not be created", description: error.message, variant: "destructive" });
+    },
   });
+
+  function updateScheduledDate(setter: (value: string) => void, value: string) {
+    setter(value);
+    setSaveBlackoutConflicts([]);
+    setBlackoutAcknowledged(false);
+  }
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -112,6 +137,9 @@ export default function NewChangePage() {
       targetApplicationIds,
       targetServerIds,
       targetAssetIds,
+      acknowledgedBlackoutConflicts: blackoutAcknowledged
+        ? saveBlackoutConflicts.map(({ id, overlapStartDate, overlapEndDate }) => ({ id, overlapStartDate, overlapEndDate }))
+        : [],
     });
   }
 
@@ -181,15 +209,20 @@ export default function NewChangePage() {
             <CardContent className="grid gap-5 p-5">
               <div><p className="text-xs font-semibold uppercase tracking-[.13em] text-[#6f8982]">Change window</p><h2 className="mt-1 font-semibold text-[#244847]">Timing and ownership</h2></div>
               <Field label="Scheduled start" hint="Date only. Coordinate the exact time with the change team.">
-                <CalendarDateField required value={scheduledStart} onChange={event => setScheduledStart(event.target.value)} className={inputClass} />
+                <CalendarDateField required value={scheduledStart} onChange={event => updateScheduledDate(setScheduledStart, event.target.value)} className={inputClass} />
               </Field>
               <Field label="Scheduled end" hint="Must be on or after the start date.">
-                <CalendarDateField required min={scheduledStart || undefined} value={scheduledEnd} onChange={event => setScheduledEnd(event.target.value)} className={inputClass} />
+                <CalendarDateField required min={scheduledStart || undefined} value={scheduledEnd} onChange={event => updateScheduledDate(setScheduledEnd, event.target.value)} className={inputClass} />
               </Field>
               <ChangeBlackoutScheduleWarning
                 scheduledStart={scheduledStart}
                 scheduledEnd={scheduledEnd}
                 enabled={canManageChange && !isEndUser}
+              />
+              <ChangeBlackoutAcknowledgement
+                conflicts={saveBlackoutConflicts}
+                acknowledged={blackoutAcknowledged}
+                onAcknowledgedChange={setBlackoutAcknowledged}
               />
               <Field label={isEndUser ? "Assigned project" : "Project (optional)"}>
                 {isEndUser && assignedProjects.length === 1
@@ -209,8 +242,8 @@ export default function NewChangePage() {
           </Card>
           {scheduledStart && scheduledEnd && scheduledEnd < scheduledStart && <p role="alert" className="text-sm text-destructive">The end date must be on or after the start date.</p>}
           {validationError && <p role="alert" className="text-sm text-destructive">{validationError}</p>}
-          {createChange.isError && <p role="alert" className="text-sm text-destructive">The proposal could not be saved. Your details are still here; review the error and try again.</p>}
-          <Button type="submit" className="h-11 rounded-xl bg-[#285f5d] text-white hover:bg-[#1f514f]" disabled={createChange.isPending || options.isLoading || (isEndUser && (!projectId || !assignedProjects.some(project => project.id === projectId))) || Boolean(scheduledStart && scheduledEnd && scheduledEnd < scheduledStart)}>
+          {createChange.isError && saveBlackoutConflicts.length === 0 && <p role="alert" className="text-sm text-destructive">The proposal could not be saved. Your details are still here; review the error and try again.</p>}
+          <Button type="submit" className="h-11 rounded-xl bg-[#285f5d] text-white hover:bg-[#1f514f]" disabled={createChange.isPending || options.isLoading || (isEndUser && (!projectId || !assignedProjects.some(project => project.id === projectId))) || Boolean(scheduledStart && scheduledEnd && scheduledEnd < scheduledStart) || (saveBlackoutConflicts.length > 0 && !blackoutAcknowledged)}>
             {createChange.isPending ? "Submitting…" : isEndUser ? "Submit for review" : "Create change draft"}
           </Button>
           <Button asChild type="button" variant="outline" className="h-11 rounded-xl border-[#d5e1dc] bg-white"><Link href={isEndUser ? "/portal" : "/changes"}>Cancel</Link></Button>

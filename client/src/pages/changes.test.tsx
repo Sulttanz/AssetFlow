@@ -1502,6 +1502,76 @@ describe("change detail CAB approvals", () => {
     await waitFor(() => expect(editor.queryByText("Quarter-end freeze")).toBeNull());
   });
 
+  it("requires acknowledgement of save-time blackout conflicts before updating", async () => {
+    auth.isChangeManager = true;
+    queryClient.setQueryData(["/api/cmdb/change-options"], { applications: [], servers: [], assets: [] });
+    const blackoutConflict = {
+      id: "freeze-1",
+      title: "Quarter-end freeze",
+      reason: "Financial close",
+      startDate: "2026-11-12",
+      endDate: "2026-11-14",
+      overlapStartDate: "2026-11-13",
+      overlapEndDate: "2026-11-14",
+    };
+    const editChange = {
+      ...change([], [], [], [], 1),
+      status: "draft",
+      cabRequired: false,
+      scheduledStart: "2026-11-13T00:00:00.000Z",
+      scheduledEnd: "2026-11-14T00:00:00.000Z",
+      impactAnalysis: { selectedApplicationIds: [], selectedServerIds: [], selectedAssetIds: [], applications: [], servers: [], assets: [], affectedOwners: [] },
+    };
+    queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], { changes: [editChange], total: 1 });
+    const updateBodies: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === "/api/changes/change-1" && options?.method === "PUT") {
+        updateBodies.push(JSON.parse(String(options.body)));
+        if (updateBodies.length === 1) {
+          return {
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({
+              code: "BLACKOUT_ACKNOWLEDGEMENT_REQUIRED",
+              blackoutConflicts: [blackoutConflict],
+            }),
+          } as Response;
+        }
+        return { ok: true, json: async () => ({}) } as Response;
+      }
+      if (url.startsWith("/api/changes/blackout-conflicts?")) {
+        return { ok: true, json: async () => ({ blackoutConflicts: [] }) } as Response;
+      }
+      if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) } as Response;
+      if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] } as Response;
+      if (url === "/api/changes/change-1") return { ok: true, json: async () => editChange } as Response;
+      if (url === "/api/users") return { ok: true, json: async () => [] } as Response;
+      if (url === "/api/cmdb/change-options") return { ok: true, json: async () => ({ applications: [], servers: [], assets: [] }) } as Response;
+      return { ok: true, json: async () => [] } as Response;
+    }));
+
+    const { user } = await openApprovals([], [], [], [], undefined, 1, editChange);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const editor = within(screen.getByRole("dialog", { name: "Edit Change" }));
+    await user.click(editor.getByRole("button", { name: "Save Changes" }));
+    const checkbox = await editor.findByRole("checkbox", { name: /I reviewed the current blackout periods/ });
+    expect(editor.getByText("Quarter-end freeze")).toBeTruthy();
+    const saveButton = editor.getByRole("button", { name: "Save Changes" }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(true);
+
+    await user.click(checkbox);
+    expect(saveButton.disabled).toBe(false);
+    await user.click(saveButton);
+    await waitFor(() => expect(updateBodies).toHaveLength(2));
+    expect(updateBodies[1]).toMatchObject({
+      acknowledgedBlackoutConflicts: [{
+        id: "freeze-1",
+        overlapStartDate: "2026-11-13",
+        overlapEndDate: "2026-11-14",
+      }],
+    });
+  });
+
   it("does not expose voting to another user or a signed-out visitor", async () => {
     auth.userId = "bob";
     let view = await openApprovals([approval("Alice", "pending", "alice")]);

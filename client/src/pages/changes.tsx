@@ -13,7 +13,10 @@ import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Textarea } from "@/components/ui/textarea";
 import { CalendarDateField } from "@/components/ui/calendar-date-field";
-import { ChangeBlackoutScheduleWarning } from "@/components/change-blackout-schedule-warning";
+import {
+  ChangeBlackoutAcknowledgement,
+  ChangeBlackoutScheduleWarning,
+} from "@/components/change-blackout-schedule-warning";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -717,6 +720,8 @@ export default function Changes() {
   const [alertLinkUnavailable, setAlertLinkUnavailable] = useState(false);
   const [detailTab, setDetailTab] = useState("details");
   const [editingChange, setEditingChange] = useState<ChangeWithDetails | null>(null);
+  const [saveBlackoutConflicts, setSaveBlackoutConflicts] = useState<ChangeBlackoutConflict[]>([]);
+  const [saveBlackoutAcknowledged, setSaveBlackoutAcknowledged] = useState(false);
   const [approvalComment, setApprovalComment] = useState("");
   const [blackoutAcknowledged, setBlackoutAcknowledged] = useState(false);
   const [assignDialogOpen, setAssignDialogOpen] = useState(false);
@@ -818,8 +823,25 @@ export default function Changes() {
   // ── Mutations ─────────────────────────────────────────────────────────────
   const updateMutation = useMutation({
     mutationFn: async ({ id, data }: { id: string; data: any }) => (await apiRequest("PUT", `/api/changes/${id}`, data)).json(),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/changes"] }); toast({ title: "Change Updated" }); setDialogOpen(false); setEditingChange(null); },
-    onError: () => toast({ title: "Error", description: "Failed to update change", variant: "destructive" }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/changes"] });
+      toast({ title: "Change Updated" });
+      setDialogOpen(false);
+      setEditingChange(null);
+      setSaveBlackoutConflicts([]);
+      setSaveBlackoutAcknowledged(false);
+    },
+    onError: (error: Error) => {
+      const responseBody = error.message.slice(error.message.indexOf(":") + 1).trim();
+      let payload: { code?: string; message?: string; blackoutConflicts?: ChangeBlackoutConflict[] } = {};
+      try { payload = JSON.parse(responseBody); } catch { /* Use the existing generic message below. */ }
+      if (payload.code === "BLACKOUT_ACKNOWLEDGEMENT_REQUIRED") {
+        setSaveBlackoutConflicts(payload.blackoutConflicts ?? []);
+        setSaveBlackoutAcknowledged(false);
+        return;
+      }
+      toast({ title: "Error", description: payload.message ?? "Failed to update change", variant: "destructive" });
+    },
   });
 
   const deleteMutation = useMutation({
@@ -982,6 +1004,8 @@ export default function Changes() {
       }
     }
     setEditingChange(detailedChange);
+    setSaveBlackoutConflicts([]);
+    setSaveBlackoutAcknowledged(false);
     form.reset({
       title: detailedChange.title, description: detailedChange.description ?? "", type: detailedChange.type as FormData["type"],
       status: detailedChange.status as FormData["status"],
@@ -1011,6 +1035,9 @@ export default function Changes() {
       targetApplicationIds: data.targetApplicationIds,
       targetServerIds: data.targetServerIds,
       targetAssetIds: data.targetAssetIds,
+      acknowledgedBlackoutConflicts: saveBlackoutAcknowledged
+        ? saveBlackoutConflicts.map(({ id, overlapStartDate, overlapEndDate }) => ({ id, overlapStartDate, overlapEndDate }))
+        : [],
     };
     if (editingChange) updateMutation.mutate({ id: editingChange.id, data: payload });
   }
@@ -2164,16 +2191,29 @@ export default function Changes() {
               />
               <div className="grid grid-cols-2 gap-4">
                 <FormField control={form.control} name="scheduledStart" render={({ field }) => (
-                  <FormItem><FormLabel>Scheduled Start</FormLabel><FormControl><CalendarDateField value={field.value ?? ""} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
+                  <FormItem><FormLabel>Scheduled Start</FormLabel><FormControl><CalendarDateField value={field.value ?? ""} onChange={event => {
+                    field.onChange(event);
+                    setSaveBlackoutConflicts([]);
+                    setSaveBlackoutAcknowledged(false);
+                  }} /></FormControl><FormMessage /></FormItem>
                 )} />
                 <FormField control={form.control} name="scheduledEnd" render={({ field }) => (
-                  <FormItem><FormLabel>Scheduled End</FormLabel><FormControl><CalendarDateField value={field.value ?? ""} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
+                  <FormItem><FormLabel>Scheduled End</FormLabel><FormControl><CalendarDateField value={field.value ?? ""} onChange={event => {
+                    field.onChange(event);
+                    setSaveBlackoutConflicts([]);
+                    setSaveBlackoutAcknowledged(false);
+                  }} /></FormControl><FormMessage /></FormItem>
                 )} />
               </div>
               <ChangeBlackoutScheduleWarning
                 scheduledStart={editScheduledStart}
                 scheduledEnd={editScheduledEnd}
                 enabled={dialogOpen && canManageChange}
+              />
+              <ChangeBlackoutAcknowledgement
+                conflicts={saveBlackoutConflicts}
+                acknowledged={saveBlackoutAcknowledged}
+                onAcknowledgedChange={setSaveBlackoutAcknowledged}
               />
               {/* CAB section */}
               <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-3 space-y-3">
@@ -2204,7 +2244,7 @@ export default function Changes() {
               )} />
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
-                <Button type="submit" disabled={updateMutation.isPending}>
+                <Button type="submit" disabled={updateMutation.isPending || (saveBlackoutConflicts.length > 0 && !saveBlackoutAcknowledged)}>
                   {updateMutation.isPending && <Loader2 className="h-4 w-4 animate-spin mr-2" />}
                   Save Changes
                 </Button>

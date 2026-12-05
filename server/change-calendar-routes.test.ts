@@ -32,6 +32,9 @@ const state = vi.hoisted(() => ({
     getTickets: vi.fn(),
     getPendingCabAlertChanges: vi.fn(),
     getDisabledCabAlertChanges: vi.fn(),
+    getChange: vi.fn(),
+    createChange: vi.fn(),
+    updateChangeWithCabStatusGuard: vi.fn(),
   },
 }));
 
@@ -78,6 +81,9 @@ describe("change calendar routes", () => {
     state.storage.getPermissions.mockResolvedValue([]);
     state.storage.getRolesWithDetails.mockResolvedValue([]);
     state.storage.getUserRoles.mockResolvedValue([]);
+    state.storage.getChange.mockResolvedValue(undefined);
+    state.storage.createChange.mockResolvedValue({ id: "created-change" });
+    state.storage.updateChangeWithCabStatusGuard.mockResolvedValue({ change: { id: "change-1" }, cabPending: false });
     state.storage.getModuleSetting.mockImplementation(async (moduleKey: string) => ({ moduleKey, enabled: true }));
     state.storage.getAssets.mockResolvedValue([]);
     state.storage.getMaintenanceSchedules.mockResolvedValue([]);
@@ -107,6 +113,9 @@ describe("change calendar routes", () => {
     state.notifications = [];
     state.storage.getUserPermissions.mockImplementation(async (id: string) => state.permissions.get(id) ?? []);
     state.storage.getUserRoles.mockResolvedValue([]);
+    state.storage.getChange.mockResolvedValue(undefined);
+    state.storage.createChange.mockResolvedValue({ id: "created-change" });
+    state.storage.updateChangeWithCabStatusGuard.mockResolvedValue({ change: { id: "change-1" }, cabPending: false });
     state.storage.getModuleSetting.mockImplementation(async (moduleKey: string) => ({ moduleKey, enabled: true }));
     state.storage.getAssets.mockResolvedValue([]);
     state.storage.getMaintenanceSchedules.mockResolvedValue([]);
@@ -294,6 +303,50 @@ describe("change calendar routes", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ blackoutConflicts: [] });
+  });
+
+  it("requires managers to acknowledge current blackout conflicts when creating a change", async () => {
+    const response = await request("POST", "/api/changes", {
+      title: "Quarter-end maintenance",
+      scheduledStart: "2026-11-13",
+      scheduledEnd: "2026-11-14",
+    });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "BLACKOUT_ACKNOWLEDGEMENT_REQUIRED",
+      blackoutConflicts: [{
+        id: "blackout-1",
+        title: "Quarter-end freeze",
+        overlapStartDate: "2026-11-13",
+        overlapEndDate: "2026-11-14",
+      }],
+    });
+    expect(state.storage.createChange).not.toHaveBeenCalled();
+  });
+
+  it("requires managers to acknowledge current blackout conflicts when editing a change", async () => {
+    state.storage.getChange.mockResolvedValue({
+      id: "change-1",
+      title: "Database maintenance",
+      scheduledStart: new Date("2026-11-13T00:00:00.000Z"),
+      scheduledEnd: new Date("2026-11-14T00:00:00.000Z"),
+    });
+    const response = await request("PUT", "/api/changes/change-1", {
+      title: "Database maintenance",
+    });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "BLACKOUT_ACKNOWLEDGEMENT_REQUIRED",
+      blackoutConflicts: [{
+        id: "blackout-1",
+        title: "Quarter-end freeze",
+        overlapStartDate: "2026-11-13",
+        overlapEndDate: "2026-11-14",
+      }],
+    });
+    expect(state.storage.updateChangeWithCabStatusGuard).not.toHaveBeenCalled();
   });
 
   it.each([

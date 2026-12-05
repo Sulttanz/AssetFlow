@@ -121,6 +121,62 @@ describe("new change blackout warnings", () => {
     await waitFor(() => expect(screen.queryByText("Quarter-end freeze")).toBeNull());
   });
 
+  it("shows save-time blackout conflicts and requires acknowledgement before retrying", async () => {
+    currentConflicts = [];
+    render(<QueryClientProvider client={queryClient}><NewChangePage /></QueryClientProvider>);
+    const [startField, endField] = screen.getAllByPlaceholderText("DD-MM-YYYY");
+    fireEvent.change(screen.getByLabelText("Change title"), { target: { value: "Quarter-end maintenance" } });
+    fireEvent.change(screen.getByLabelText(/Description/), { target: { value: "Planned maintenance" } });
+    fireEvent.change(screen.getByLabelText(/Impact analysis/), { target: { value: "Brief service interruption" } });
+    fireEvent.change(screen.getByLabelText(/Implementation plan/), { target: { value: "Apply the update" } });
+    fireEvent.change(screen.getByLabelText(/Rollback plan/), { target: { value: "Restore the previous version" } });
+    fireEvent.change(screen.getByLabelText(/Test and validation plan/), { target: { value: "Confirm service health" } });
+    fireEvent.change(startField, { target: { value: "13-11-2026" } });
+    fireEvent.change(endField, { target: { value: "14-11-2026" } });
+    await waitFor(() => expect(requestedRanges.length).toBeGreaterThan(0));
+
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    const postBodies: unknown[] = [];
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, options?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/changes" && options?.method === "POST") {
+        postBodies.push(JSON.parse(String(options.body)));
+        if (postBodies.length === 1) {
+          return {
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({
+              code: "BLACKOUT_ACKNOWLEDGEMENT_REQUIRED",
+              blackoutConflicts: [blackoutConflict],
+            }),
+          } as Response;
+        }
+        return { ok: true, json: async () => ({ id: "change-1" }) } as Response;
+      }
+      return originalFetch(url, options);
+    });
+
+    expect(screen.getByRole("button", { name: "Create change draft" }).closest("form")!.checkValidity()).toBe(true);
+    fireEvent.submit(screen.getByRole("button", { name: "Create change draft" }).closest("form")!);
+    await waitFor(() => expect(postBodies).toHaveLength(1));
+    const checkbox = await screen.findByRole("checkbox", { name: /I reviewed the current blackout periods/ });
+    expect(screen.getByText("Quarter-end freeze")).toBeTruthy();
+    const submitButton = screen.getByRole("button", { name: "Create change draft" }) as HTMLButtonElement;
+    expect(submitButton.disabled).toBe(true);
+
+    fireEvent.click(checkbox);
+    expect(submitButton.disabled).toBe(false);
+    fireEvent.click(submitButton);
+    await waitFor(() => expect(postBodies).toHaveLength(2));
+    expect(postBodies[1]).toMatchObject({
+      acknowledgedBlackoutConflicts: [{
+        id: "freeze-1",
+        overlapStartDate: "2026-11-13",
+        overlapEndDate: "2026-11-14",
+      }],
+    });
+  });
+
   it("does not request blackout data for a project end-user request", async () => {
     auth.role = "end_user";
     auth.canManage = false;
