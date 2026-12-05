@@ -463,7 +463,7 @@ export function registerBackupGovernanceRoutes(
         const { filePath: _filePath, fileName: _fileName, ...metadata } = verified;
         res.json(metadata);
       }));
-    app.get(`${collectionPath}/:id/evidence/:attachmentId`, requireAuth, requireAssetManagement, route(false, async (req, res) => {
+    app.get(`${collectionPath}/:id/evidence/:attachmentId`, requireAuth, requireAssetManagement, route(false, async (req, res, user) => {
       const parent = await getEvidenceParent(kind, req.params.id);
       if (!parent) throw new BackupError(404, "Backup record not found");
       const [attachment] = await db.select().from(backupEvidenceAttachments).where(and(
@@ -485,6 +485,22 @@ export function registerBackupGovernanceRoutes(
         throw new BackupError(status, status === 404 ? "Evidence file is unavailable." : "Evidence storage is unavailable.");
       }
       if (!matchesEvidenceDigest(contents, attachment.sha256Digest)) {
+        await db.transaction(async tx => {
+          await writeAudit(
+            tx,
+            req,
+            user.id,
+            "INTEGRITY_FAILURE",
+            "backup_evidence_attachments",
+            attachment.id,
+            `Backup evidence attachment ${attachment.id}`,
+            null,
+            {
+              eventType: "evidence_digest_mismatch",
+              expectedDigest: attachment.sha256Digest,
+            },
+          );
+        });
         throw new BackupError(500, "Evidence file integrity verification failed; download blocked.");
       }
       res.attachment(attachment.originalName).type(attachment.fileType).send(contents);

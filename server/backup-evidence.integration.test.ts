@@ -2,7 +2,7 @@
 import express, { type RequestHandler } from "express";
 import type { Server } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as s from "@shared/schema";
 import { db, pool } from "./db";
@@ -156,6 +156,11 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
     const download = await request(`${path}/${firstFile.id}`, auditorId);
     expect(download.status).toBe(200);
     expect(await download.text()).toBe("%PDF-1.7 first");
+    const successfulDownloadEvents = await db.select({ id: s.auditLogs.id }).from(s.auditLogs).where(and(
+      eq(s.auditLogs.recordId, firstFile.id),
+      eq(s.auditLogs.action, "INTEGRITY_FAILURE"),
+    ));
+    expect(successfulDownloadEvents).toHaveLength(0);
     const objectName = getBackupEvidenceObjectName(storedFile.filePath)!;
     storedObjects.set(objectName, Buffer.from("%PDF-1.7 changed"));
     const tamperedDownload = await request(`${path}/${firstFile.id}`, auditorId);
@@ -163,6 +168,52 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
     expect(await tamperedDownload.json()).toMatchObject({
       message: "Evidence file integrity verification failed; download blocked.",
     });
+    const [integrityEvent] = await db.select({
+      userId: s.auditLogs.userId,
+      action: s.auditLogs.action,
+      tableName: s.auditLogs.tableName,
+      recordId: s.auditLogs.recordId,
+      recordName: s.auditLogs.recordName,
+      newValues: s.auditLogs.newValues,
+      timestamp: s.auditLogs.timestamp,
+    }).from(s.auditLogs).where(and(
+      eq(s.auditLogs.recordId, firstFile.id),
+      eq(s.auditLogs.action, "INTEGRITY_FAILURE"),
+    )).limit(1);
+    expect(integrityEvent).toMatchObject({
+      userId: auditorId,
+      action: "INTEGRITY_FAILURE",
+      tableName: "backup_evidence_attachments",
+      recordId: firstFile.id,
+      recordName: `Backup evidence attachment ${firstFile.id}`,
+    });
+    expect(integrityEvent.timestamp).toBeInstanceOf(Date);
+    expect(JSON.parse(integrityEvent.newValues!)).toEqual({
+      eventType: "evidence_digest_mismatch",
+      expectedDigest,
+    });
+    expect(integrityEvent.newValues).not.toContain("%PDF-1.7");
+    expect(integrityEvent.newValues).not.toContain("replit-app-storage");
+
+    const missingAttachmentId = randomUUID();
+    const missingContents = Buffer.from("%PDF-1.7 missing");
+    await db.insert(s.backupEvidenceAttachments).values({
+      id: missingAttachmentId,
+      jobRunId: runId,
+      version: 1,
+      originalName: "missing.pdf",
+      fileName: `${missingAttachmentId}.pdf`,
+      fileType: "application/pdf",
+      fileSize: missingContents.length,
+      filePath: `replit-app-storage://backup-evidence/${missingAttachmentId}.pdf`,
+      sha256Digest: createHash("sha256").update(missingContents).digest("hex"),
+      uploadedBy: managerId,
+    });
+    expect((await request(`${path}/${missingAttachmentId}`, auditorId)).status).toBe(503);
+    expect(await db.select({ id: s.auditLogs.id }).from(s.auditLogs).where(and(
+      eq(s.auditLogs.recordId, missingAttachmentId),
+      eq(s.auditLogs.action, "INTEGRITY_FAILURE"),
+    ))).toHaveLength(0);
     expect((await upload(path, auditorId, "blocked.pdf", "%PDF-1.7", "application/pdf")).status).toBe(403);
     expect((await upload(path, managerId, "blocked.exe", "invalid", "application/octet-stream")).status).toBe(400);
   });
