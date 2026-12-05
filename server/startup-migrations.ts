@@ -214,12 +214,22 @@ export function assertAdditiveMigration(sql: string, name: string): void {
       ))
     ) continue;
     if (
+      name === "20270105_change_number_sequence.sql" &&
+      /^ALTER TABLE changes ALTER COLUMN change_number SET DEFAULT\s*\('CHG-' \|\| regexp_replace\('000000' \|\| nextval\('change_number_seq'\)::text, '\^0\+\(\?=\[0-9\]\{6\}\)', ''\)\)$/i.test(statement)
+    ) continue;
+    if (
       /^\s*(?:DROP|DELETE\b|TRUNCATE|RENAME|UPDATE)\b/i.test(statement) ||
       /^ALTER TABLE\b[\s\S]*\b(?:DROP|ALTER COLUMN|RENAME)\b/i.test(statement)
     ) {
       throw new Error(`Migration ${name} contains a destructive SQL operation.`);
     }
     const allowed =
+      (name === "20270105_change_number_sequence.sql" &&
+        /^CREATE SEQUENCE IF NOT EXISTS change_number_seq START WITH 1$/i.test(statement)) ||
+      (name === "20270105_change_number_sequence.sql" &&
+        /^SELECT setval\(\s*'change_number_seq',\s*GREATEST\(\s*COALESCE\(\(SELECT max\(substring\(change_number FROM '\^CHG-\(\[0-9\]\{1,18\}\)\$'\)::bigint\) FROM changes\), 0\),\s*\(SELECT last_value FROM change_number_seq\)\s*\),\s*COALESCE\(\(SELECT max\(substring\(change_number FROM '\^CHG-\(\[0-9\]\{1,18\}\)\$'\)::bigint\) FROM changes\), 0\) > 0\s*OR \(SELECT is_called FROM change_number_seq\)\s*\)$/i.test(statement)) ||
+      (name === "20270105_change_number_sequence.sql" &&
+        /^ALTER TABLE changes ALTER COLUMN change_number SET DEFAULT\s*\('CHG-' \|\| regexp_replace\('000000' \|\| nextval\('change_number_seq'\)::text, '\^0\+\(\?=\[0-9\]\{6\}\)', ''\)\)$/i.test(statement)) ||
       /^CREATE TABLE IF NOT EXISTS\b/i.test(statement) ||
       /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS\b/i.test(statement) ||
       /^ALTER TABLE\b[\s\S]*\bADD COLUMN IF NOT EXISTS\b/i.test(statement) ||

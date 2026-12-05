@@ -220,6 +220,27 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 ;
 
 
+  it("allocates unique change numbers concurrently and does not reuse a number after deletion", async () => {
+    const concurrentChanges = await Promise.all(Array.from({ length: 12 }, (_, index) =>
+      storage.createChange({ title: `Concurrent sequence allocation ${index + 1}` }),
+    ));
+    const changeNumbers = concurrentChanges.map(change => change.changeNumber);
+    const numericSuffixes = changeNumbers.map(changeNumber => Number(changeNumber.slice("CHG-".length)));
+
+    expect(new Set(changeNumbers).size).toBe(concurrentChanges.length);
+    expect(numericSuffixes.every(Number.isSafeInteger)).toBe(true);
+
+    const highestChange = concurrentChanges.reduce((highest, current) =>
+      current.changeNumber > highest.changeNumber ? current : highest,
+    );
+    await db.delete(changes).where(eq(changes.id, highestChange.id));
+
+    const afterDeletion = await storage.createChange({ title: "Change created after a numbered change was deleted" });
+    expect(afterDeletion.changeNumber).not.toBe(highestChange.changeNumber);
+    expect(Number(afterDeletion.changeNumber.slice("CHG-".length))).toBeGreaterThan(Math.max(...numericSuffixes));
+  });
+
+
   it("reloads saved targets and keeps relationship exposure identical in review, tracker, risk and report responses", async () => {
     const userId = randomUUID();
     const applicationId = randomUUID();

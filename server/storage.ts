@@ -4738,9 +4738,7 @@ export class DatabaseStorage implements IStorage {
   }
   async createChange(change: InsertChange, options?: ChangeSaveOptions): Promise<Change> {
     return db.transaction(async tx => {
-      const countResult = await tx.select({ count: sql<number>`count(*)` }).from(changes);
-      const seq = Number(countResult[0]?.count || 0) + 1;
-      const [created] = await tx.insert(changes).values({ ...change, changeNumber: `CHG-${String(seq).padStart(6,"0")}` }).returning();
+      const [created] = await tx.insert(changes).values(change).returning();
       await options?.syncTargets?.(tx, created.id);
       return created;
     });

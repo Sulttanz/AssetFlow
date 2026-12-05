@@ -188,6 +188,14 @@ describe("on-prem startup migrations", () => {
     expect(migration).toMatch(/ALTER TABLE users\s+ADD COLUMN IF NOT EXISTS change_report_page_size integer/i);
   });
 
+  it("accepts the additive PostgreSQL change-number sequence migration", async () => {
+    const migration = await readFile("migrations/onprem/20270105_change_number_sequence.sql", "utf8");
+    expect(() => assertAdditiveMigration(migration, "20270105_change_number_sequence.sql")).not.toThrow();
+    expect(migration).toMatch(/CREATE SEQUENCE IF NOT EXISTS change_number_seq/i);
+    expect(migration).toMatch(/max\(substring\(change_number FROM '\^CHG-/i);
+    expect(migration).toMatch(/ALTER TABLE changes ALTER COLUMN change_number SET DEFAULT/i);
+  });
+
   it("reports a blocked migration with a credential-safe startup failure signal", async () => {
     tempDirectory = await mkdtemp(path.join(os.tmpdir(), "onprem-migration-failure-test-"));
     const filename = "20261208_blocked_upgrade.sql";

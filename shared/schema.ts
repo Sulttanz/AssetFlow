@@ -243,9 +243,11 @@ export type ChangeEscalationHistoryEntry = {
   reviewVersion: number;
 };
 
+export const changeNumberSequence = pgSequence("change_number_seq", { startWith: 1 });
 export const changes = pgTable("changes", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  changeNumber: text("change_number").notNull().unique(),
+  changeNumber: text("change_number").notNull().unique()
+    .default(sql`'CHG-' || regexp_replace('000000' || nextval('change_number_seq')::text, '^0+(?=[0-9]{6})', '')`),
   title: text("title").notNull(),
   description: text("description"),
   type: text("type").notNull().default("normal"),
