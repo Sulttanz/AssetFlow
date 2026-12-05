@@ -501,7 +501,7 @@ describe("CAB assignment history lookup index", () => {
 
   if (cabAssignmentWriteBenchmarkEnabled) {
     it.skipIf(!databaseIntegrationEnabled)(
-      "benchmarks assignment writes across history sizes with and without the composite index",
+      "benchmarks assignment writes across history sizes and distributions with and without the composite index",
       async () => {
         if (!plannerPool) throw new Error("CAB assignment write benchmark database was not initialized");
 
@@ -510,8 +510,12 @@ describe("CAB assignment history lookup index", () => {
           await client.query("SET max_parallel_workers_per_gather = 0");
 
           const historySizes = [8_000, 60_000, 240_000];
-          const workloads: Array<Record<string, unknown>> = [];
-          for (const baselineRows of historySizes) {
+          const distributions = ["spread", "concentrated"] as const;
+          const benchmarkWorkloads = historySizes.flatMap(baselineRows =>
+            distributions.map(distribution => ({ baselineRows, distribution })),
+          );
+          const reportedWorkloads: Array<Record<string, unknown>> = [];
+          for (const { baselineRows, distribution } of benchmarkWorkloads) {
           const withIndexTable = "cab_assignment_write_benchmark_with_index";
           const withoutIndexTable = "cab_assignment_write_benchmark_without_index";
           const writesPerOperation = 1_000;
@@ -544,24 +548,33 @@ describe("CAB assignment history lookup index", () => {
               INSERT INTO ${table} (id, change_id, original_approver_id, decision, removed_at)
               SELECT
                 'history-' || lpad(row_no::text, 7, '0'),
-                'change-' || (((row_no - 1) / 4) + 1),
+                CASE
+                  WHEN $2 = 'concentrated' AND row_no <= (($1::int * 9) / 10)
+                    THEN 'change-1'
+                  WHEN $2 = 'concentrated'
+                    THEN 'change-' || ((((row_no - (($1::int * 9) / 10) - 1) / 4) + 2))
+                  ELSE 'change-' || (((row_no - 1) / 4) + 1)
+                END,
                 'approver-' || (row_no % 256),
                 'approved',
                 CASE WHEN row_no % 19 = 0 THEN TIMESTAMP '2026-01-01 00:00:00' ELSE NULL END
               FROM generate_series(1, $1::int) AS rows(row_no);
-            `, [baselineRows]);
+            `, [baselineRows, distribution]);
             await client.query(`
               INSERT INTO ${table} (id, change_id, original_approver_id, decision, removed_at)
               SELECT
                 operation || '-' || lpad(round_no::text, 3, '0') || '-' || lpad(row_no::text, 4, '0'),
-                'write-change-' || round_no || '-' || row_no,
+                CASE
+                  WHEN $1 = 'concentrated' THEN 'change-1'
+                  ELSE 'write-change-' || round_no || '-' || row_no
+                END,
                 'write-approver-' || row_no,
                 'pending',
                 NULL
               FROM unnest(ARRAY['decision', 'removal']) AS operations(operation)
               CROSS JOIN generate_series(1, ${rounds}) AS rounds(round_no)
               CROSS JOIN generate_series(1, ${writesPerOperation}) AS targets(row_no);
-            `);
+            `, [distribution]);
           }
 
           await client.query(`
@@ -592,8 +605,10 @@ describe("CAB assignment history lookup index", () => {
                 INSERT INTO ${table} (id, change_id, original_approver_id, decision, removed_at)
                 SELECT
                   'insert-' || '${roundId}' || '-' || lpad(row_no::text, 4, '0'),
-                  'insert-change-${roundId}-' || row_no,
-                  'insert-approver-' || row_no,
+                  ${distribution === "concentrated"
+                    ? "'change-1'"
+                    : `'insert-change-${roundId}-' || row_no`},
+                  'insert-approver-' || (row_no % 256),
                   'pending',
                   NULL
                 FROM generate_series(1, $1::int) AS rows(row_no)
@@ -692,8 +707,9 @@ describe("CAB assignment history lookup index", () => {
           const indexBytes = Number(indexSizeResult.rows[0]?.index_bytes);
           expect(indexBytes).toBeGreaterThan(0);
 
-          workloads.push({
+          reportedWorkloads.push({
             baselineRows,
+            distribution,
             writesPerOperation,
             rounds,
             indexBytes,
@@ -702,8 +718,8 @@ describe("CAB assignment history lookup index", () => {
           });
           }
 
-          console.info("CAB assignment history write benchmark across history sizes", JSON.stringify({
-            workloads,
+          console.info("CAB assignment history write benchmark across history sizes and distributions", JSON.stringify({
+            workloads: reportedWorkloads,
           }));
         } finally {
           client.release();
