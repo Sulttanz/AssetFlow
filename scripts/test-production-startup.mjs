@@ -141,6 +141,8 @@ async function startNeonWebSocketProxy(targetPort, proxyPort) {
   const webSockets = new Set();
   const pendingUpgrades = new Set();
   let stalled = false;
+  let pendingHealthQueryDrop;
+  let activeHealthQuerySocket;
 
   function acceptUpgrade(upgrade) {
     if (!pendingUpgrades.delete(upgrade)) return;
@@ -153,7 +155,18 @@ async function startNeonWebSocketProxy(targetPort, proxyPort) {
         upstream.destroy();
       };
       webSocket.on("message", data => {
-        if (!upstream.destroyed) upstream.write(Buffer.from(data));
+        if (upstream.destroyed) return;
+        const message = Buffer.from(data);
+        if (pendingHealthQueryDrop && message.includes(Buffer.from("SELECT 1"))) {
+          upstream.write(message);
+          upstream.pause();
+          const resolve = pendingHealthQueryDrop;
+          pendingHealthQueryDrop = undefined;
+          activeHealthQuerySocket = webSocket;
+          resolve();
+          return;
+        }
+        upstream.write(message);
       });
       webSocket.on("error", closeConnection);
       webSocket.on("close", () => upstream.destroy());
@@ -190,6 +203,22 @@ async function startNeonWebSocketProxy(targetPort, proxyPort) {
       if (!stalled) {
         for (const upgrade of [...pendingUpgrades]) acceptUpgrade(upgrade);
       }
+    },
+    waitForHealthQuery() {
+      assert.equal(pendingHealthQueryDrop, undefined, "A Neon health-query drop is already armed.");
+      assert.equal(activeHealthQuerySocket, undefined, "A Neon health query is already paused.");
+      let resolve;
+      const queryStarted = new Promise(done => {
+        resolve = done;
+      });
+      pendingHealthQueryDrop = resolve;
+      return queryStarted;
+    },
+    dropActiveHealthQuery() {
+      assert.ok(activeHealthQuerySocket, "No active Neon health query is available to drop.");
+      const webSocket = activeHealthQuerySocket;
+      activeHealthQuerySocket = undefined;
+      webSocket.terminate();
     },
     async close() {
       for (const upgrade of pendingUpgrades) upgrade.socket.destroy();
@@ -584,6 +613,46 @@ try {
     READINESS_NEON_TEST_WS_PROXY: `127.0.0.1:${neonProxyPort}/v2`,
   });
   await waitForHealthStatus(assignedPort, 200, "ok", 90_000, "Neon driver startup", true);
+  const healthQueryStarted = neonWebSocketProxy.waitForHealthQuery();
+  const droppedConnectionHealthStartedAt = Date.now();
+  const droppedConnectionHealthCheck = fetch(`http://127.0.0.1:${assignedPort}/api/health`, {
+    signal: AbortSignal.timeout(STALLED_DATABASE_HEALTH_BOUND_MS),
+  });
+  let healthQueryStartTimeout;
+  try {
+    await Promise.race([
+      healthQueryStarted,
+      new Promise((_, reject) => {
+        healthQueryStartTimeout = setTimeout(
+          () => reject(startupFailure("Neon health query did not reach the established WebSocket.")),
+          STALLED_DATABASE_HEALTH_BOUND_MS,
+        );
+      }),
+    ]);
+  } finally {
+    if (healthQueryStartTimeout) clearTimeout(healthQueryStartTimeout);
+  }
+  await new Promise(resolve => setTimeout(resolve, 50));
+  neonWebSocketProxy.dropActiveHealthQuery();
+  const droppedConnectionResponse = await droppedConnectionHealthCheck;
+  const droppedConnectionBody = await droppedConnectionResponse.json().catch(() => null);
+  const droppedConnectionElapsedMs = Date.now() - droppedConnectionHealthStartedAt;
+  assert.equal(
+    droppedConnectionResponse.status,
+    503,
+    `Health check expected HTTP 503 after its established Neon WebSocket dropped, got ${droppedConnectionResponse.status} (${JSON.stringify(droppedConnectionBody)}).`,
+  );
+  assert.deepEqual(
+    droppedConnectionBody,
+    { status: "unavailable" },
+    "Health check returned an unexpected response after its established Neon WebSocket dropped.",
+  );
+  assert.ok(
+    droppedConnectionElapsedMs <= STALLED_DATABASE_HEALTH_BOUND_MS,
+    `Health check took ${droppedConnectionElapsedMs}ms after its established Neon WebSocket dropped, exceeding the ${STALLED_DATABASE_HEALTH_BOUND_MS}ms bound.`,
+  );
+  console.log(`Health returned unavailable after its established Neon WebSocket dropped (${droppedConnectionElapsedMs}ms).`);
+  await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "Neon WebSocket mid-query recovery");
   await neonWebSocketProxy.stallHandshake();
   try {
     await assertUnavailableConcurrentlyWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
@@ -591,7 +660,7 @@ try {
     neonWebSocketProxy.setStalled(false);
   }
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "Neon WebSocket setup recovery");
-  console.log(`Production health smoke test passed: ${CONCURRENT_HEALTH_CHECK_COUNT} concurrent health requests returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during PostgreSQL connection stalls and Neon WebSocket setup stalls, repeated stalled-query bursts kept readiness pool work bounded, a database-backed application request recovered promptly after PostgreSQL was restored, health recovered after each condition was removed, and health also recovered after a full database outage on assigned PORT=${assignedPort}.`);
+  console.log(`Production health smoke test passed: ${CONCURRENT_HEALTH_CHECK_COUNT} concurrent health requests returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during PostgreSQL connection stalls and Neon WebSocket setup stalls, an established Neon WebSocket drop during SELECT 1 returned unavailable and recovered within bounds, repeated stalled-query bursts kept readiness pool work bounded, a database-backed application request recovered promptly after PostgreSQL was restored, health recovered after each condition was removed, and health also recovered after a full database outage on assigned PORT=${assignedPort}.`);
 } finally {
   await stopApp();
   try {
