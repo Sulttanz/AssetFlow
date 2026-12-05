@@ -38,6 +38,28 @@ describe("MemStorage change lifecycle", () => {
     expect((await storage.getChanges()).map(change => change.id)).toEqual(expect.arrayContaining([second.id, third.id]));
   });
 
+  it("assigns distinct sequential numbers to concurrent creates and keeps each record readable", async () => {
+    const createCount = 8;
+    const created = await Promise.all(
+      Array.from({ length: createCount }, (_, index) =>
+        storage.createChange({ title: `Concurrent change ${index + 1}` }),
+      ),
+    );
+    const numbers = created.map(change => change.changeNumber);
+
+    expect(new Set(numbers).size).toBe(createCount);
+    expect([...numbers].sort()).toEqual(
+      Array.from({ length: createCount }, (_, index) => `CHG-${String(index + 1).padStart(6, "0")}`),
+    );
+    for (const change of created) {
+      expect(await storage.getChange(change.id)).toMatchObject({
+        id: change.id,
+        changeNumber: change.changeNumber,
+        title: change.title,
+      });
+    }
+  });
+
   it("updates an existing change while preserving its identity and creation time", async () => {
     vi.useFakeTimers();
     const createdAt = new Date("2026-11-15T12:00:00.000Z");
