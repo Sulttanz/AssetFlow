@@ -105,6 +105,15 @@ For the future Docker-based Nginx/ModSecurity migration, use the complete [on-pr
 
 Requirements: Node.js 20, npm, PostgreSQL 16, 17, or 18, and the WebSocket-compatible database transport described above. These are the supported PostgreSQL major versions. Provide a database user permitted to create the migration ledger and apply schema changes.
 
+On a fresh Debian or Ubuntu host without a PostgreSQL cluster on port 5432,
+`scripts/onprem-install.sh` configures the signed PostgreSQL PGDG apt repository
+and installs the newest available supported major: 18, then 17, then 16. If a
+cluster already uses port 5432, the installer reuses it only when its major is
+supported. On reruns it does not install a different PostgreSQL major; it checks
+the local server and stops if the version is outside 16–18. PostgreSQL
+major-version migrations must be planned and completed separately before rerunning
+the AssetFlow installer.
+
 1. Install the release and its dependencies:
 
    ```sh

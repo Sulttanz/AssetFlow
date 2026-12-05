@@ -54,6 +54,24 @@ if [[ "${ID:-}" != "ubuntu" && "${ID:-}" != "debian" ]]; then
   exit 1
 fi
 
+APP_CHECKOUT_PRESENT=false
+if [[ -d "$APP_DIR/.git" ]]; then APP_CHECKOUT_PRESENT=true; fi
+
+# Preserve an existing default cluster. PostgreSQL major upgrades are not part
+# of an AssetFlow installer rerun; an unsupported cluster must be migrated
+# explicitly rather than replaced or shadowed by a newly-created cluster.
+POSTGRES_5432_CLUSTER_MAJOR=""
+if command -v pg_lsclusters >/dev/null 2>&1; then
+  POSTGRES_5432_CLUSTER_MAJOR="$(pg_lsclusters --no-header 2>/dev/null |
+    awk '$3 == "5432" { print $1; exit }' || true)"
+fi
+if [[ -n "$POSTGRES_5432_CLUSTER_MAJOR" &&
+      ! "$POSTGRES_5432_CLUSTER_MAJOR" =~ ^(16|17|18)$ ]]; then
+  echo "PostgreSQL ${POSTGRES_5432_CLUSTER_MAJOR} is installed on port 5432, but AssetFlow supports PostgreSQL 16, 17, and 18." >&2
+  echo "The installer will not perform a PostgreSQL major-version upgrade; migrate the cluster explicitly and rerun." >&2
+  exit 1
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 # Remove stale NodeSource entries before apt-get update: a broken legacy source
 # can make apt fail before the installer gets a chance to repair it.
@@ -64,8 +82,61 @@ rm -f \
   /usr/share/keyrings/nodesource*.gpg
 apt-get update
 apt-get install -y --no-install-recommends \
-  ca-certificates curl gnupg git build-essential postgresql postgresql-contrib \
-  openssl sudo iproute2
+  ca-certificates curl gnupg git build-essential openssl sudo iproute2
+
+# Fresh installs use the newest PostgreSQL major in the supported 16–18 range.
+# On an upgrade, leave all installed PostgreSQL packages and clusters untouched.
+if [[ "$APP_CHECKOUT_PRESENT" != true ]]; then
+  if [[ -n "$POSTGRES_5432_CLUSTER_MAJOR" ]]; then
+    echo "Reusing the existing PostgreSQL ${POSTGRES_5432_CLUSTER_MAJOR} cluster on port 5432."
+  else
+    POSTGRES_APT_CODENAME="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
+    if [[ ! "$POSTGRES_APT_CODENAME" =~ ^[a-z0-9]+$ ]]; then
+      echo "Cannot determine a supported Debian/Ubuntu package codename for PostgreSQL." >&2
+      exit 1
+    fi
+    POSTGRES_PGDG_KEYRING_DIR="/usr/share/postgresql-common/pgdg"
+    POSTGRES_PGDG_KEY="${POSTGRES_PGDG_KEYRING_DIR}/apt.postgresql.org.asc"
+    install -d -m 0755 "$POSTGRES_PGDG_KEYRING_DIR"
+    curl --fail --silent --show-error --location \
+      https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+      | tee "$POSTGRES_PGDG_KEY" >/dev/null
+    chmod 0644 "$POSTGRES_PGDG_KEY"
+    printf 'deb [signed-by=%s] https://apt.postgresql.org/pub/repos/apt %s-pgdg main\n' \
+      "$POSTGRES_PGDG_KEY" "$POSTGRES_APT_CODENAME" \
+      > /etc/apt/sources.list.d/pgdg.list
+    apt-get update
+
+    POSTGRES_MAJOR_TO_INSTALL=""
+    for candidate_major in 18 17 16; do
+      packages_available=true
+      for package in \
+        "postgresql-${candidate_major}" \
+        "postgresql-client-${candidate_major}" \
+        "postgresql-contrib-${candidate_major}"; do
+        package_candidate="$(LC_ALL=C apt-cache policy "$package" |
+          awk '$1 == "Candidate:" { print $2; exit }')"
+        if [[ -z "$package_candidate" || "$package_candidate" == "(none)" ]]; then
+          packages_available=false
+          break
+        fi
+      done
+      if [[ "$packages_available" == true ]]; then
+        POSTGRES_MAJOR_TO_INSTALL="$candidate_major"
+        break
+      fi
+    done
+    if [[ -z "$POSTGRES_MAJOR_TO_INSTALL" ]]; then
+      echo "No supported PostgreSQL package (16, 17, or 18) is available for ${POSTGRES_APT_CODENAME}." >&2
+      exit 1
+    fi
+    apt-get install -y --no-install-recommends \
+      "postgresql-${POSTGRES_MAJOR_TO_INSTALL}" \
+      "postgresql-client-${POSTGRES_MAJOR_TO_INSTALL}" \
+      "postgresql-contrib-${POSTGRES_MAJOR_TO_INSTALL}"
+    echo "Selected supported PostgreSQL ${POSTGRES_MAJOR_TO_INSTALL}."
+  fi
+fi
 
 # Keep an already-installed supported Node.js LTS. Otherwise configure the
 # signed NodeSource Node 22 repository and install/upgrade nodejs from it.
@@ -93,7 +164,7 @@ else
   apt-get install -y --no-install-recommends nodejs
 fi
 
-for tool in git curl psql openssl node npm systemctl runuser; do
+for tool in git curl psql pg_dump openssl node npm systemctl runuser; do
   command -v "$tool" >/dev/null 2>&1 || {
     echo "Required command is unavailable after package installation: $tool" >&2
     exit 1
@@ -116,6 +187,27 @@ if [[ "$NODE_MAJOR" -lt 22 || -z "$NODE_LTS" ]]; then
 fi
 
 systemctl enable --now postgresql
+assert_supported_postgresql_server() {
+  local version_num major
+  version_num="$(sudo -u postgres psql --no-psqlrc --no-password \
+    --set=ON_ERROR_STOP=1 --tuples-only --no-align \
+    --dbname=postgres --command='SHOW server_version_num')" || {
+    echo "Could not verify the local PostgreSQL server version; refusing installation changes." >&2
+    return 1
+  }
+  if [[ ! "$version_num" =~ ^[0-9]+$ ]]; then
+    echo "PostgreSQL returned an invalid server version number; refusing installation changes." >&2
+    return 1
+  fi
+  major=$((version_num / 10000))
+  if [[ ! "$major" =~ ^(16|17|18)$ ]]; then
+    echo "PostgreSQL ${major} is unsupported; AssetFlow supports PostgreSQL 16, 17, and 18." >&2
+    echo "The installer will not upgrade or replace this database; migrate it explicitly and rerun." >&2
+    return 1
+  fi
+  echo "Verified supported PostgreSQL ${major}."
+}
+assert_supported_postgresql_server
 if ! id assetflow >/dev/null 2>&1; then
   useradd --system --user-group --home-dir /var/lib/assetflow --create-home \
     --shell /usr/sbin/nologin assetflow

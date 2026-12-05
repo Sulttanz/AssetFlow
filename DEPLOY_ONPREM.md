@@ -362,7 +362,8 @@ certificate/name is trusted; bypassing certificate warnings is not a production 
 
 ## Prerequisites
 
-- PostgreSQL client utilities (`pg_dump`) compatible with the database server.
+- PostgreSQL server 16, 17, or 18, with client utilities such as `pg_dump`
+  compatible with that server version.
 - Node.js **22+ LTS**, npm, `curl`, and an installed process manager.
 - The release artifact staged in its final directory, including `package.json`,
   `package-lock.json`, `dist/index.js`, `dist/onprem-bootstrap.sql`, static assets, `migrations/onprem/`, and
