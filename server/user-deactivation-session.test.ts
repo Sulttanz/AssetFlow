@@ -425,13 +425,15 @@ describe("user deactivation session revocation", () => {
       .filter(saved => saved.passport?.user === "target")).toHaveLength(1);
   });
 
-  it("keeps the account active and its session valid when stored sessions cannot be revoked", async () => {
+  it("keeps unrelated employees signed in when stored target sessions cannot be revoked", async () => {
     const targetSession = await signIn("target");
+    const otherEmployeeSession = await signIn("other");
     const adminSession = await signIn("admin");
     authTestState.sessionDeleteError = new Error("Session store unavailable: private-session-content");
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
 
     try {
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: otherEmployeeSession } })).status).toBe(200);
       const deactivation = await setAccountActive(adminSession, false);
 
       expect(deactivation.status).toBe(500);
@@ -445,6 +447,7 @@ describe("user deactivation session revocation", () => {
       expect(authTestState.users.get("target")?.isActive).toBe(true);
       expect(Array.from(authTestState.sessions.values()).some(saved => saved.passport?.user === "target")).toBe(true);
       expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: targetSession } })).status).toBe(200);
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: otherEmployeeSession } })).status).toBe(200);
       expect(errorLog).toHaveBeenCalledWith("Account deactivation session revocation failed", {
         operation: "deactivate_account",
         actorUserId: "admin",
