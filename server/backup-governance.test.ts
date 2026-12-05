@@ -66,8 +66,66 @@ describe("backup evidence file validation", () => {
     expect(__backupGovernanceTestUtils.matchesEvidenceDigest(contents, "invalid")).toBe(false);
   });
 
+  it("records a legacy digest only when an attested trusted original exactly matches", () => {
+    const contents = Buffer.from("%PDF-1.7 trusted");
+    const attachment = { originalName: "legacy.pdf", fileSize: contents.length };
+    const trustedOriginal = {
+      originalname: "legacy.pdf",
+      mimetype: "application/pdf",
+      size: contents.length,
+      buffer: contents,
+    };
+    const expectedDigest = __backupGovernanceTestUtils.sha256Digest(contents);
+
+    expect(__backupGovernanceTestUtils.digestAfterTrustedOriginalMatch(
+      contents,
+      attachment,
+      trustedOriginal,
+      "true",
+      "Signed backup catalog record BK-42",
+    )).toBe(expectedDigest);
+    expect(() => __backupGovernanceTestUtils.digestAfterTrustedOriginalMatch(
+      contents,
+      attachment,
+      trustedOriginal,
+      undefined,
+      "Signed backup catalog record BK-42",
+    )).toThrow(/Confirm that the uploaded file is an independently trusted original/);
+    expect(() => __backupGovernanceTestUtils.digestAfterTrustedOriginalMatch(
+      contents,
+      attachment,
+      trustedOriginal,
+      "true",
+      " ",
+    )).toThrow(/Provide the trusted original source or reference/);
+    expect(() => __backupGovernanceTestUtils.digestAfterTrustedOriginalMatch(
+      contents,
+      attachment,
+      { ...trustedOriginal, originalname: "other.pdf" },
+      "true",
+      "Signed backup catalog record BK-42",
+    )).toThrow(/same file name/);
+    expect(() => __backupGovernanceTestUtils.digestAfterTrustedOriginalMatch(
+      contents,
+      attachment,
+      { ...trustedOriginal, buffer: Buffer.from("%PDF-1.7 changed"), size: contents.length },
+      "true",
+      "Signed backup catalog record BK-42",
+    )).toThrow(/does not match/);
+  });
+
   it("adds digest storage through a safe on-prem migration", async () => {
     const migration = await readFile("migrations/onprem/20261225_backup_evidence_sha256.sql", "utf8");
     expect(() => assertAdditiveMigration(migration, "20261225_backup_evidence_sha256.sql")).not.toThrow();
+  });
+
+  it("adds trusted-original verification metadata without rewriting legacy evidence", async () => {
+    const migration = await readFile("migrations/onprem/20270111_backup_evidence_trusted_verification.sql", "utf8");
+    expect(() => assertAdditiveMigration(migration, "20270111_backup_evidence_trusted_verification.sql")).not.toThrow();
+    expect(migration).toContain("ADD COLUMN IF NOT EXISTS integrity_verified_at");
+    expect(migration).toContain("ADD COLUMN IF NOT EXISTS integrity_verified_by");
+    expect(migration).toContain("ADD COLUMN IF NOT EXISTS integrity_verification_source");
+    expect(migration).toContain("ADD COLUMN IF NOT EXISTS integrity_verification_method");
+    expect(migration).not.toMatch(/^\s*(?:UPDATE|DELETE|DROP|TRUNCATE)\b/im);
   });
 });

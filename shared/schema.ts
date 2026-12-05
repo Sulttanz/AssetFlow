@@ -1877,6 +1877,10 @@ export const backupEvidenceAttachments = pgTable("backup_evidence_attachments", 
   fileSize: integer("file_size").notNull(),
   filePath: text("file_path").notNull(), // Legacy local path or private App Storage reference during migration.
   sha256Digest: text("sha256_digest"),
+  integrityVerifiedAt: timestamp("integrity_verified_at"),
+  integrityVerifiedBy: varchar("integrity_verified_by").references(() => users.id, { onDelete: "set null" }),
+  integrityVerificationSource: text("integrity_verification_source"),
+  integrityVerificationMethod: text("integrity_verification_method"),
   uploadedBy: varchar("uploaded_by").references(() => users.id, { onDelete: "set null" }),
   uploadedAt: timestamp("uploaded_at").notNull().default(sql`now()`),
 }, table => [
@@ -1886,6 +1890,10 @@ export const backupEvidenceAttachments = pgTable("backup_evidence_attachments", 
   check(
     "backup_evidence_attachments_sha256_check",
     sql`${table.sha256Digest} IS NULL OR ${table.sha256Digest} ~ '^[a-f0-9]{64}$'`,
+  ),
+  check(
+    "backup_evidence_attachments_integrity_verification_method_check",
+    sql`${table.integrityVerificationMethod} IS NULL OR (${table.integrityVerificationMethod} = 'trusted_original' AND ${table.sha256Digest} IS NOT NULL AND ${table.integrityVerifiedAt} IS NOT NULL AND ${table.integrityVerificationSource} IS NOT NULL AND length(trim(${table.integrityVerificationSource})) >= 3)`,
   ),
   uniqueIndex("backup_evidence_job_run_name_version_uq")
     .on(table.jobRunId, sql`lower(btrim(${table.originalName}))`, table.version),

@@ -45,9 +45,10 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
 
   const request = (path: string, userId = managerId) =>
     fetch(`${base}${path}`, { headers: { "x-test-user": userId } });
-  const upload = (path: string, userId: string, name: string, content: string, mimeType: string) => {
+  const upload = (path: string, userId: string, name: string, content: string, mimeType: string, fields: Record<string, string> = {}) => {
     const body = new FormData();
     body.append("file", new Blob([content], { type: mimeType }), name);
+    for (const [key, value] of Object.entries(fields)) body.append(key, value);
     return fetch(`${base}${path}`, { method: "POST", headers: { "x-test-user": userId }, body });
   };
 
@@ -176,5 +177,101 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
     expect(metadata.jobRunId).toBeNull();
     expect(metadata.sha256Digest).toBe(createHash("sha256").update("restore succeeded").digest("hex"));
     expect((await (await request(path, auditorId)).json()).map((file: { id: string }) => file.id)).toContain(metadata.id);
+  });
+
+  it("keeps legacy evidence blocked until a manager matches an attested trusted original", async () => {
+    const attachmentId = randomUUID();
+    const originalName = "legacy-backup.pdf";
+    const legacyContents = Buffer.from("%PDF-1.7 trusted");
+    const filePath = `replit-app-storage://backup-evidence/${attachmentId}.pdf`;
+    const objectName = getBackupEvidenceObjectName(filePath)!;
+    storedObjects.set(objectName, Buffer.from(legacyContents));
+    await db.insert(s.backupEvidenceAttachments).values({
+      id: attachmentId,
+      jobRunId: runId,
+      version: 1,
+      originalName,
+      fileName: `${attachmentId}.pdf`,
+      fileType: "application/pdf",
+      fileSize: legacyContents.length,
+      filePath,
+      sha256Digest: null,
+      uploadedBy: managerId,
+    });
+
+    const evidencePath = `/api/backup-schedules/runs/${runId}/evidence/${attachmentId}`;
+    const verifyPath = `${evidencePath}/verify`;
+    expect((await request(evidencePath, auditorId)).status).toBe(409);
+    expect((await upload(verifyPath, auditorId, originalName, legacyContents.toString(), "application/pdf", {
+      trustedOriginalConfirmed: "true",
+      trustedOriginalSource: "Signed backup catalog record BK-42",
+    })).status).toBe(403);
+    expect((await upload(verifyPath, managerId, originalName, legacyContents.toString(), "application/pdf")).status).toBe(400);
+
+    const mismatch = await upload(verifyPath, managerId, originalName, "%PDF-1.7 notfake", "application/pdf", {
+      trustedOriginalConfirmed: "true",
+      trustedOriginalSource: "Signed backup catalog record BK-42",
+    });
+    expect(mismatch.status).toBe(409);
+    expect((await db.select({ digest: s.backupEvidenceAttachments.sha256Digest })
+      .from(s.backupEvidenceAttachments).where(eq(s.backupEvidenceAttachments.id, attachmentId)).limit(1))[0].digest).toBeNull();
+    expect(await db.select({ id: s.auditLogs.id }).from(s.auditLogs)
+      .where(eq(s.auditLogs.recordId, attachmentId))).toHaveLength(0);
+
+    const verifiedResponse = await upload(verifyPath, managerId, originalName, legacyContents.toString(), "application/pdf", {
+      trustedOriginalConfirmed: "true",
+      trustedOriginalSource: "Signed backup catalog record BK-42",
+    });
+    const verifiedBody = await verifiedResponse.text();
+    expect(verifiedResponse.status, verifiedBody).toBe(200);
+    const verified = JSON.parse(verifiedBody);
+    expect(verified).toMatchObject({
+      id: attachmentId,
+      sha256Digest: createHash("sha256").update(legacyContents).digest("hex"),
+      integrityVerificationMethod: "trusted_original",
+      integrityVerificationSource: "Signed backup catalog record BK-42",
+      integrityVerifiedBy: managerId,
+    });
+    expect(verified.integrityVerifiedAt).toBeTruthy();
+    expect((await (await request(evidencePath, auditorId)).text())).toBe(legacyContents.toString());
+    const [verificationAudit] = await db.select({
+      userId: s.auditLogs.userId,
+      action: s.auditLogs.action,
+      newValues: s.auditLogs.newValues,
+    }).from(s.auditLogs).where(eq(s.auditLogs.recordId, attachmentId)).limit(1);
+    expect(verificationAudit.userId).toBe(managerId);
+    expect(verificationAudit.action).toBe("VERIFY");
+    expect(JSON.parse(verificationAudit.newValues!)).toMatchObject({
+      sha256Digest: verified.sha256Digest,
+      integrityVerificationMethod: "trusted_original",
+      integrityVerificationSource: "Signed backup catalog record BK-42",
+    });
+
+    const runs = await (await request("/api/backup-schedules/runs", auditorId)).json();
+    const listedEvidence = runs.find((run: { id: string }) => run.id === runId).evidence
+      .find((file: { id: string }) => file.id === attachmentId);
+    expect(listedEvidence).toMatchObject({
+      sha256Digest: verified.sha256Digest,
+      integrityVerificationMethod: "trusted_original",
+      integrityVerificationSource: "Signed backup catalog record BK-42",
+      integrityVerifiedByName: "Backup Manager",
+    });
+    expect(listedEvidence.integrityVerifiedAt).toBeTruthy();
+
+    const replacement = await upload(
+      `/api/backup-schedules/runs/${runId}/evidence`,
+      managerId,
+      originalName,
+      "%PDF-1.7 replacement",
+      "application/pdf",
+    );
+    const replacementBody = await replacement.text();
+    expect(replacement.status, replacementBody).toBe(201);
+    expect(JSON.parse(replacementBody)).toMatchObject({
+      version: 2,
+      sha256Digest: createHash("sha256").update("%PDF-1.7 replacement").digest("hex"),
+      integrityVerificationMethod: null,
+      integrityVerificationSource: null,
+    });
   });
 });

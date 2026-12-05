@@ -1,9 +1,10 @@
 import { respondWithApiError } from "./api-error-handler";
 import type { Express, Request, RequestHandler, Response } from "express";
 import multer from "multer";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { basename, extname } from "node:path";
-import { and, asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import {
   auditLogs, backupEvidenceAttachments, backupJobRuns, backupRestoreTests, backupSchedules,
@@ -81,6 +82,36 @@ function sha256Digest(contents: Buffer): string {
   return createHash("sha256").update(contents).digest("hex");
 }
 
+function digestAfterTrustedOriginalMatch(
+  storedContents: Buffer,
+  attachment: { originalName: string; fileSize: number },
+  trustedOriginal: Pick<Express.Multer.File, "originalname" | "mimetype" | "size" | "buffer">,
+  confirmation: unknown,
+  trustedOriginalSource: unknown,
+): string {
+  if (confirmation !== "true") {
+    throw new BackupError(400, "Confirm that the uploaded file is an independently trusted original.");
+  }
+  if (typeof trustedOriginalSource !== "string" || trustedOriginalSource.trim().length < 3 || trustedOriginalSource.trim().length > 300) {
+    throw new BackupError(400, "Provide the trusted original source or reference (3–300 characters).");
+  }
+  validateEvidenceFile(trustedOriginal);
+  if (safeEvidenceName(trustedOriginal.originalname).trim().toLowerCase() !== attachment.originalName.trim().toLowerCase()) {
+    throw new BackupError(400, "Use the same file name as the legacy evidence when comparing its trusted original.");
+  }
+  if (trustedOriginal.size !== attachment.fileSize || storedContents.length !== attachment.fileSize) {
+    throw new BackupError(409, "The trusted original does not match the stored legacy file; nothing was changed.");
+  }
+
+  const storedDigest = createHash("sha256").update(storedContents).digest();
+  const trustedDigest = createHash("sha256").update(trustedOriginal.buffer).digest();
+  if (!timingSafeEqual(storedDigest, trustedDigest)) {
+    throw new BackupError(409, "The trusted original does not match the stored legacy file; nothing was changed.");
+  }
+  // Persist the digest derived from the independent copy only after its bytes match the stored file.
+  return trustedDigest.toString("hex");
+}
+
 const isoDateTime = z.string().datetime({ offset: true });
 const scheduleInput = z.object({
   name: z.string().trim().min(1).max(180),
@@ -151,6 +182,7 @@ function canRead(user: Viewer): boolean {
 
 async function evidenceRowsFor(kind: EvidenceKind, recordIds: string[]) {
   if (!recordIds.length) return [];
+  const verifier = alias(users, "backup_evidence_verifier");
   const base = {
     id: backupEvidenceAttachments.id,
     jobRunId: backupEvidenceAttachments.jobRunId,
@@ -160,14 +192,20 @@ async function evidenceRowsFor(kind: EvidenceKind, recordIds: string[]) {
     fileType: backupEvidenceAttachments.fileType,
     fileSize: backupEvidenceAttachments.fileSize,
     sha256Digest: backupEvidenceAttachments.sha256Digest,
+    integrityVerifiedAt: backupEvidenceAttachments.integrityVerifiedAt,
+    integrityVerificationMethod: backupEvidenceAttachments.integrityVerificationMethod,
+    integrityVerificationSource: backupEvidenceAttachments.integrityVerificationSource,
+    integrityVerifiedByName: sql<string | null>`coalesce(nullif(concat_ws(' ', ${verifier.firstName}, ${verifier.lastName}), ''), ${verifier.username})`,
     uploadedAt: backupEvidenceAttachments.uploadedAt,
     uploadedBy: backupEvidenceAttachments.uploadedBy,
     uploadedByName: sql<string | null>`coalesce(nullif(concat_ws(' ', ${users.firstName}, ${users.lastName}), ''), ${users.username})`,
   };
   const rows = await (kind === "runs"
     ? db.select(base).from(backupEvidenceAttachments).leftJoin(users, eq(backupEvidenceAttachments.uploadedBy, users.id))
+      .leftJoin(verifier, eq(backupEvidenceAttachments.integrityVerifiedBy, verifier.id))
       .where(inArray(backupEvidenceAttachments.jobRunId, recordIds))
     : db.select(base).from(backupEvidenceAttachments).leftJoin(users, eq(backupEvidenceAttachments.uploadedBy, users.id))
+      .leftJoin(verifier, eq(backupEvidenceAttachments.integrityVerifiedBy, verifier.id))
       .where(inArray(backupEvidenceAttachments.restoreTestId, recordIds)))
     .orderBy(desc(backupEvidenceAttachments.uploadedAt), desc(backupEvidenceAttachments.version));
   return rows;
@@ -350,6 +388,81 @@ export function registerBackupGovernanceRoutes(
           throw error;
         }
       }));
+    app.post(`${collectionPath}/:id/evidence/:attachmentId/verify`, requireAuth, requireAssetManagement, requireManager, parseEvidenceUpload,
+      route(true, async (req, res, user) => {
+        const file = (req as Request & { file?: Express.Multer.File }).file;
+        if (!file) throw new BackupError(400, "Choose the trusted original file to compare.");
+        const parent = await getEvidenceParent(kind, req.params.id);
+        if (!parent) throw new BackupError(404, "Backup record not found");
+        const attachmentCondition = and(
+          eq(backupEvidenceAttachments.id, req.params.attachmentId),
+          kind === "runs"
+            ? eq(backupEvidenceAttachments.jobRunId, parent.id)
+            : eq(backupEvidenceAttachments.restoreTestId, parent.id),
+        );
+        const [attachment] = await db.select().from(backupEvidenceAttachments)
+          .where(attachmentCondition).limit(1);
+        if (!attachment) throw new BackupError(404, "Evidence file not found");
+
+        let storedContents: Buffer;
+        try {
+          storedContents = await readStoredFile(attachment.filePath, evidenceStore);
+        } catch (error) {
+          const status = (error as any)?.code === "ENOENT" || (error as any)?.status === 404 || (error as any)?.statusCode === 404 ||
+            (error as any)?.error?.statusCode === 404 ? 404 : 503;
+          throw new BackupError(status, status === 404 ? "Legacy evidence file is unavailable for comparison." : "Evidence storage is unavailable.");
+        }
+        const digest = digestAfterTrustedOriginalMatch(
+          storedContents,
+          attachment,
+          file,
+          req.body?.trustedOriginalConfirmed,
+          req.body?.trustedOriginalSource,
+        );
+        const verifiedAt = new Date();
+        const verified = await db.transaction(async tx => {
+          const [current] = await tx.select().from(backupEvidenceAttachments)
+            .where(attachmentCondition).for("update");
+          if (!current) throw new BackupError(404, "Evidence file not found");
+          if (current.filePath !== attachment.filePath || current.fileSize !== attachment.fileSize) {
+            throw new BackupError(409, "Evidence changed during comparison; nothing was changed.");
+          }
+          if (current.sha256Digest) {
+            if (current.sha256Digest === digest && current.integrityVerificationMethod === "trusted_original") {
+              return current;
+            }
+            throw new BackupError(409, "This evidence already has an integrity digest; no legacy verification was applied.");
+          }
+          const [after] = await tx.update(backupEvidenceAttachments).set({
+            sha256Digest: digest,
+            integrityVerifiedAt: verifiedAt,
+            integrityVerifiedBy: user.id,
+            integrityVerificationSource: String(req.body.trustedOriginalSource).trim(),
+            integrityVerificationMethod: "trusted_original",
+          }).where(and(eq(backupEvidenceAttachments.id, current.id), isNull(backupEvidenceAttachments.sha256Digest)))
+            .returning();
+          if (!after) throw new BackupError(409, "Evidence changed during comparison; nothing was changed.");
+          await writeAudit(
+            tx,
+            req,
+            user.id,
+            "VERIFY",
+            "backup_evidence_attachments",
+            after.id,
+            `${kind === "runs" ? "Backup run" : "Restore test"}: ${after.originalName} v${after.version}`,
+            { sha256Digest: null },
+            {
+              sha256Digest: digest,
+              integrityVerifiedAt: verifiedAt.toISOString(),
+              integrityVerificationSource: String(req.body.trustedOriginalSource).trim(),
+              integrityVerificationMethod: "trusted_original",
+            },
+          );
+          return after;
+        });
+        const { filePath: _filePath, fileName: _fileName, ...metadata } = verified;
+        res.json(metadata);
+      }));
     app.get(`${collectionPath}/:id/evidence/:attachmentId`, requireAuth, requireAssetManagement, route(false, async (req, res) => {
       const parent = await getEvidenceParent(kind, req.params.id);
       if (!parent) throw new BackupError(404, "Backup record not found");
@@ -360,6 +473,9 @@ export function registerBackupGovernanceRoutes(
         : eq(backupEvidenceAttachments.restoreTestId, parent.id),
       ));
       if (!attachment || attachment.id !== req.params.attachmentId) throw new BackupError(404, "Evidence file not found");
+      if (!attachment.sha256Digest) {
+        throw new BackupError(409, "Legacy evidence is unverified. Compare a trusted original or upload a replacement version before downloading.");
+      }
       let contents: Buffer;
       try {
         contents = await readStoredFile(attachment.filePath, evidenceStore);
@@ -549,5 +665,5 @@ export function registerBackupGovernanceRoutes(
 }
 
 export const __backupGovernanceTestUtils = {
-  advanceDueDate, validateEvidenceFile, evidenceUploadLimit, sha256Digest, matchesEvidenceDigest,
+  advanceDueDate, validateEvidenceFile, evidenceUploadLimit, sha256Digest, matchesEvidenceDigest, digestAfterTrustedOriginalMatch,
 };

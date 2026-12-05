@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { formatDateDisplay, formatDateTime } from "@/lib/date-utils";
@@ -21,6 +22,8 @@ import { getPersonaRoleKeys } from "@shared/personas";
 type EvidenceAttachment = {
   id: string; originalName: string; fileType: string; fileSize: number; version: number;
   uploadedAt: string; uploadedByName: string | null; jobRunId: string | null; restoreTestId: string | null;
+  sha256Digest: string | null; integrityVerifiedAt: string | null; integrityVerifiedByName: string | null;
+  integrityVerificationMethod: string | null; integrityVerificationSource: string | null;
 };
 type Job = { id: string; scheduleId: string; status: string; startedAt: string; completedAt: string | null; dataSizeMb: number | null; restorePoint: string | null; evidenceReference: string | null; notes: string; targetName: string; scheduleName?: string; evidence: EvidenceAttachment[] };
 type RestoreTest = { id: string; scheduleId: string; outcome: string; testedAt: string; recoveryPoint: string | null; measuredRtoMinutes: number | null; measuredRpoMinutes: number | null; evidenceReference: string | null; notes: string; targetName: string; scheduleName?: string; evidence: EvidenceAttachment[] };
@@ -144,8 +147,35 @@ export default function BackupSchedulesPage() {
     },
     onError: (error: Error) => toast({ title: "Could not attach evidence", description: error.message, variant: "destructive" }),
   });
+  const verifyEvidenceMutation = useMutation({
+    mutationFn: async ({ kind, recordId, attachmentId, file, source }: { kind: "runs" | "restore-tests"; recordId: string; attachmentId: string; file: File; source: string }) => {
+      const body = new FormData();
+      body.append("file", file);
+      body.append("trustedOriginalConfirmed", "true");
+      body.append("trustedOriginalSource", source);
+      const response = await fetch(`/api/backup-schedules/${kind}/${recordId}/evidence/${attachmentId}/verify`, {
+        method: "POST", body, credentials: "include",
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.message || "Could not verify legacy evidence.");
+      }
+      return response.json();
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/backup-schedules/runs"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/backup-schedules/restore-tests"] }),
+      ]);
+      toast({ title: "Evidence verified", description: "A digest was recorded only after the trusted original matched the stored file." });
+    },
+    onError: (error: Error) => toast({ title: "Could not verify evidence", description: error.message, variant: "destructive" }),
+  });
   const uploadEvidence = (kind: "runs" | "restore-tests", recordId: string, file: File) => {
     evidenceMutation.mutate({ kind, recordId, file });
+  };
+  const verifyTrustedOriginal = (kind: "runs" | "restore-tests", recordId: string, attachmentId: string, file: File, source: string) => {
+    verifyEvidenceMutation.mutate({ kind, recordId, attachmentId, file, source });
   };
 
   function openSchedule(schedule?: Schedule) {
@@ -219,13 +249,13 @@ export default function BackupSchedulesPage() {
 
         <TabsContent value="jobs"><RegisterTable loading={loading} empty={!filteredRuns.length} emptyText="No backup job runs have been recorded.">
           <Table><TableHeader><TableRow><TableHead>Schedule / Target</TableHead><TableHead>Status</TableHead><TableHead>Started / Completed</TableHead><TableHead>Data / Restore point</TableHead><TableHead>Evidence</TableHead><TableHead>Work notes</TableHead></TableRow></TableHeader><TableBody>
-            {filteredRuns.map(run => <TableRow key={run.id}><TableCell><div className="font-medium">{run.scheduleName}</div><div className="text-xs text-muted-foreground">{run.targetName}</div></TableCell><TableCell><Badge variant={run.status === "success" ? "secondary" : "destructive"}>{labelize(run.status)}</Badge></TableCell><TableCell className="whitespace-nowrap">{formatDateTime(run.startedAt)}<div className="text-xs text-muted-foreground">Completed: {run.completedAt ? formatDateTime(run.completedAt) : "Not recorded"}</div></TableCell><TableCell>{run.dataSizeMb == null ? "—" : `${run.dataSizeMb.toLocaleString()} MB`}<div className="max-w-40 truncate text-xs text-muted-foreground" title={run.restorePoint ?? ""}>{run.restorePoint || "No restore point"}</div></TableCell><TableCell className="min-w-52 max-w-64"><div className="truncate text-xs text-muted-foreground" title={run.evidenceReference ?? ""}>{run.evidenceReference || "No evidence reference"}</div><EvidenceFiles kind="runs" recordId={run.id} attachments={run.evidence ?? []} canManage={canManage} busy={evidenceMutation.isPending && evidenceMutation.variables?.recordId === run.id} onUpload={uploadEvidence} /></TableCell><TableCell className="max-w-64 truncate" title={run.notes}>{run.notes}</TableCell></TableRow>)}
+            {filteredRuns.map(run => <TableRow key={run.id}><TableCell><div className="font-medium">{run.scheduleName}</div><div className="text-xs text-muted-foreground">{run.targetName}</div></TableCell><TableCell><Badge variant={run.status === "success" ? "secondary" : "destructive"}>{labelize(run.status)}</Badge></TableCell><TableCell className="whitespace-nowrap">{formatDateTime(run.startedAt)}<div className="text-xs text-muted-foreground">Completed: {run.completedAt ? formatDateTime(run.completedAt) : "Not recorded"}</div></TableCell><TableCell>{run.dataSizeMb == null ? "—" : `${run.dataSizeMb.toLocaleString()} MB`}<div className="max-w-40 truncate text-xs text-muted-foreground" title={run.restorePoint ?? ""}>{run.restorePoint || "No restore point"}</div></TableCell><TableCell className="min-w-52 max-w-64"><div className="truncate text-xs text-muted-foreground" title={run.evidenceReference ?? ""}>{run.evidenceReference || "No evidence reference"}</div><EvidenceFiles kind="runs" recordId={run.id} attachments={run.evidence ?? []} canManage={canManage} busy={evidenceMutation.isPending && evidenceMutation.variables?.recordId === run.id} verificationBusyAttachmentId={verifyEvidenceMutation.variables?.recordId === run.id ? verifyEvidenceMutation.variables.attachmentId : null} onUpload={uploadEvidence} onVerify={verifyTrustedOriginal} /></TableCell><TableCell className="max-w-64 truncate" title={run.notes}>{run.notes}</TableCell></TableRow>)}
           </TableBody></Table>
         </RegisterTable></TabsContent>
 
         <TabsContent value="restore"><RegisterTable loading={loading} empty={!filteredTests.length} emptyText="No restore verification tests have been recorded.">
           <Table><TableHeader><TableRow><TableHead>Schedule / Target</TableHead><TableHead>Outcome</TableHead><TableHead>Tested</TableHead><TableHead>Measured RTO / RPO</TableHead><TableHead>Recovery point</TableHead><TableHead>Evidence / Notes</TableHead></TableRow></TableHeader><TableBody>
-            {filteredTests.map(test => <TableRow key={test.id}><TableCell><div className="font-medium">{test.scheduleName}</div><div className="text-xs text-muted-foreground">{test.targetName}</div></TableCell><TableCell><Badge variant={test.outcome === "passed" ? "secondary" : "destructive"}>{labelize(test.outcome)}</Badge></TableCell><TableCell className="whitespace-nowrap">{formatDateTime(test.testedAt)}</TableCell><TableCell>RTO: {test.measuredRtoMinutes == null ? "—" : `${test.measuredRtoMinutes} min`}<div className="text-xs text-muted-foreground">RPO: {test.measuredRpoMinutes == null ? "—" : `${test.measuredRpoMinutes} min`}</div></TableCell><TableCell className="max-w-40 truncate" title={test.recoveryPoint ?? ""}>{test.recoveryPoint || "—"}</TableCell><TableCell className="min-w-52 max-w-64"><div className="truncate text-xs text-muted-foreground" title={test.evidenceReference ?? ""}>{test.evidenceReference || "No evidence reference"}</div><EvidenceFiles kind="restore-tests" recordId={test.id} attachments={test.evidence ?? []} canManage={canManage} busy={evidenceMutation.isPending && evidenceMutation.variables?.recordId === test.id} onUpload={uploadEvidence} /><div className="mt-1 truncate text-xs text-muted-foreground" title={test.notes}>{test.notes}</div></TableCell></TableRow>)}
+            {filteredTests.map(test => <TableRow key={test.id}><TableCell><div className="font-medium">{test.scheduleName}</div><div className="text-xs text-muted-foreground">{test.targetName}</div></TableCell><TableCell><Badge variant={test.outcome === "passed" ? "secondary" : "destructive"}>{labelize(test.outcome)}</Badge></TableCell><TableCell className="whitespace-nowrap">{formatDateTime(test.testedAt)}</TableCell><TableCell>RTO: {test.measuredRtoMinutes == null ? "—" : `${test.measuredRtoMinutes} min`}<div className="text-xs text-muted-foreground">RPO: {test.measuredRpoMinutes == null ? "—" : `${test.measuredRpoMinutes} min`}</div></TableCell><TableCell className="max-w-40 truncate" title={test.recoveryPoint ?? ""}>{test.recoveryPoint || "—"}</TableCell><TableCell className="min-w-52 max-w-64"><div className="truncate text-xs text-muted-foreground" title={test.evidenceReference ?? ""}>{test.evidenceReference || "No evidence reference"}</div><EvidenceFiles kind="restore-tests" recordId={test.id} attachments={test.evidence ?? []} canManage={canManage} busy={evidenceMutation.isPending && evidenceMutation.variables?.recordId === test.id} verificationBusyAttachmentId={verifyEvidenceMutation.variables?.recordId === test.id ? verifyEvidenceMutation.variables.attachmentId : null} onUpload={uploadEvidence} onVerify={verifyTrustedOriginal} /><div className="mt-1 truncate text-xs text-muted-foreground" title={test.notes}>{test.notes}</div></TableCell></TableRow>)}
           </TableBody></Table>
         </RegisterTable></TabsContent>
       </Tabs>
@@ -279,24 +309,50 @@ export default function BackupSchedulesPage() {
 }
 
 function EvidenceFiles({
-  kind, recordId, attachments, canManage, busy, onUpload,
+  kind, recordId, attachments, canManage, busy, verificationBusyAttachmentId, onUpload, onVerify,
 }: {
   kind: "runs" | "restore-tests";
   recordId: string;
   attachments: EvidenceAttachment[];
   canManage: boolean;
   busy: boolean;
+  verificationBusyAttachmentId: string | null;
   onUpload: (kind: "runs" | "restore-tests", recordId: string, file: File) => void;
+  onVerify: (kind: "runs" | "restore-tests", recordId: string, attachmentId: string, file: File, source: string) => void;
 }) {
   return <div className="mt-1 space-y-1.5">
     {attachments.map(file => <div key={file.id} className="text-xs">
-      <a className="font-medium text-primary hover:underline" href={`/api/backup-schedules/${kind}/${recordId}/evidence/${file.id}`} download>
-        {file.originalName} · v{file.version}
-      </a>
+      {file.sha256Digest
+        ? <a className="font-medium text-primary hover:underline" href={`/api/backup-schedules/${kind}/${recordId}/evidence/${file.id}`} download>
+          {file.originalName} · v{file.version}
+        </a>
+        : <span className="font-medium text-muted-foreground">{file.originalName} · v{file.version}</span>}
       <div className="text-muted-foreground">{formatBytes(file.fileSize)} · {file.uploadedByName || "Former user"} · {formatDateTime(file.uploadedAt)}</div>
+      {file.sha256Digest
+        ? file.integrityVerificationMethod === "trusted_original"
+          ? <div className="mt-1">
+            <Badge variant="secondary">Verified against trusted original</Badge>
+            <div className="mt-1 text-muted-foreground">
+              Verified by {file.integrityVerifiedByName || "Former user"} · {file.integrityVerifiedAt ? formatDateTime(file.integrityVerifiedAt) : "Verification time unavailable"}
+            </div>
+            <div className="mt-1 text-muted-foreground">Trusted source: {file.integrityVerificationSource || "Not recorded"}</div>
+          </div>
+          : <Badge variant="secondary" className="mt-1">Integrity digest recorded at upload</Badge>
+        : <div className="mt-1 space-y-2">
+          <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">Legacy evidence · unverified</Badge>
+          <p className="text-muted-foreground">Download is blocked until this file is verified or a replacement version is uploaded.</p>
+          {canManage && <VerifyLegacyEvidence
+            kind={kind}
+            recordId={recordId}
+            attachmentId={file.id}
+            fileName={file.originalName}
+            busy={verificationBusyAttachmentId === file.id}
+            onVerify={onVerify}
+          />}
+        </div>}
     </div>)}
     {canManage && <Label className="inline-flex min-h-8 cursor-pointer items-center rounded-md border px-2 text-xs font-medium hover:bg-muted">
-      {busy ? "Uploading…" : "Attach file"}
+      {busy ? "Uploading…" : "Attach evidence / replacement"}
       <Input
         type="file"
         className="sr-only"
@@ -309,7 +365,64 @@ function EvidenceFiles({
         }}
       />
     </Label>}
+    {canManage && <p className="text-xs text-muted-foreground">Uploads receive an integrity digest at upload. A replacement with the same filename is retained as the next version.</p>}
     {!attachments.length && !canManage && <div className="text-xs text-muted-foreground">No files attached</div>}
+  </div>;
+}
+
+function VerifyLegacyEvidence({
+  kind, recordId, attachmentId, fileName, busy, onVerify,
+}: {
+  kind: "runs" | "restore-tests";
+  recordId: string;
+  attachmentId: string;
+  fileName: string;
+  busy: boolean;
+  onVerify: (kind: "runs" | "restore-tests", recordId: string, attachmentId: string, file: File, source: string) => void;
+}) {
+  const [confirmed, setConfirmed] = useState(false);
+  const [source, setSource] = useState("");
+  const checkboxId = `trusted-original-${attachmentId}`;
+  const sourceId = `trusted-source-${attachmentId}`;
+  return <div className="space-y-2 rounded-md border bg-muted/30 p-2">
+    <div className="flex items-start gap-2">
+      <Checkbox
+        id={checkboxId}
+        checked={confirmed}
+        onCheckedChange={checked => setConfirmed(checked === true)}
+        disabled={busy}
+      />
+      <Label htmlFor={checkboxId} className="cursor-pointer text-xs leading-4">
+        I confirm the comparison file is a trusted original from an independent source.
+      </Label>
+    </div>
+    <div className="space-y-1">
+      <Label htmlFor={sourceId}>Trusted source / reference</Label>
+      <Input
+        id={sourceId}
+        value={source}
+        onChange={event => setSource(event.target.value)}
+        maxLength={300}
+        placeholder="Example: signed backup catalog entry"
+        disabled={busy}
+      />
+    </div>
+    <Label className={`inline-flex min-h-8 items-center rounded-md border px-2 text-xs font-medium ${confirmed && source.trim().length >= 3 && !busy ? "cursor-pointer hover:bg-muted" : "cursor-not-allowed opacity-50"}`}>
+      {busy ? "Comparing…" : `Compare trusted original for ${fileName}`}
+      <Input
+        type="file"
+        className="sr-only"
+        accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.txt,.csv,.log"
+        aria-label={`Choose trusted original for ${fileName}`}
+        disabled={!confirmed || source.trim().length < 3 || busy}
+        onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          if (file) onVerify(kind, recordId, attachmentId, file, source.trim());
+          event.currentTarget.value = "";
+        }}
+      />
+    </Label>
+    <p className="text-muted-foreground">The original must have the same filename and exact bytes as the stored file. Nothing changes if they differ.</p>
   </div>;
 }
 function formatBytes(bytes: number) {
