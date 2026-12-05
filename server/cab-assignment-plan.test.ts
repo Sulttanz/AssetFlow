@@ -317,7 +317,7 @@ describe("CAB assignment history lookup index", () => {
           const historySizes = [8_000, 64_000, 450_000];
           const lookupRounds = 25;
           const report: {
-            distribution: "spread" | "concentrated";
+            distribution: "spread" | "concentrated" | "dominant-pair";
             historySize: number;
             matchingRows: number;
             indexBytes: number;
@@ -326,7 +326,7 @@ describe("CAB assignment history lookup index", () => {
           }[] = [];
 
           for (const historySize of historySizes) {
-            for (const distribution of ["spread", "concentrated"] as const) {
+            for (const distribution of ["spread", "concentrated", "dominant-pair"] as const) {
               const withIndexTable = "cab_assignment_benchmark_with_index";
               const withoutIndexTable = "cab_assignment_benchmark_without_index";
               await client.query(`
@@ -351,13 +351,19 @@ describe("CAB assignment history lookup index", () => {
                   SELECT
                     'approval-' || approval_no,
                     CASE
+                      WHEN $2 = 'dominant-pair' AND approval_no <= ($1::int / 100)
+                        THEN 'change-1'
                       WHEN $2 = 'concentrated' AND approval_no <= (($1::int * 9) / 10)
                         THEN 'change-1'
                       WHEN $2 = 'concentrated'
                         THEN 'change-' || ((((approval_no - (($1::int * 9) / 10) - 1) / 4) + 2))
                       ELSE 'change-' || (((approval_no - 1) / 4) + 1)
                     END,
-                    'approver-' || (approval_no % 256),
+                    CASE
+                      WHEN $2 = 'dominant-pair' AND approval_no <= ($1::int / 100)
+                        THEN 'approver-1'
+                      ELSE 'approver-' || (approval_no % 256)
+                    END,
                     CASE WHEN approval_no % 19 = 0 THEN TIMESTAMP '2026-01-01 00:00:00' ELSE NULL END
                   FROM generate_series(1, $1::int) AS approval_rows(approval_no);
                 `, [historySize, distribution]);
@@ -373,7 +379,7 @@ describe("CAB assignment history lookup index", () => {
                 ? `approval-${historySize}`
                 : "approval-1";
 
-              // Keep duplicate historical assignments legal and searchable for both distributions.
+              // Keep duplicate historical assignments legal and searchable for every distribution.
               for (const table of [withIndexTable, withoutIndexTable]) {
                 await client.query(`
                   INSERT INTO ${table} (id, change_id, original_approver_id, removed_at)
@@ -413,6 +419,9 @@ describe("CAB assignment history lookup index", () => {
               expect(resultIds).toContain(duplicateBaseId);
               expect(resultIds).toContain("historical-duplicate");
               expect(resultIds.length).toBeGreaterThanOrEqual(2);
+              if (distribution === "dominant-pair") {
+                expect(indexedRows).toHaveLength(Math.floor(historySize / 100) + 1);
+              }
 
               const explain = async (table: string) => {
                 const result = await client.query(

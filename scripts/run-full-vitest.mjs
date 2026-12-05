@@ -332,10 +332,10 @@ try {
     if (isolatedPlannerSuite.error) throw isolatedPlannerSuite.error;
     if (isolatedPlannerSuite.status !== 0) process.exitCode = isolatedPlannerSuite.status ?? 1;
     else {
-      console.log("Running the CAB assignment lookup benchmark separately from other database tests.");
+      console.log("Running the CAB assignment lookup benchmark, including repeated assignment pairs, separately from other database tests.");
       const isolatedAssignmentBenchmark = await runSuite(
         ["server/cab-assignment-plan.test.ts"],
-        "isolated CAB assignment lookup benchmark",
+        "isolated CAB assignment lookup benchmark across spread and repeated-pair histories",
         { RUN_CAB_ASSIGNMENT_BENCHMARK: "1" },
       );
       if (isolatedAssignmentBenchmark.error) throw isolatedAssignmentBenchmark.error;
