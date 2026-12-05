@@ -26,6 +26,8 @@ jobs:
         with:
           node-version: "20"
           cache: npm
+      - name: Verify documented PostgreSQL versions match the test matrix
+        run: npm run check:postgres-compatibility
       - name: Add the PostgreSQL package repository
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg

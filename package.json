@@ -6,7 +6,7 @@
   "license": "MIT",
   "scripts": {
     "dev": "NODE_ENV=development tsx server/index.ts",
-    "test": "npm run test:vitest-workers && npm run test:full-vitest-skip-audit && npm run test:dependency-overrides && npm run test:npm-version && npm run test:optional-dependencies && npm run test:runner-interruptions && node scripts/run-full-vitest.mjs",
+    "test": "npm run test:vitest-workers && npm run test:full-vitest-skip-audit && npm run test:dependency-overrides && npm run test:npm-version && npm run test:postgres-compatibility && npm run test:optional-dependencies && npm run test:runner-interruptions && node scripts/run-full-vitest.mjs",
     "test:vitest-workers": "node --test scripts/vitest-workers.test.mjs",
     "test:full-vitest-skip-audit": "node --test scripts/run-full-vitest-skip-audit.test.mjs",
     "test:runner-interruptions": "node --test scripts/test-runner-interruptions.test.mjs",
@@ -21,6 +21,8 @@
     "test:dependency-security-validation": "node --test scripts/dependency-security-validation.test.mjs",
     "test:dependency-overrides": "node --test scripts/check-dependency-overrides.test.mjs",
     "test:npm-version": "node --test scripts/check-npm-version.test.mjs",
+    "test:postgres-compatibility": "node --test scripts/check-postgres-compatibility.test.mjs",
+    "check:postgres-compatibility": "node scripts/check-postgres-compatibility.mjs",
     "test:optional-dependencies": "node --test scripts/verify-optional-dependency-install.test.mjs",
     "check:optional-dependencies": "node scripts/verify-optional-dependency-install.mjs",
     "test:production-bundle": "node --test scripts/check-production-bundle.test.mjs",
