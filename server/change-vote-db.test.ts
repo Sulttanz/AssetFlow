@@ -3628,7 +3628,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
   it.each(["manual-update", "removal"] as const)(
     "keeps status and active CAB membership accurate when the %s commits first",
-    async first => 
+    async first =>
 {
 
       const managerId = randomUUID()
@@ -4465,7 +4465,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       const approvalIds = [randomUUID(), randomUUID()]
 ;
 
-      for (const voter of voters) 
+      for (const voter of voters)
 {
 
         await db.insert(users).values(
@@ -4473,12 +4473,12 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
           id: voter.id, username: `voter-${voter.id}`, email: `${voter.id}@example.invalid`,
           password: "test-only", firstName: "CAB", lastName: "Voter",
-        
+
 }
 )
 ;
 
-      
+
 }
 
       await db.insert(changes).values(
@@ -4486,12 +4486,12 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
         id: changeId, changeNumber: `TEST-${changeId}`, title: "Competing CAB decisions",
         status: "submitted",
-      
+
 }
 )
 ;
 
-      for (const [index, voter] of voters.entries()) 
+      for (const [index, voter] of voters.entries())
 {
 
         await db.insert(changeApprovals).values(
@@ -4499,12 +4499,12 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
           id: approvalIds[index], changeId, approverId: voter.id,
           originalApproverId: voter.id, approverLabel: "CAB Voter", decision: "pending",
-        
+
 }
 )
 ;
 
-      
+
 }
 
 
