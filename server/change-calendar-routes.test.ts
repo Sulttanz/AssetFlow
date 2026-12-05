@@ -218,22 +218,34 @@ describe("change calendar routes", () => {
       };
       return query;
     });
-    state.db.update.mockImplementation(() => {
+    state.db.update.mockImplementation((source: unknown) => {
+      const table = source;
       let values: Record<string, unknown> = {};
-      let id = "";
+      let params: unknown[] = [];
       const query: any = {
         set(input: Record<string, unknown>) { values = input; return query; },
         where(condition: Parameters<typeof dialect.sqlToQuery>[0]) {
-          id = String(dialect.sqlToQuery(condition).params[0] ?? "");
+          params = dialect.sqlToQuery(condition).params;
           return query;
         },
         returning: async () => {
+          if (table === systemNotifications) {
+            const [id, userId, type] = params.map(String);
+            const index = state.notifications.findIndex(row =>
+              row.id === id && row.userId === userId && row.type === type,
+            );
+            if (index < 0) return [];
+            state.notifications[index] = { ...state.notifications[index], ...values };
+            return [{ id: state.notifications[index].id }];
+          }
+          const id = String(params[0] ?? "");
           const index = state.blackouts.findIndex(row => row.id === id);
           if (index < 0) return [];
           state.blackouts[index] = { ...state.blackouts[index], ...values };
           return [state.blackouts[index]];
         },
       };
+      // Drizzle supplies the table to update() before set().
       return query;
     });
     state.db.delete.mockImplementation(() => {
@@ -530,6 +542,48 @@ describe("change calendar routes", () => {
       message: expect.stringContaining("Quarter-end freeze"),
       link: "/changes?approval=change-14",
     }));
+  });
+
+  it("lets a manager mark their own blackout notification as read", async () => {
+    state.notifications = [{
+      id: "notification-1",
+      userId: "manager",
+      type: "change_blackout",
+      isRead: false,
+    }];
+
+    const response = await request("PATCH", "/api/notifications/notification-1/read");
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true });
+    expect(state.notifications[0].isRead).toBe(true);
+  });
+
+  it.each([
+    ["another user's notification", { id: "notification-1", userId: "another-manager", type: "change_blackout", isRead: false }],
+    ["a different notification type", { id: "notification-1", userId: "manager", type: "account_security", isRead: false }],
+  ])("does not mark %s as read", async (_label, notification) => {
+    state.notifications = [notification];
+
+    const response = await request("PATCH", "/api/notifications/notification-1/read");
+
+    expect(response.status).toBe(404);
+    expect(state.notifications[0].isRead).toBe(false);
+  });
+
+  it("requires change-management permission to mark blackout notifications as read", async () => {
+    state.notifications = [{
+      id: "notification-1",
+      userId: "manager",
+      type: "change_blackout",
+      isRead: false,
+    }];
+
+    const response = await request("PATCH", "/api/notifications/notification-1/read", undefined, "member");
+
+    expect(response.status).toBe(403);
+    expect(state.notifications[0].isRead).toBe(false);
+    expect(state.db.update).not.toHaveBeenCalled();
   });
 
   it("allows managers to create, edit, and remove blackout periods", async () => {

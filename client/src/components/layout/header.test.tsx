@@ -1,19 +1,27 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Header from "./header";
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
+  apiRequest: vi.fn(),
+  invalidateAlerts: vi.fn(),
   navigate: vi.fn(),
   moduleEnabled: vi.fn(),
 }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: mocks.query }));
+vi.mock("@/lib/queryClient", () => ({
+  apiRequest: mocks.apiRequest,
+  queryClient: { invalidateQueries: mocks.invalidateAlerts },
+}));
 vi.mock("wouter", () => ({ useLocation: () => ["/dashboard", mocks.navigate] }));
 vi.mock("@/hooks/use-modules", () => ({ useModules: () => ({ isModuleEnabled: mocks.moduleEnabled }) }));
 vi.mock("@/hooks/use-language", () => ({ useLanguage: () => ({ t: (text: string) => text }) }));
 
 beforeEach(() => {
   mocks.query.mockReturnValue({ data: [] });
+  mocks.apiRequest.mockReset().mockResolvedValue({});
+  mocks.invalidateAlerts.mockReset();
   mocks.moduleEnabled.mockReturnValue(false);
   mocks.navigate.mockReset();
 });
@@ -67,6 +75,28 @@ describe("change blackout alerts", () => {
     expect(screen.getByText("Change Blackout Alerts")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: alert.message }));
     expect(mocks.navigate).toHaveBeenCalledWith(alert.link);
+  });
+
+  it("lets a manager mark a blackout alert as read without opening its change", async () => {
+    const alert = {
+      type: "change_blackout",
+      severity: "high",
+      notificationId: "notification-1",
+      message: "CHG-2026-014 — Database release is affected by a blackout.",
+      link: "/changes?approval=change-14",
+    };
+    mocks.moduleEnabled.mockImplementation(key => key === "itsm");
+    mocks.query.mockReturnValue({ data: [alert] });
+
+    render(<Header title="Change Tracker" />);
+    fireEvent.click(screen.getByRole("button", { name: "Notifications, 1 alerts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mark as read" }));
+
+    await waitFor(() => {
+      expect(mocks.apiRequest).toHaveBeenCalledWith("PATCH", "/api/notifications/notification-1/read");
+      expect(mocks.invalidateAlerts).toHaveBeenCalledWith({ queryKey: ["/api/alerts"] });
+    });
+    expect(mocks.navigate).not.toHaveBeenCalled();
   });
 });
 

@@ -7487,6 +7487,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.patch(
+    "/api/notifications/:id/read",
+    requireAuth,
+    requireModule("itsm"),
+    requireAnyPermission("system_admin", "change_manage"),
+    async (req, res) => {
+      try {
+        const [notification] = await db.update(systemNotifications)
+          .set({ isRead: true })
+          .where(and(
+            eq(systemNotifications.id, req.params.id),
+            eq(systemNotifications.userId, (req.user as any).id),
+            eq(systemNotifications.type, "change_blackout"),
+          ))
+          .returning({ id: systemNotifications.id });
+
+        if (!notification) return res.sendStatus(404);
+        res.json({ success: true });
+      } catch (error) {
+        respondWithApiError(res, error, "Failed to mark blackout alert as read");
+      }
+    },
+  );
+
   // Locations routes
   app.get("/api/locations", requireAuth, async (req, res) => {
     try {

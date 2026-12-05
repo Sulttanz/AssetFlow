@@ -13,6 +13,8 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useModules } from "@/hooks/use-modules";
 import { useLanguage } from "@/hooks/use-language";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
 
 interface Alert {
   type: "warranty" | "maintenance" | "budget" | "license" | "ticket" | "cab" | "service_contract" | "incident_sla" | "project_risk_review" | "change_blackout" | "account_security";
@@ -91,12 +93,29 @@ export default function Header({
   children,
 }: HeaderProps) {
   const [open, setOpen] = useState(false);
+  const [pendingBlackoutReadIds, setPendingBlackoutReadIds] = useState<Set<string>>(new Set());
   const [, navigate] = useLocation();
   const { t } = useLanguage();
+  const { toast } = useToast();
   const { isModuleEnabled } = useModules();
   const assetEnabled = isModuleEnabled("asset_management");
   const itsmEnabled = isModuleEnabled("itsm");
   const projectsEnabled = isModuleEnabled("project_management");
+  const markBlackoutRead = async (notificationId: string) => {
+    setPendingBlackoutReadIds(current => new Set(current).add(notificationId));
+    try {
+      await apiRequest("PATCH", `/api/notifications/${encodeURIComponent(notificationId)}/read`);
+      await queryClient.invalidateQueries({ queryKey: ["/api/alerts"] });
+    } catch {
+      toast({ title: t("Unable to mark alert as read"), variant: "destructive" });
+    } finally {
+      setPendingBlackoutReadIds(current => {
+        const next = new Set(current);
+        next.delete(notificationId);
+        return next;
+      });
+    }
+  };
 
   const { data: allAlerts = [] } = useQuery<Alert[]>({
     queryKey: ["/api/alerts"],
@@ -201,18 +220,33 @@ export default function Header({
                           </span>
                         </div>
                         {items.map((alert, idx) => (
-                          <button
-                            key={idx}
-                            className="w-full px-4 py-3 text-start hover:bg-accent transition-colors"
-                            onClick={() => {
-                              navigate(alert.link ?? alertNav[alert.type] ?? "/");
-                              setOpen(false);
-                            }}
-                          >
-                            <p className={`text-sm font-medium ${severityColors[alert.severity]}`}>
-                              {alert.message}
-                            </p>
-                          </button>
+                          <div key={alert.notificationId ?? `${type}-${idx}`} className="flex items-center gap-2 px-4 py-3 hover:bg-accent">
+                            <button
+                              type="button"
+                              className="min-w-0 flex-1 text-start"
+                              onClick={() => {
+                                navigate(alert.link ?? alertNav[alert.type] ?? "/");
+                                setOpen(false);
+                              }}
+                            >
+                              <p className={`text-sm font-medium ${severityColors[alert.severity]}`}>
+                                {alert.message}
+                              </p>
+                            </button>
+                            {alert.type === "change_blackout" && alert.notificationId && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="shrink-0 px-2 text-xs"
+                                aria-label={t("Mark as read")}
+                                disabled={pendingBlackoutReadIds.has(alert.notificationId)}
+                                onClick={() => void markBlackoutRead(alert.notificationId!)}
+                              >
+                                {t("Mark as read")}
+                              </Button>
+                            )}
+                          </div>
                         ))}
                       </div>
                     );
