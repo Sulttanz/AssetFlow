@@ -30,6 +30,8 @@ describe("change report file generation", () => {
     pdfDocument.setFontSize.mockClear();
     pdfDocument.setFont.mockClear();
     pdfDocument.text.mockClear();
+    pdfDocument.internal.pageSize.getWidth.mockReturnValue(600);
+    pdfDocument.internal.pageSize.getHeight.mockReturnValue(297);
     pdfDocument.splitTextToSize.mockClear();
     pdfDocument.splitTextToSize.mockImplementation((text: string) => [text]);
     pdfDocument.addPage.mockClear();
@@ -180,9 +182,19 @@ describe("change report file generation", () => {
     expect(pdfDocument.save).toHaveBeenCalledWith("changes-report.pdf");
   });
 
-  it("paginates long filter summaries within page bounds and starts the table after them", async () => {
+  it.each([
+    ["portrait", 210, 297, 2],
+    ["landscape", 297, 210, 3],
+  ] as const)("paginates long filter summaries within %s page bounds and starts the table after them", async (
+    orientation,
+    pageWidth,
+    pageHeight,
+    continuationPages,
+  ) => {
     const { exportToPDF } = await reportUtils;
     const wrappedLines = Array.from({ length: 120 }, (_, index) => `Search text line ${index + 1}`);
+    pdfDocument.internal.pageSize.getWidth.mockReturnValue(pageWidth);
+    pdfDocument.internal.pageSize.getHeight.mockReturnValue(pageHeight);
     pdfDocument.splitTextToSize.mockReturnValue(wrappedLines);
 
     exportToPDF(
@@ -190,39 +202,45 @@ describe("change report file generation", () => {
       ["Change #", "Title"],
       "Change Management Report",
       "changes-report",
-      "portrait",
+      orientation,
       [{ label: "Search change #, title...", value: "a very long active search" }],
     );
 
-    expect(pdfDocument.addPage).toHaveBeenCalledTimes(2);
+    expect(createPdf).toHaveBeenCalledWith({ orientation });
+    expect(pdfDocument.splitTextToSize).toHaveBeenCalledWith(expect.any(String), pageWidth - 28);
+    expect(pdfDocument.addPage).toHaveBeenCalledTimes(continuationPages);
     const titleCalls = pdfDocument.text.mock.calls.filter(([text]) => text === "Change Management Report");
-    expect(titleCalls).toHaveLength(3);
+    expect(titleCalls).toHaveLength(continuationPages + 1);
     expect(titleCalls[0]).toEqual(["Change Management Report", 14, 15]);
-    expect(titleCalls.slice(1)).toEqual([
-      ["Change Management Report", 14, 9],
-      ["Change Management Report", 14, 9],
-    ]);
+    expect(titleCalls.slice(1)).toEqual(Array.from(
+      { length: continuationPages },
+      () => ["Change Management Report", 14, 9],
+    ));
     const generatedDateCalls = pdfDocument.text.mock.calls.filter(([text]) =>
       typeof text === "string" && text.startsWith("Generated:"),
     );
-    expect(generatedDateCalls).toHaveLength(3);
+    expect(generatedDateCalls).toHaveLength(continuationPages + 1);
     expect(generatedDateCalls[0].slice(1)).toEqual([14, 22]);
-    expect(generatedDateCalls[1]).toEqual([generatedDateCalls[0][0], 14, 15]);
-    expect(generatedDateCalls[2]).toEqual([generatedDateCalls[0][0], 14, 15]);
+    expect(generatedDateCalls.slice(1)).toEqual(Array.from(
+      { length: continuationPages },
+      () => [generatedDateCalls[0][0], 14, 15],
+    ));
     expect(pdfDocument.text.mock.calls.filter(([text]) => text === "Applied filters (continued)"))
-      .toEqual([
-        ["Applied filters (continued)", 14, 23],
-        ["Applied filters (continued)", 14, 23],
-      ]);
+      .toEqual(Array.from(
+        { length: continuationPages },
+        () => ["Applied filters (continued)", 14, 23],
+      ));
     for (const line of wrappedLines) {
       const lineCall = pdfDocument.text.mock.calls.find(([text]) => text === line);
       expect(lineCall).toBeTruthy();
-      expect(lineCall?.[2]).toBeLessThanOrEqual(297 - 14);
+      expect(lineCall?.[1]).toBe(14);
+      expect(lineCall?.[2]).toBeGreaterThanOrEqual(29);
+      expect(lineCall?.[2]).toBeLessThanOrEqual(pageHeight - 14);
     }
     const lastFilterLineCall = pdfDocument.text.mock.calls.find(([text]) => text === wrappedLines.at(-1));
     const tableOptions = autoTable.mock.calls[0][1] as { startY: number; body: string[][] };
     expect(tableOptions.startY).toBeGreaterThan(lastFilterLineCall?.[2] as number);
-    expect(tableOptions.startY).toBeLessThan(297 - 35);
+    expect(tableOptions.startY).toBeLessThan(pageHeight - 35);
     expect(tableOptions.body).toEqual([["CHG-2026-042", "Database failover"]]);
   });
 
