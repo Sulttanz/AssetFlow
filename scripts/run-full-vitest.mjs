@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseCLI } from "vitest/node";
 import { resolveVitestMaxWorkers } from "./vitest-workers.mjs";
 import {
-  auditSkippedTests,
+  applySkipAuditToResult,
   expectedFullVitestSkips,
   skippedTestsFromVitestReport,
 } from "./full-vitest-skip-audit.mjs";
@@ -268,7 +268,7 @@ try {
     const expectedSkips = expectedFullVitestSkips({
       comprehensiveSeedTestsEnabled: process.env.RUN_COMPREHENSIVE_SEED_TESTS === "1",
     });
-    const audit = auditSkippedTests(skipped, expectedSkips);
+    const { audit, status } = applySkipAuditToResult(result, skipped, expectedSkips);
     if (skipped.length > 0) {
       console.log(`Skipped tests in ${suiteName}:`);
       for (const test of audit.classified) {
@@ -281,9 +281,8 @@ try {
     }
     if (!audit.passed) {
       console.error(`${audit.unexpected.length} unexpected skipped test(s) found in ${suiteName}.`);
-      if (result.status === 0) result.status = 1;
     }
-    return result;
+    return { ...result, status };
   };
   const runSuite = (tests, name, extraEnvironment = {}) =>
     runVitest([...tests, ...cliArguments], name, extraEnvironment);

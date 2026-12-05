@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  applySkipAuditToResult,
   auditSkippedTests,
   expectedFullVitestSkips,
   skippedTestsFromVitestReport,
@@ -52,3 +53,21 @@ for (const status of ["pending", "todo"]) {
     assert.deepEqual(audit.unexpected, [{ ...skipped[0], expected: false }]);
   });
 }
+
+test("fails an isolated suite result when its rerun reports an unexpected skip", () => {
+  const skipped = [{
+    file: "server/isolated-rerun.test.ts",
+    name: "an unexpected skip in an isolated rerun",
+    status: "skipped",
+  }];
+
+  const { audit, status } = applySkipAuditToResult(
+    { status: 0 },
+    skipped,
+    expectedFullVitestSkips(),
+  );
+
+  assert.equal(status, 1);
+  assert.equal(audit.passed, false);
+  assert.deepEqual(audit.unexpected, [{ ...skipped[0], expected: false }]);
+});

@@ -29,3 +29,9 @@ export function auditSkippedTests(skipped, expectedSkips) {
   const unexpected = classified.filter((test) => !test.expected);
   return { classified, unexpected, passed: unexpected.length === 0 };
 }
+
+export function applySkipAuditToResult(result, skipped, expectedSkips) {
+  const audit = auditSkippedTests(skipped, expectedSkips);
+  const status = !audit.passed && result.status === 0 ? 1 : result.status;
+  return { audit, status };
+}
