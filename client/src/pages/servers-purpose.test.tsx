@@ -20,6 +20,7 @@ vi.mock("@tanstack/react-query", () => ({
     if (options.queryKey[0] === "/api/dropdowns/options/os_platform") return { data: [{ id: "linux", value: "linux", label: "Linux", isActive: true }], isLoading: false };
     if (options.queryKey[0] === "/api/dropdowns/options/server_purpose") return {
       data: [
+        { id: "database", value: "database", label: "Database", isActive: true, isSystem: true },
         { id: "message-broker", value: "message-broker", label: "Message Broker", isActive: true },
         { id: "soc", value: "soc", label: "SOC", isActive: false, isSystem: true },
       ],
@@ -66,15 +67,21 @@ describe("CMDB server purpose UI", () => {
     document.documentElement.dir = "ltr";
   });
 
-  it("merges configured dropdown choices with standards and preserves legacy values", () => {
+  it("offers only System Dropdowns purposes and preserves a record's legacy value", () => {
     const options = buildServerPurposeOptions([
       { value: "message-broker", label: "Message Broker", isActive: true },
+      { value: "unspecified", label: "Unspecified", isActive: true },
       { value: "retired-role", label: "Retired", isActive: false },
     ], "legacy-role", label => label);
-    expect(options.map(option => option.value)).toContain("database");
-    expect(options).toContainEqual({ value: "message-broker", label: "Message Broker" });
-    expect(options.map(option => option.value)).toContain("legacy-role");
-    expect(options.map(option => option.value)).not.toContain("retired-role");
+    expect(options).toEqual([
+      { value: "message-broker", label: "Message Broker" },
+      { value: "legacy-role", label: "legacy-role" },
+    ]);
+  });
+
+  it("shows no built-in purposes when System Dropdowns has none", () => {
+    expect(buildServerPurposeOptions([], null, label => label)).toEqual([]);
+    expect(buildServerPurposeOptions([], "database", label => label)).toEqual([{ value: "database", label: "database" }]);
   });
 
   it("uses persisted labels and does not offer inactive default purposes", () => {

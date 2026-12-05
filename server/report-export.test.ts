@@ -66,9 +66,9 @@ describe("spreadsheet report generation", () => {
     expect(reopened.getWorksheet("Report")!.getCell("A2").value).toBe("Finance & Operations");
   });
 
-  it("retains linked service, hosting server and registered asset names after XLSX serialization", async () => {
-    const services = "Impact Payroll, Impact Reporting";
-    const assets = "impact-hosting-server, IMP-01 — Impact Router, IMP-02 — Impact Switch";
+  it("serializes the current linked service, server, asset names and tags after renames", async () => {
+    const services = "Renamed Impact Payroll, Renamed Impact Reporting";
+    const assets = "renamed-impact-hosting-server, NEW-IMP-01 — Renamed Impact Router, NEW-IMP-02 — Renamed Impact Switch";
     const buffer = await buildReportWorkbook(reportExportSchema.parse({
       filename: "changes-report",
       columns: [
@@ -79,6 +79,13 @@ describe("spreadsheet report generation", () => {
     })).xlsx.writeBuffer();
     const reopened = new ExcelJS.Workbook();
     await reopened.xlsx.load(buffer);
-    expect(reopened.getWorksheet("Report")!.getRow(2).values).toEqual([, services, assets]);
+    const rowValues = reopened.getWorksheet("Report")!.getRow(2).values;
+    expect(rowValues).toEqual([, services, assets]);
+    const serializedServices = String(rowValues[1]).split(", ");
+    const serializedAssets = String(rowValues[2]).split(", ");
+    expect(serializedServices).not.toContain("Impact Payroll");
+    expect(serializedServices).not.toContain("Impact Reporting");
+    expect(serializedAssets).not.toContain("impact-hosting-server");
+    expect(serializedAssets).not.toContain("IMP-01 — Impact Router");
   });
 });

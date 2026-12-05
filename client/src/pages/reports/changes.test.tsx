@@ -723,6 +723,52 @@ describe("change report page", () => {
     }
   });
 
+  it.each(["Excel", "PDF", "Print"])("uses current linked names and tags for a later %s export", async exportType => {
+    const oldServices = "Impact Payroll, Impact Reporting";
+    const oldAssets = "impact-hosting-server, IMP-01 — Impact Router, IMP-02 — Impact Switch";
+    const currentServices = "Renamed Impact Payroll, Renamed Impact Reporting";
+    const currentAssets = "renamed-impact-hosting-server, NEW-IMP-01 — Renamed Impact Router, NEW-IMP-02 — Renamed Impact Switch";
+    reportRows = [{
+      ...history[0],
+      impactSummary: { services: oldServices.split(", "), assets: oldAssets.split(", ") },
+    }];
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText(oldServices)).toBeTruthy();
+    expect(screen.getByText(oldAssets)).toBeTruthy();
+
+    // Simulate a fresh export request after the linked records have been renamed.
+    reportRows = [{
+      ...reportRows[0],
+      impactSummary: { services: currentServices.split(", "), assets: currentAssets.split(", ") },
+    }];
+    await userEvent.setup().click(screen.getByRole("button", { name: exportType }));
+
+    if (exportType === "Excel") {
+      await waitFor(() => expect(exportToExcel).toHaveBeenCalledOnce());
+      const exported = vi.mocked(exportToExcel).mock.calls[0][0][0];
+      expect(exported.affectedServices).toBe(currentServices);
+      expect(exported.affectedAssets).toBe(currentAssets);
+      expect(JSON.stringify(exported)).not.toContain(oldServices);
+      expect(JSON.stringify(exported)).not.toContain(oldAssets);
+    } else if (exportType === "PDF") {
+      await waitFor(() => expect(exportToPDF).toHaveBeenCalledOnce());
+      const [rows, headers] = vi.mocked(exportToPDF).mock.calls[0];
+      const services = rows[0][headers.indexOf("Affected Services")];
+      const assets = rows[0][headers.indexOf("Affected Assets")];
+      expect(services).toBe(currentServices);
+      expect(assets).toBe(currentAssets);
+      expect(`${services} ${assets}`).not.toContain("Impact Payroll, Impact Reporting");
+      expect(`${services} ${assets}`).not.toContain("IMP-01 — Impact Router");
+    } else {
+      await waitFor(() => expect(printMock).toHaveBeenCalledOnce());
+      const printTable = within(screen.getByRole("table"));
+      expect(printTable.getByText(currentServices)).toBeTruthy();
+      expect(printTable.getByText(currentAssets)).toBeTruthy();
+      expect(printTable.queryByText(oldServices)).toBeNull();
+      expect(printTable.queryByText(oldAssets)).toBeNull();
+    }
+  });
+
   it.each(["Excel", "PDF", "Print"])("uses the chosen fields and order for %s", async (exportType) => {
     const user = userEvent.setup();
     render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);

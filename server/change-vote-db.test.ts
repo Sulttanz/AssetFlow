@@ -380,6 +380,54 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       await check();
       persistedCiLinks = await db.select().from(changeCiLinks).where(eq(changeCiLinks.changeRequestId, saved.id));
       persistedAssetLinks = await db.select().from(changeAssetLinks).where(eq(changeAssetLinks.changeRequestId, saved.id));
+      await db.update(cmdbApplications).set({ name: "Renamed Impact Payroll" }).where(eq(cmdbApplications.id, applicationId));
+      await db.update(cmdbApplications).set({ name: "Renamed Impact Reporting" }).where(eq(cmdbApplications.id, hostedApplicationId));
+      await db.update(servers).set({ hostname: "renamed-impact-direct-server" }).where(eq(servers.id, serverId));
+      await db.update(servers).set({ hostname: "renamed-impact-hosting-server" }).where(eq(servers.id, hostingServerId));
+      await db.update(assets).set({ name: "Renamed Impact Router", assetTag: "NEW-IMP-01" }).where(eq(assets.id, assetId));
+      await db.update(assets).set({ name: "Renamed Impact Switch", assetTag: "NEW-IMP-02" }).where(eq(assets.id, relatedAssetId));
+      const renamedDetail = await request(`/api/changes/${saved.id}`);
+      expect(renamedDetail.impactAnalysis.applications.map((application: any) => application.name))
+        .toEqual(["Renamed Impact Payroll", "Renamed Impact Reporting"]);
+      expect(renamedDetail.impactAnalysis.servers.map((server: any) => server.hostname).sort())
+        .toEqual(["renamed-impact-direct-server", "renamed-impact-hosting-server"]);
+      expect(renamedDetail.impactAnalysis.assets.map((asset: any) => `${asset.assetTag} — ${asset.name}`).sort())
+        .toEqual(["NEW-IMP-01 — Renamed Impact Router", "NEW-IMP-02 — Renamed Impact Switch"]);
+      const renamedSummary = {
+        services: ["Renamed Impact Payroll", "Renamed Impact Reporting"],
+        assets: [
+          "NEW-IMP-01 — Renamed Impact Router",
+          "NEW-IMP-02 — Renamed Impact Switch",
+          "renamed-impact-direct-server",
+          "renamed-impact-hosting-server",
+        ].sort((a, b) => a.localeCompare(b)),
+      };
+      await assertLinkedChangeSummary(renamedSummary);
+      const exportBatch = await request(`/api/reports/changes?cursorPaging=true&exportChangeIds=${saved.id}`);
+      expect(exportBatch.changes.find((row: any) => row.id === saved.id)?.impactSummary).toEqual(renamedSummary);
+      const serializedImpact = JSON.stringify({
+        reviewer: renamedDetail.impactAnalysis,
+        summaries: renamedSummary,
+        export: exportBatch.changes[0]?.impactSummary,
+      });
+      expect(serializedImpact).toContain("Renamed Impact Payroll");
+      const currentNames = [
+        ...renamedDetail.impactAnalysis.applications.map((application: any) => application.name),
+        ...renamedDetail.impactAnalysis.servers.map((server: any) => server.hostname),
+        ...renamedDetail.impactAnalysis.assets.map((asset: any) => `${asset.assetTag} — ${asset.name}`),
+        ...renamedSummary.services,
+        ...renamedSummary.assets,
+      ];
+      for (const oldName of ["Impact Payroll", "Impact Reporting", "impact-direct-server", "impact-hosting-server", "IMP-01 — Impact Router", "IMP-02 — Impact Switch"]) {
+        expect(currentNames).not.toContain(oldName);
+      }
+      await db.update(cmdbApplications).set({ name: "Impact Payroll" }).where(eq(cmdbApplications.id, applicationId));
+      await db.update(cmdbApplications).set({ name: "Impact Reporting" }).where(eq(cmdbApplications.id, hostedApplicationId));
+      await db.update(servers).set({ hostname: "impact-direct-server" }).where(eq(servers.id, serverId));
+      await db.update(servers).set({ hostname: "impact-hosting-server" }).where(eq(servers.id, hostingServerId));
+      await db.update(assets).set({ name: "Impact Router", assetTag: "IMP-01" }).where(eq(assets.id, assetId));
+      await db.update(assets).set({ name: "Impact Switch", assetTag: "IMP-02" }).where(eq(assets.id, relatedAssetId));
+      await check();
       disabledModules.add("cmdb");
       const cmdbDisabled = await request(`/api/changes/${saved.id}`);
       expect(cmdbDisabled.impactAnalysis).toMatchObject({

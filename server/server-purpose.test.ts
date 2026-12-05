@@ -203,7 +203,7 @@ describe.runIf(integrationEnabled)("server purpose API with disposable PostgreSQ
     const createPurposeOptions = buildServerPurposeOptions(allOptions.data, null, label => label);
     expect(createPurposeOptions.map(option => option.value)).not.toContain("soc");
     const editPurposeOptions = buildServerPurposeOptions(allOptions.data, "soc", label => label);
-    expect(editPurposeOptions).toContainEqual({ value: "soc", label: "soc" });
+    expect(editPurposeOptions).toContainEqual({ value: "soc", label: "SOC" });
     const rejectedServer = await request("/api/servers", "POST", {
       hostname: `${prefix}-disabled-soc`, osPlatform: "linux", environment: "production", status: "online", purpose: "soc",
     });

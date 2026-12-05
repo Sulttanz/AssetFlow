@@ -110,7 +110,7 @@ import {
   sendOffboardingClearanceAlert,
   sendProfileEmailVerification,
 } from "./outbound-email";
-import { canonicalServerPurpose, normalizeServerPurpose, STANDARD_SERVER_PURPOSES } from "@shared/server-purpose";
+import { canonicalServerPurpose } from "@shared/server-purpose";
 
 // Column order is part of the import format; both template and export use it.
 const assetSpreadsheetColumns = [
@@ -4375,8 +4375,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       sql`lower(btrim(${dropdownOptions.category})) = 'server_purpose'`,
       sql`lower(btrim(${dropdownOptions.value})) = ${normalizeLookupKey(value)}`,
     )).limit(1);
-    if (option) return option.isActive === true;
-    return STANDARD_SERVER_PURPOSES.some(option => normalizeServerPurpose(option.value) === normalizeServerPurpose(value));
+    // System Dropdowns is authoritative; built-in purposes are seeded there at startup.
+    return option?.isActive === true;
   };
   const isPhysicalHost = (value: string | null | undefined) => normalizeLookupKey(value ?? "") === "physical_host";
   const isVirtualMachine = (value: string | null | undefined) => normalizeLookupKey(value ?? "") === "virtual_machine";
