@@ -342,10 +342,10 @@ try {
       if (isolatedAssignmentBenchmark.status !== 0) {
         process.exitCode = isolatedAssignmentBenchmark.status ?? 1;
       } else {
-        console.log("Running the CAB assignment write benchmark separately from other database tests.");
+        console.log("Running the CAB assignment write benchmark at multiple history sizes separately from other database tests.");
         const isolatedAssignmentWriteBenchmark = await runSuite(
           ["server/cab-assignment-plan.test.ts"],
-          "isolated CAB assignment write benchmark",
+          "isolated CAB assignment write benchmark across history sizes",
           { RUN_CAB_ASSIGNMENT_WRITE_BENCHMARK: "1" },
         );
         if (isolatedAssignmentWriteBenchmark.error) throw isolatedAssignmentWriteBenchmark.error;

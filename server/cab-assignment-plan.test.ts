@@ -501,7 +501,7 @@ describe("CAB assignment history lookup index", () => {
 
   if (cabAssignmentWriteBenchmarkEnabled) {
     it.skipIf(!databaseIntegrationEnabled)(
-      "benchmarks assignment writes with and without the composite index",
+      "benchmarks assignment writes across history sizes with and without the composite index",
       async () => {
         if (!plannerPool) throw new Error("CAB assignment write benchmark database was not initialized");
 
@@ -509,9 +509,11 @@ describe("CAB assignment history lookup index", () => {
         try {
           await client.query("SET max_parallel_workers_per_gather = 0");
 
+          const historySizes = [8_000, 60_000, 240_000];
+          const workloads: Array<Record<string, unknown>> = [];
+          for (const baselineRows of historySizes) {
           const withIndexTable = "cab_assignment_write_benchmark_with_index";
           const withoutIndexTable = "cab_assignment_write_benchmark_without_index";
-          const baselineRows = 60_000;
           const writesPerOperation = 1_000;
           const rounds = 3;
           const tables = {
@@ -690,13 +692,18 @@ describe("CAB assignment history lookup index", () => {
           const indexBytes = Number(indexSizeResult.rows[0]?.index_bytes);
           expect(indexBytes).toBeGreaterThan(0);
 
-          console.info("CAB assignment history write benchmark", JSON.stringify({
+          workloads.push({
             baselineRows,
             writesPerOperation,
             rounds,
             indexBytes,
             finalAssignmentCounts: finalCounts,
             operations: operationResults,
+          });
+          }
+
+          console.info("CAB assignment history write benchmark across history sizes", JSON.stringify({
+            workloads,
           }));
         } finally {
           client.release();
