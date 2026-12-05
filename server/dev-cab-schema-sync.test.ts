@@ -1091,10 +1091,15 @@ describe("development SQL migration sync against PostgreSQL", () => {
       const schemaName = `cab_concurrent_idx_${randomUUID().replaceAll("-", "")}`;
       const quotedSchema = `"${schemaName}"`;
       const migrationName = "001_test_cab_assignment_history_lookup_idx.sql";
+      const escapeString = String.raw`E'comma, (escape), \'quoted'`;
+      const dollarString = "$tag$comma, (dollar)$tag$";
+      const untaggedDollarString = "$$plain, (dollar)$$";
       const migrationSql = [
         "-- replit: concurrent-index",
         "CREATE INDEX IF NOT EXISTS change_approvals_change_original_approver_idx",
-        `  ON ${schemaName}.change_approvals (change_id, lower(original_approver_id))`,
+        `  ON ${schemaName}.change_approvals (change_id, lower(original_approver_id), ` +
+          `COALESCE(NULLIF(original_approver_id, ${escapeString}), ` +
+          `(${dollarString} || ${untaggedDollarString})))`,
         "  WHERE original_approver_id IS NOT NULL;",
       ].join("\n");
       const migrationChecksum = createHash("sha256").update(migrationSql).digest("hex");
@@ -1207,6 +1212,18 @@ describe("development SQL migration sync against PostgreSQL", () => {
             migrationSql.replace(
               "lower(original_approver_id)",
               "lower(change_id)",
+            ),
+            migrationSql.replace(
+              escapeString,
+              String.raw`E'changed, (escape), \'quoted'`,
+            ),
+            migrationSql.replace(
+              dollarString,
+              "$tag$changed, (dollar)$tag$",
+            ),
+            migrationSql.replace(
+              untaggedDollarString,
+              () => "$$changed, (dollar)$$",
             ),
             migrationSql.replace(
               "WHERE original_approver_id IS NOT NULL",

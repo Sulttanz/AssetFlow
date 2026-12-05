@@ -34,25 +34,53 @@ function quoteIdentifier(identifier) {
   return `"${identifier.replaceAll('"', '""')}"`;
 }
 
+function quotedSqlRegionEnd(sql, startIndex) {
+  const character = sql[startIndex];
+  if (character === "'" || character === '"') {
+    const isEscapeString = character === "'" &&
+      /[eE]/.test(sql[startIndex - 1] ?? "") &&
+      (startIndex < 2 || !/[a-z0-9_$]/i.test(sql[startIndex - 2]));
+    for (let index = startIndex + 1; index < sql.length;) {
+      if (isEscapeString && sql[index] === "\\") {
+        if (index + 1 >= sql.length) return -1;
+        index += 2;
+      } else if (sql[index] === character) {
+        if (sql[index + 1] === character) {
+          index += 2;
+        } else {
+          return index + 1;
+        }
+      } else {
+        index += 1;
+      }
+    }
+    return -1;
+  }
+
+  if (character === "$") {
+    const delimiter = sql.slice(startIndex).match(/^\$(?:[a-z_][a-z0-9_]*)?\$/i)?.[0];
+    if (!delimiter) return startIndex;
+    const closingIndex = sql.indexOf(delimiter, startIndex + delimiter.length);
+    return closingIndex < 0 ? -1 : closingIndex + delimiter.length;
+  }
+
+  return startIndex;
+}
+
 function findMatchingParenthesis(sql, openingIndex) {
   let depth = 0;
-  let quote = null;
 
   for (let index = openingIndex; index < sql.length; index += 1) {
     const character = sql[index];
-    if (quote) {
-      if (character === quote) {
-        if (sql[index + 1] === quote) {
-          index += 1;
-        } else {
-          quote = null;
-        }
+    if (character === "'" || character === '"' || character === "$") {
+      const quotedEnd = quotedSqlRegionEnd(sql, index);
+      if (quotedEnd < 0) return -1;
+      if (quotedEnd !== index) {
+        index = quotedEnd - 1;
+        continue;
       }
-      continue;
     }
-    if (character === "'" || character === '"') {
-      quote = character;
-    } else if (character === "(") {
+    if (character === "(") {
       depth += 1;
     } else if (character === ")" && --depth === 0) {
       return index;
@@ -65,23 +93,18 @@ function splitTopLevelExpressions(sql) {
   const expressions = [];
   let start = 0;
   let depth = 0;
-  let quote = null;
 
   for (let index = 0; index < sql.length; index += 1) {
     const character = sql[index];
-    if (quote) {
-      if (character === quote) {
-        if (sql[index + 1] === quote) {
-          index += 1;
-        } else {
-          quote = null;
-        }
+    if (character === "'" || character === '"' || character === "$") {
+      const quotedEnd = quotedSqlRegionEnd(sql, index);
+      if (quotedEnd < 0) return null;
+      if (quotedEnd !== index) {
+        index = quotedEnd - 1;
+        continue;
       }
-      continue;
     }
-    if (character === "'" || character === '"') {
-      quote = character;
-    } else if (character === "(") {
+    if (character === "(") {
       depth += 1;
     } else if (character === ")") {
       depth -= 1;
@@ -92,7 +115,7 @@ function splitTopLevelExpressions(sql) {
     }
   }
 
-  if (quote || depth !== 0) return null;
+  if (depth !== 0) return null;
   expressions.push(sql.slice(start).trim());
   return expressions.every(Boolean) ? expressions : null;
 }
@@ -118,24 +141,26 @@ function normalizeSqlExpression(expression) {
       index += 1;
       continue;
     }
-    if (character === "'" || character === '"') {
-      const quote = character;
-      let token = character;
-      index += 1;
-      while (index < source.length) {
-        token += source[index];
-        if (source[index] === quote) {
-          if (source[index + 1] === quote) {
-            token += source[index + 1];
-            index += 2;
-            continue;
-          }
-          index += 1;
-          break;
-        }
+    const isEscapeStringPrefix = /[eE]/.test(character) &&
+      source[index + 1] === "'" &&
+      (index === 0 || !/[a-z0-9_$]/i.test(source[index - 1]));
+    if (isEscapeStringPrefix) {
+      const quotedEnd = quotedSqlRegionEnd(source, index + 1);
+      if (quotedEnd < 0) return JSON.stringify(tokens);
+      tokens.push(source.slice(index, quotedEnd));
+      index = quotedEnd;
+      continue;
+    }
+    if (character === "'" || character === '"' || character === "$") {
+      const quotedEnd = quotedSqlRegionEnd(source, index);
+      if (quotedEnd < 0) return JSON.stringify(tokens);
+      if (quotedEnd === index) {
+        tokens.push(character);
         index += 1;
+      } else {
+        tokens.push(source.slice(index, quotedEnd));
+        index = quotedEnd;
       }
-      tokens.push(token);
       continue;
     }
     const identifier = source.slice(index).match(/^[a-z_$][a-z0-9_$]*/i);
@@ -240,10 +265,10 @@ async function getPostgresCanonicalIndexExpressions(client, existing, definition
       `AS SELECT * FROM ${sourceTable} WITH NO DATA`,
     );
     const predicateSql = definition.predicate ? ` WHERE ${definition.predicate}` : "";
-    await client.query(
+    const canonicalIndexSql =
       `CREATE INDEX ${quoteIdentifier(tempIndex)} ON ${quoteIdentifier(tempTable)} ` +
-      `(${definition.keys.join(", ")})${predicateSql}`,
-    );
+      `(${definition.keys.join(", ")})${predicateSql}`;
+    await client.query(canonicalIndexSql);
     const { rows: [canonical] } = await client.query(`
       SELECT ARRAY(
         SELECT pg_get_indexdef(index_info.indexrelid, key.ordinal_position, true)
