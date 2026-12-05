@@ -363,6 +363,74 @@ describe("CAB PostgreSQL listener recovery", () => {
     }
   });
 
+  it("delivers cross-instance CAB changes once without echoing to the publisher", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("DATABASE_URL", "postgresql://app:secret@db.example.test/app");
+    vi.stubEnv("DB_DRIVER", "pg");
+    vi.stubEnv("CAB_EVENTS_DATABASE_URL", "");
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.resetModules();
+    const publisher = await import("./cab-events");
+    let remote: typeof publisher | undefined;
+    let releasePublisher: (() => Promise<void>) | undefined;
+    let releaseRemote: (() => Promise<void>) | undefined;
+    const flushConnect = async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+
+    try {
+      publisher.startCabEventListener();
+      await flushConnect();
+      const publisherClient = mockListenerState.instances.at(-1);
+      const publisherResponse = response();
+      releasePublisher = await publisher.subscribeToCabEvents(
+        publisherResponse as unknown as Response,
+        "publisher-user",
+        "publisher-session",
+      ) ?? undefined;
+      if (!releasePublisher) throw new Error("Could not open the publisher CAB stream");
+
+      vi.resetModules();
+      remote = await import("./cab-events");
+      remote.startCabEventListener();
+      await flushConnect();
+      const remoteClient = mockListenerState.instances.at(-1);
+      const remoteResponse = response();
+      releaseRemote = await remote.subscribeToCabEvents(
+        remoteResponse as unknown as Response,
+        "remote-user",
+        "remote-session",
+      ) ?? undefined;
+      if (!releaseRemote) throw new Error("Could not open the remote CAB stream");
+
+      await publisher.publishCabChange();
+      expect(publisherResponse.write).toHaveBeenCalledTimes(1);
+      expect(publisherResponse.write).toHaveBeenCalledWith(event);
+
+      const notificationCall = mockDatabase.query.mock.calls.find(([query]) =>
+        String(query).includes("pg_notify"),
+      );
+      expect(notificationCall).toBeDefined();
+      const notificationValues = notificationCall?.[1] as [string, string] | undefined;
+      expect(notificationValues?.[0]).toBe("cab_changes");
+      if (!notificationValues) throw new Error("Publisher did not issue a PostgreSQL notification");
+      const [channel, payload] = notificationValues;
+
+      publisherClient.emit("notification", { channel, payload });
+      expect(publisherResponse.write).toHaveBeenCalledTimes(1);
+
+      remoteClient.emit("notification", { channel, payload });
+      expect(remoteResponse.write).toHaveBeenCalledTimes(1);
+      expect(remoteResponse.write).toHaveBeenCalledWith(event);
+    } finally {
+      await releaseRemote?.();
+      await releasePublisher?.();
+      await remote?.stopCabEventListener();
+      await publisher.stopCabEventListener();
+    }
+  });
+
   it("logs one retry per disconnect even when error and end both fire", async () => {
     vi.useFakeTimers();
     vi.stubEnv("DATABASE_URL", "postgresql://app:secret@db.example.test/app");

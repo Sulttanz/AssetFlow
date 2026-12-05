@@ -220,10 +220,12 @@ describe.skipIf(!databaseIntegrationEnabled)("change report layout name conflict
 
     const conflict = renamed.find(response => response.status === 409)!;
     expect(await conflict.json()).toEqual({ message: "A layout with that name already exists." });
-    const successfulRename = await renamed.find(response => response.status === 200)!.json() as ChangeReportLayoutListItem;
+    const successfulRenameIndex = renamed.findIndex(response => response.status === 200);
+    const successfulRename = await renamed[successfulRenameIndex].json() as ChangeReportLayoutListItem;
+    const successfulRequestedName = ["Final Layout", "final layout"][successfulRenameIndex];
     const rows = await (await request("/api/reports/changes/layouts", ownerId)).json() as ChangeReportLayoutListItem[];
     expect(rows.filter(layout => layout.name.trim().toLowerCase() === "final layout")).toHaveLength(1);
-    expect(rows.find(layout => layout.id === successfulRename.id)?.name).toBe("Final Layout");
+    expect(rows.find(layout => layout.id === successfulRename.id)?.name).toBe(successfulRequestedName);
     expect(rows.some(layout => layout.id !== successfulRename.id && ["Draft Alpha", "Draft Beta"].includes(layout.name))).toBe(true);
   });
 });
