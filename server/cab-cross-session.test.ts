@@ -613,6 +613,49 @@ describe("CAB route notifications across signed-in sessions", () => {
     await vi.waitFor(() => expect(cabLeases).toHaveLength(0));
   });
 
+  it("keeps an active CAB stream live when another tab's lease admission fails", async () => {
+    const cookie = await login("alice");
+    const activeStream = await openStream(cookie);
+    const existingLeaseId = cabLeases[0]?.id;
+    const normalLeaseQuery = leaseQuery.getMockImplementation()!;
+    let activeStreamClosed = false;
+    void activeStream.closed.then(() => { activeStreamClosed = true; });
+
+    try {
+      expect(existingLeaseId).toBeTruthy();
+      expect(cabLeases).toHaveLength(1);
+      leaseQuery.mockImplementation(async (sql: string, parameters: any[] = []) => {
+        const statement = sql.replace(/\s+/g, " ").trim();
+        if (statement.startsWith("SELECT pg_advisory_xact_lock")) {
+          throw new Error("Temporary CAB lease database failure");
+        }
+        return normalLeaseQuery(sql, parameters);
+      });
+
+      const failedResponse = await request("/api/changes/events", cookie);
+      expect(failedResponse.status).toBe(503);
+      expect(failedResponse.headers.get("content-type")).not.toContain("text/event-stream");
+      expect(failedResponse.headers.get("cache-control")).toBeNull();
+      expect(await failedResponse.json()).toMatchObject({
+        message: "CAB alert connections are temporarily unavailable",
+      });
+      expect(cabLeases).toHaveLength(1);
+      expect(cabLeases[0]?.id).toBe(existingLeaseId);
+      expect(activeStreamClosed).toBe(false);
+
+      leaseQuery.mockImplementation(normalLeaseQuery);
+      await publishCabChange();
+      await activeStream.next();
+      expect(activeStream.count).toBe(1);
+      expect(activeStreamClosed).toBe(false);
+    } finally {
+      leaseQuery.mockImplementation(normalLeaseQuery);
+      activeStream.abort();
+      await activeStream.closed;
+    }
+    await vi.waitFor(() => expect(cabLeases).toHaveLength(0));
+  });
+
   it("returns a retryable error for module-settings events and admits a later request", async () => {
     const cookie = await login("alice");
     const normalLeaseQuery = leaseQuery.getMockImplementation()!;
