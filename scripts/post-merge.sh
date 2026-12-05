@@ -38,6 +38,7 @@ if [[ "$dependencies_ready" == true ]]; then
   echo "==> Dependency lock unchanged; keeping the existing installation."
 else
   echo "==> Installing dependencies without clearing the existing node_modules tree..."
+  node scripts/check-npm-version.mjs
   npm install --legacy-peer-deps --no-audit --no-fund --prefer-offline --no-progress
   # npm may normalize optional/dev metadata in package-lock.json during install.
   printf '%s\n' "$(dependency_fingerprint)" > "${dependency_marker}.tmp"

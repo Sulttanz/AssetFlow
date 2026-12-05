@@ -13,7 +13,10 @@ const productionValidationCommand = packageJson.scripts["validate:production-dep
 
 describe("clean-install dependency validation", () => {
   it("runs the lockfile install before the full moderate audit", () => {
-    assert.equal(fullValidationCommand, "npm ci && npm run audit:security:all");
+    assert.equal(
+      fullValidationCommand,
+      "node scripts/check-npm-version.mjs && npm ci && npm run audit:security:all",
+    );
   });
 
   it("installs only lockfile runtime dependencies before the production moderate audit", () => {
@@ -23,15 +26,25 @@ describe("clean-install dependency validation", () => {
     );
     assert.equal(
       productionValidationCommand,
-      "npm ci --omit=dev && npm run audit:security:production:moderate",
+      "node scripts/check-npm-version.mjs && npm ci --omit=dev && npm run audit:security:production:moderate",
     );
+  });
+
+  it("stops before npm ci when the active npm version does not match package.json", async () => {
+    await verifyScenario(fullValidationCommand, {
+      failCommand: null,
+      npmVersion: "11.0.0",
+      expectedExitCode: 1,
+      expectedCalls: ["version"],
+      expectedError: /npm version mismatch.*npm@10\.8\.2.*11\.0\.0/,
+    });
   });
 
   it("fails if npm ci fails and does not continue to the audit", async () => {
     await verifyScenario(fullValidationCommand, {
       failCommand: "ci",
       expectedExitCode: 7,
-      expectedCalls: ["ci"],
+      expectedCalls: ["version", "ci"],
     });
   });
 
@@ -39,7 +52,7 @@ describe("clean-install dependency validation", () => {
     await verifyScenario(fullValidationCommand, {
       failCommand: "audit",
       expectedExitCode: 9,
-      expectedCalls: ["ci", "audit"],
+      expectedCalls: ["version", "ci", "audit"],
     });
   });
 
@@ -47,7 +60,7 @@ describe("clean-install dependency validation", () => {
     await verifyScenario(fullValidationCommand, {
       failCommand: null,
       expectedExitCode: 0,
-      expectedCalls: ["ci", "audit"],
+      expectedCalls: ["version", "ci", "audit"],
     });
   });
 
@@ -55,17 +68,23 @@ describe("clean-install dependency validation", () => {
     await verifyScenario(productionValidationCommand, {
       failCommand: "ci",
       expectedExitCode: 7,
-      expectedCalls: ["ci:--omit=dev"],
+      expectedCalls: ["version", "ci:--omit=dev"],
     });
     await verifyScenario(productionValidationCommand, {
       failCommand: "audit",
       expectedExitCode: 9,
-      expectedCalls: ["ci:--omit=dev", "audit:--omit=dev,--audit-level=moderate"],
+      expectedCalls: ["version", "ci:--omit=dev", "audit:--omit=dev,--audit-level=moderate"],
     });
   });
 });
 
-async function verifyScenario(command, { failCommand, expectedExitCode, expectedCalls }) {
+async function verifyScenario(command, {
+  failCommand,
+  expectedExitCode,
+  expectedCalls,
+  npmVersion = "10.8.2",
+  expectedError,
+}) {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "dependency-security-validation-"));
   try {
     const binDir = path.join(tempRoot, "bin");
@@ -73,6 +92,11 @@ async function verifyScenario(command, { failCommand, expectedExitCode, expected
     await mkdir(binDir, { recursive: true });
     const npmShim = path.join(binDir, "npm");
     await writeFile(npmShim, `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo version >> "$VALIDATION_CALL_LOG"
+  echo "$VALIDATION_NPM_VERSION"
+  exit 0
+fi
 if [ "$1" = "ci" ]; then
   if [ "$2" = "--omit=dev" ]; then echo "ci:--omit=dev" >> "$VALIDATION_CALL_LOG"; else echo ci >> "$VALIDATION_CALL_LOG"; fi
   [ "$VALIDATION_FAIL_COMMAND" = "ci" ] && exit 7
@@ -99,11 +123,13 @@ exit 99
         PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
         VALIDATION_CALL_LOG: callLog,
         VALIDATION_FAIL_COMMAND: failCommand ?? "",
+        VALIDATION_NPM_VERSION: npmVersion,
       },
       encoding: "utf8",
     });
 
     assert.equal(result.status, expectedExitCode, result.stderr);
+    if (expectedError) assert.match(result.stderr, expectedError);
     const calls = (await readFile(callLog, "utf8").catch(() => ""))
       .split(/\r?\n/)
       .filter(Boolean);

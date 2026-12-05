@@ -64,6 +64,7 @@ cd "$RELEASE_DIR"
 echo "Installing the locked build/runtime dependency tree..."
 # The current bundled server still imports Vite configuration at runtime.
 # Keep devDependencies until that import graph is split and cold-start tested.
+node scripts/check-npm-version.mjs
 npm ci --include=dev
 
 case "$SERVICE_MANAGER" in

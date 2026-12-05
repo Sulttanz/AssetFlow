@@ -38,6 +38,8 @@ jobs:
         run: |
           sudo apt-get install --yes --no-install-recommends "postgresql-${EXPECTED_POSTGRES_MAJOR}"
           echo "/usr/lib/postgresql/${EXPECTED_POSTGRES_MAJOR}/bin" >> "$GITHUB_PATH"
+      - name: Verify the declared npm version
+        run: node scripts/check-npm-version.mjs
       - name: Install locked Node.js dependencies
         run: npm ci
       - name: Run full isolated regression suite
