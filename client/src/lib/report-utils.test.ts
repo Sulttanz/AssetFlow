@@ -182,7 +182,7 @@ describe("change report file generation", () => {
 
   it("paginates long filter summaries within page bounds and starts the table after them", async () => {
     const { exportToPDF } = await reportUtils;
-    const wrappedLines = Array.from({ length: 60 }, (_, index) => `Search text line ${index + 1}`);
+    const wrappedLines = Array.from({ length: 120 }, (_, index) => `Search text line ${index + 1}`);
     pdfDocument.splitTextToSize.mockReturnValue(wrappedLines);
 
     exportToPDF(
@@ -194,14 +194,31 @@ describe("change report file generation", () => {
       [{ label: "Search change #, title...", value: "a very long active search" }],
     );
 
-    expect(pdfDocument.addPage).toHaveBeenCalledOnce();
+    expect(pdfDocument.addPage).toHaveBeenCalledTimes(2);
+    const titleCalls = pdfDocument.text.mock.calls.filter(([text]) => text === "Change Management Report");
+    expect(titleCalls).toHaveLength(3);
+    expect(titleCalls[0]).toEqual(["Change Management Report", 14, 15]);
+    expect(titleCalls.slice(1)).toEqual([
+      ["Change Management Report", 14, 9],
+      ["Change Management Report", 14, 9],
+    ]);
+    const generatedDateCalls = pdfDocument.text.mock.calls.filter(([text]) =>
+      typeof text === "string" && text.startsWith("Generated:"),
+    );
+    expect(generatedDateCalls).toHaveLength(3);
+    expect(generatedDateCalls[0].slice(1)).toEqual([14, 22]);
+    expect(generatedDateCalls[1]).toEqual([generatedDateCalls[0][0], 14, 15]);
+    expect(generatedDateCalls[2]).toEqual([generatedDateCalls[0][0], 14, 15]);
+    expect(pdfDocument.text.mock.calls.filter(([text]) => text === "Applied filters (continued)"))
+      .toEqual([
+        ["Applied filters (continued)", 14, 23],
+        ["Applied filters (continued)", 14, 23],
+      ]);
     for (const line of wrappedLines) {
       const lineCall = pdfDocument.text.mock.calls.find(([text]) => text === line);
       expect(lineCall).toBeTruthy();
       expect(lineCall?.[2]).toBeLessThanOrEqual(297 - 14);
     }
-    expect(pdfDocument.text).toHaveBeenCalledWith("Applied filters (continued)", 14, 14);
-
     const lastFilterLineCall = pdfDocument.text.mock.calls.find(([text]) => text === wrappedLines.at(-1));
     const tableOptions = autoTable.mock.calls[0][1] as { startY: number; body: string[][] };
     expect(tableOptions.startY).toBeGreaterThan(lastFilterLineCall?.[2] as number);
@@ -220,6 +237,10 @@ describe("change report file generation", () => {
     );
 
     expect(pdfDocument.addPage).not.toHaveBeenCalled();
+    expect(pdfDocument.text).toHaveBeenCalledWith("Change Management Report", 14, 15);
+    expect(pdfDocument.text.mock.calls.find(([text]) =>
+      typeof text === "string" && text.startsWith("Generated:"),
+    )?.slice(1)).toEqual([14, 22]);
     expect(autoTable).toHaveBeenCalledWith(pdfDocument, expect.objectContaining({ startY: 30 }));
     expect(pdfDocument.text).not.toHaveBeenCalledWith("Applied filters", 14, 30);
   });

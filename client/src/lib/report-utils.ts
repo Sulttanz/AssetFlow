@@ -294,7 +294,8 @@ export function exportToPDF(
   
   // Add date
   doc.setFontSize(10);
-  doc.text(`Generated: ${formatDateTime(new Date())}`, 14, 22);
+  const generatedDate = `Generated: ${formatDateTime(new Date())}`;
+  doc.text(generatedDate, 14, 22);
 
   let tableStartY = 30;
   if (filters.length) {
@@ -315,11 +316,17 @@ export function exportToPDF(
     for (const filterLine of filterLines) {
       if (filterLineY > pageHeight - pageBottomMargin) {
         doc.addPage();
+        doc.setFontSize(11);
+        doc.setFont("helvetica", "bold");
+        doc.text(title, 14, 9);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8);
+        doc.text(generatedDate, 14, 15);
         doc.setFontSize(10);
         doc.setFont("helvetica", "bold");
-        doc.text("Applied filters (continued)", 14, 14);
+        doc.text("Applied filters (continued)", 14, 23);
         doc.setFont("helvetica", "normal");
-        filterLineY = 20;
+        filterLineY = 29;
       }
       doc.text(filterLine, 14, filterLineY);
       filterLineY += filterLineHeight;
