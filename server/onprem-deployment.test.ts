@@ -135,7 +135,8 @@ describe("on-prem deployment safeguards", () => {
     const installer = readFileSync("scripts/onprem-install.sh", "utf8");
     expect(installer).toContain('APP_UPLOAD_DIR="${APP_UPLOAD_DIR:-${UPLOAD_DIR:-/var/lib/assetflow/uploads}}"');
     expect(installer).toContain('install -d -o assetflow -g assetflow -m 0750');
-    expect(installer).toContain('chown -R assetflow:assetflow "$APP_DIR/server/uploads"');
+    expect(installer).not.toContain('chown -R assetflow:assetflow "$APP_DIR/server/uploads"');
+    expect(installer).toContain('-path "$APP_UPLOAD_DIR" -prune');
   });
 
   it("keeps host-native TLS optional and constrains the generated proxy and private key", async () => {

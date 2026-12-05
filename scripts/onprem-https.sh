@@ -45,12 +45,30 @@ if ! command -v nginx >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1; t
   apt-get install -y --no-install-recommends nginx openssl
 fi
 command -v openssl >/dev/null
-install -d -o root -g root -m 0700 /etc/assetflow/tls
 TLS_DIR="/etc/assetflow/tls"
+if [[ -L "$TLS_DIR" ]]; then
+  echo "Refusing to follow a symlinked TLS directory: $TLS_DIR" >&2
+  exit 1
+fi
+if [[ -e "$TLS_DIR" ]]; then
+  if [[ ! -d "$TLS_DIR" || "$(stat -c '%U:%G' "$TLS_DIR")" != "root:root" ||
+        "$(( 8#$(stat -c '%a' "$TLS_DIR") & 0077 ))" -ne 0 ]]; then
+    echo "Existing TLS directory must be root-owned and private; fix its permissions explicitly before retrying." >&2
+    exit 1
+  fi
+else
+  install -d -o root -g root -m 0700 "$TLS_DIR"
+fi
 WORK_DIR="$(mktemp -d "$TLS_DIR/.configure-XXXXXXXX")"
 trap 'rm -rf -- "$WORK_DIR"' EXIT
 CERT="$TLS_DIR/server.crt"
 KEY="$TLS_DIR/server.key"
+for protected_tls_path in "$TLS_DIR" "$CERT" "$KEY"; do
+  if [[ -L "$protected_tls_path" ]]; then
+    echo "Refusing to follow symlinked TLS path: $protected_tls_path" >&2
+    exit 1
+  fi
+done
 
 # The full installer forwards optional certificate paths/regeneration explicitly.
 # Omitted paths mean generate a new pair only if no existing pair is present.
@@ -67,6 +85,10 @@ prepare_assetflow_tls
 
 CONFIG="/etc/nginx/sites-available/assetflow-https.conf"
 LINK="/etc/nginx/sites-enabled/assetflow-https.conf"
+if [[ -L "$CONFIG" ]]; then
+  echo "Refusing to replace a symlinked managed Nginx configuration: $CONFIG" >&2
+  exit 1
+fi
 if [[ -e "$CONFIG" ]] && ! grep -q '^# AssetFlow managed HTTPS proxy$' "$CONFIG"; then
   echo "Refusing to overwrite an unmanaged Nginx configuration at $CONFIG." >&2; exit 1
 fi
@@ -124,8 +146,21 @@ fi
 
 if [[ "$CONFIG_UPDATE_NEEDED" == true || "$TLS_REPLACEMENT_REQUESTED" == true ]]; then
   BACKUP_ROOT="${BACKUP_DIR:-/var/backups/assetflow}"
-  install -d -o root -g root -m 0700 "$BACKUP_ROOT"
   BACKUP_ROOT="$(realpath -m -- "$BACKUP_ROOT")"
+  if [[ "$BACKUP_ROOT" == "/" ]]; then
+    echo "BACKUP_DIR must be a dedicated directory, not the filesystem root." >&2
+    exit 1
+  fi
+  if [[ -e "$BACKUP_ROOT" ]]; then
+    if [[ -L "$BACKUP_ROOT" || ! -d "$BACKUP_ROOT" ||
+          "$(stat -c '%U:%G' "$BACKUP_ROOT")" != "root:root" ||
+          "$(( 8#$(stat -c '%a' "$BACKUP_ROOT") & 0077 ))" -ne 0 ]]; then
+      echo "Existing BACKUP_DIR must be a root-owned private directory." >&2
+      exit 1
+    fi
+  else
+    install -d -o root -g root -m 0700 "$BACKUP_ROOT"
+  fi
   TLS_BACKUP="$(mktemp -d "${BACKUP_ROOT}/tls-pre-upgrade-$(date -u +%Y%m%dT%H%M%SZ)-$$-XXXXXXXX")"
   chmod 0700 "$TLS_BACKUP"
   [[ ! -e "$CONFIG" ]] || cp -a -- "$CONFIG" "$TLS_BACKUP/site.conf"
@@ -141,22 +176,29 @@ if [[ "$TLS_PAIR_REUSED" != true ]]; then
   [[ ! -e "$KEY" ]] || cp -- "$KEY" "$WORK_DIR/previous.key"
 fi
 
+TLS_FILES_CHANGED=false
 if [[ "$TLS_PAIR_REUSED" != true ]]; then
   install -o root -g root -m 0644 "$WORK_DIR/server.crt" "$CERT"
   install -o root -g root -m 0600 "$WORK_DIR/server.key" "$KEY"
+  TLS_FILES_CHANGED=true
 else
   # Preserve existing certificate/key bytes and filesystem metadata on reruns.
   :
 fi
+CONFIG_FILE_CHANGED=false
 if [[ ! -e "$CONFIG" || "$CONFIG_UPDATE_NEEDED" == true ]]; then
   install -o root -g root -m 0644 "$WORK_DIR/site.conf" "$CONFIG"
+  CONFIG_FILE_CHANGED=true
 fi
 if [[ "$HAD_LINK" != true ]]; then
   ln -s -- "$CONFIG" "$LINK"
 fi
 if ! nginx -t; then
-  restore_entries=("previous.conf:$CONFIG")
-  if [[ "$TLS_PAIR_REUSED" != true ]]; then
+  restore_entries=()
+  if [[ "$CONFIG_FILE_CHANGED" == true ]]; then
+    restore_entries+=("previous.conf:$CONFIG")
+  fi
+  if [[ "$TLS_FILES_CHANGED" == true ]]; then
     restore_entries+=("previous.crt:$CERT" "previous.key:$KEY")
   fi
   for entry in "${restore_entries[@]}"; do

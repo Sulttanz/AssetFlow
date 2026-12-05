@@ -270,16 +270,32 @@ backup_assetflow_installation() {
     echo "BACKUP_DIR must be an absolute path." >&2
     return 1
   fi
-  install -d -o root -g root -m 0700 "$backup_root"
   backup_root="$(realpath -m -- "$backup_root")"
-  if [[ "$backup_root" == "$APP_DIR" || "$backup_root" == "$APP_DIR/"* ]]; then
-    echo "BACKUP_DIR must be outside APP_DIR." >&2
+  if [[ "$backup_root" == "/" || "$backup_root" == "$APP_DIR" || "$backup_root" == "$APP_DIR/"* ]]; then
+    echo "BACKUP_DIR must be a dedicated directory outside APP_DIR." >&2
     return 1
+  fi
+  if [[ -e "$backup_root" ]]; then
+    if [[ -L "$backup_root" || ! -d "$backup_root" ]]; then
+      echo "BACKUP_DIR must be a real directory, not a file or symlink." >&2
+      return 1
+    fi
+    if [[ "$EUID" -eq 0 ]]; then
+      if [[ "$(stat -c '%U:%G' "$backup_root")" != "root:root" ||
+            "$(( 8#$(stat -c '%a' "$backup_root") & 0077 ))" -ne 0 ]]; then
+        echo "Existing BACKUP_DIR must be root-owned and private; fix it before retrying." >&2
+        return 1
+      fi
+    fi
+  else
+    install -d -m 0700 "$backup_root"
+    # The installer runs as root; keep backups root-owned without requiring root in tests.
+    if [[ "$EUID" -eq 0 ]]; then chown root:root "$backup_root"; fi
   fi
   timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
   UPGRADE_BACKUP_DIR="$(mktemp -d "${backup_root}/pre-upgrade-${timestamp}-$$-XXXXXXXX")"
   chmod 0700 "$UPGRADE_BACKUP_DIR"
-  install -d -o root -g root -m 0700 "${UPGRADE_BACKUP_DIR}/config"
+  install -d -m 0700 "${UPGRADE_BACKUP_DIR}/config"
 
   if [[ -f "$ENV_FILE" ]]; then
     cp -a -- "$ENV_FILE" "${UPGRADE_BACKUP_DIR}/config/.env"

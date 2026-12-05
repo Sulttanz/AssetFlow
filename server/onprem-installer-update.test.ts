@@ -122,6 +122,10 @@ describe("on-prem installer automatic preservation", { timeout: 20000 }, () => {
       ENV_FILE="$APP_DIR/.env"
       APP_DB_NAME=assetflow
       BACKUP_DIR="$TEST_BACKUPS"
+      SYSTEMD_UNIT="$TEST_BACKUPS-missing.service"
+      ASSETFLOW_CONFIG_DIR="$TEST_BACKUPS-missing-config"
+      NGINX_SITE_CONFIG="$TEST_BACKUPS-missing-site"
+      NGINX_SITE_LINK="$TEST_BACKUPS-missing-link"
       sudo() {
         if [[ "$*" == *pg_dump* ]]; then return 1
         elif [[ "$*" == *psql* ]]; then printf '1'
