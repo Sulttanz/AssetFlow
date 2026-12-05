@@ -327,5 +327,15 @@ describe("change report page projection", () => {
     expect(idBatchPageQuery?.where).not.toContain("status");
     expect(idBatchPageQuery?.orderBySql).toContain("case when");
     expect(idBatchPageQuery?.orderByParams).toEqual(["change-2", 0, "change-1", 1]);
+
+    const noCountQueryStart = queries.length;
+    const noCountPage = await new DatabaseStorage().getChangeReportPage({
+      page: 1,
+      pageSize: 100,
+      cursorPaging: true,
+      includeTotal: false,
+    });
+    expect(noCountPage.total).toBe(0);
+    expect(queries.slice(noCountQueryStart).some(query => query.keys.includes("count"))).toBe(false);
   });
 });

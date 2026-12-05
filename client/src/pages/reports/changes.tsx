@@ -26,7 +26,9 @@ import {
   saveChangeReportExportFieldKeys,
   exportToExcel,
   exportToPDF,
+  exportLargeChangeReport,
   formatDate,
+  type ChangeReportExportAction,
   type ChangeReportExportFieldKey,
   type ChangeReportFilters,
 } from "@/lib/report-utils";
@@ -35,7 +37,7 @@ import Header from "@/components/layout/header";
 import type { ChangeReportLayout, ChangeReportRow } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
-import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
+import { CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD } from "@shared/change-report";
 import { useToast } from "@/hooks/use-toast";
 
 const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
@@ -78,7 +80,7 @@ interface ChangeReportPage {
   summary: ChangeReportSummary;
 }
 
-type ExportAction = "Excel" | "PDF" | "Print";
+type ExportAction = ChangeReportExportAction;
 
 interface ExportRequest {
   action: ExportAction;
@@ -94,6 +96,7 @@ interface ExportStatus {
   batch: number;
   phase: "loading" | "printing" | "ready" | "error";
   error?: string;
+  serverGenerated?: boolean;
 }
 
 const statusColors: Record<string, string> = {
@@ -388,7 +391,7 @@ export default function ChangesReport() {
     filters: ChangeReportFilters,
     onProgress: (loaded: number, total: number, batch: number) => void,
     signal: AbortSignal,
-  ) => {
+  ): Promise<ChangeReportRow[] | null> => {
     const exportPageSize = 100;
     const snapshotParams = new URLSearchParams({
       pageSize: String(exportPageSize),
@@ -414,11 +417,7 @@ export default function ChangesReport() {
       changeIds: string[];
       total: number;
     };
-    if (matchingTotal > CHANGE_REPORT_EXPORT_MAX_ROWS) {
-      throw new Error(
-        `This report matches ${matchingTotal.toLocaleString()} changes, exceeding the ${CHANGE_REPORT_EXPORT_MAX_ROWS.toLocaleString()}-change export limit. Add filters and try again.`,
-      );
-    }
+    if (matchingTotal > CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD) return null;
     onProgress(0, matchingTotal, 0);
 
     for (let offset = 0; offset < changeIds.length; offset += exportPageSize) {
@@ -460,15 +459,46 @@ export default function ChangesReport() {
 
     try {
       const activeFilters = getChangeReportActiveFilters(request.filters);
-      const exportChanges = await loadAllMatchingChanges(request.filters, (loaded, matchingTotal, batch) => {
+      const exportChanges = request.matchingTotal > CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD
+        ? null
+        : await loadAllMatchingChanges(request.filters, (loaded, matchingTotal, batch) => {
+          setExportStatus({
+            action: request.action,
+            loaded,
+            total: matchingTotal,
+            batch,
+            phase: "loading",
+          });
+        }, controller.signal);
+
+      if (exportChanges === null) {
         setExportStatus({
           action: request.action,
-          loaded,
-          total: matchingTotal,
-          batch,
+          loaded: 0,
+          total: request.matchingTotal,
+          batch: 0,
           phase: "loading",
+          serverGenerated: true,
         });
-      }, controller.signal);
+        const exportedCount = await exportLargeChangeReport(
+          request.action,
+          request.filters,
+          request.fieldKeys,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        setExportStatus({
+          action: request.action,
+          loaded: exportedCount,
+          total: exportedCount,
+          batch: 0,
+          phase: "ready",
+          serverGenerated: true,
+        });
+        exportController.current = null;
+        exportInProgress.current = false;
+        return;
+      }
 
       if (request.action === "Print") {
         exportController.current = null;
@@ -813,17 +843,21 @@ export default function ChangesReport() {
                   </Button>
                 </div>
               ) : exportStatus.phase === "ready" ? (
-                <p>{exportStatus.action} report is ready.</p>
+                <p>{exportStatus.serverGenerated && exportStatus.action === "Print"
+                  ? "Print copy opened in a new tab."
+                  : `${exportStatus.action} report is ready.`}</p>
               ) : (
                 <>
                   <p>
-                    {exportStatus.phase === "printing"
+                    {exportStatus.serverGenerated
+                      ? `${exportStatus.action} report: generating a file on the server for ${exportStatus.total.toLocaleString()} matching changes.`
+                      : exportStatus.phase === "printing"
                       ? `Print report loaded ${exportStatus.loaded} of ${exportStatus.total} matching changes. Opening print dialog…`
                       : `${exportStatus.action} report: loaded ${exportStatus.loaded} of ${exportStatus.total} matching changes (batch ${exportStatus.batch} of ${Math.max(1, Math.ceil(exportStatus.total / 100))}).`}
                   </p>
                   <progress
                     className="mt-2 block h-2 w-full"
-                    value={exportStatus.loaded}
+                    value={exportStatus.serverGenerated ? undefined : exportStatus.loaded}
                     max={Math.max(exportStatus.total, 1)}
                     aria-label={`${exportStatus.action} report loading progress`}
                   />

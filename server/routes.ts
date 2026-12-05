@@ -8,7 +8,7 @@ import type { DropdownOption } from "@shared/schema";
 import { getRoleDisplayName, getStandardRoleKey, STANDARD_ROLE_DEFINITIONS } from "@shared/role-catalog";
 import { formatDateDisplay, formatExportValue, toDateInputValue, toSpreadsheetDateInput } from "@shared/date-format";
 import { getBlackoutOverlapDates } from "@shared/change-blackout";
-import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
+import { CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD } from "@shared/change-report";
 import { createServer, type Server } from "http";
 import { storage, computeTicketSlaDates } from "./storage";
 import { setupAuth, requireAuth, requirePermission, requireAnyPermission, hashPassword, comparePasswords, cabStreamHasAccess, cabStreamHasActiveAccount, invalidateUserSessions, invalidateOtherUserSessions, withUserSessionLock } from "./auth";
@@ -79,6 +79,12 @@ import { z } from "zod";
 import { publishCabChange, publishItsmEnabled, subscribeToCabEvents, subscribeToItsmAccessEvents } from "./cab-events";
 import { getRecentAppReleaseHistory, getSystemMigrationStatus, readPackageAppVersion } from "./app-release-history";
 import { buildReportWorkbook, reportExportSchema } from "./report-export";
+import {
+  buildChangeReportPdf,
+  changeReportExportRequestSchema,
+  getChangeReportExportFilters,
+  writeChangeReportWorkbook,
+} from "./change-report-export";
 import { registerKnowledgeRoutes } from "./knowledge-governance";
 import { catalogMutationError, catalogRequestHandler, isStructuredCatalogItem, loadCatalogViewer, registerServiceCatalogRoutes, syncLegacyCatalogItem } from "./service-catalog";
 import { isGovernedVendorContract, normalizeVendorContacts, registerVendorContractRoutes } from "./vendor-contracts";
@@ -13826,7 +13832,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (req.query.exportSnapshot === "true") {
         const snapshot = await storage.getChangeReportMatchingIds({
           search, searchType: true, type, status, risk, scheduledStartFrom, scheduledStartToExclusive,
-          limit: CHANGE_REPORT_EXPORT_MAX_ROWS,
+          limit: CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD,
         });
         return res.json(snapshot);
       }
@@ -13881,6 +13887,110 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     }
     catch (error) { respondWithApiError(res, error, "Failed to fetch change report"); }
+  });
+
+  app.post("/api/reports/changes/export", requireAuth, requireModule("itsm"), rateLimit({
+    windowMs: 60 * 1000,
+    max: 3,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: "Too many large report exports. Please try again in a minute." },
+  }), async (req, res) => {
+    let clientDisconnected = false;
+    res.on("close", () => {
+      clientDisconnected = !res.writableEnded;
+    });
+
+    try {
+      const input = changeReportExportRequestSchema.parse(req.body);
+      const parseDateOnly = (value: string): Date | undefined | null => {
+        if (!value) return undefined;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+        const date = new Date(`${value}T00:00:00.000Z`);
+        return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value ? null : date;
+      };
+      const scheduledStartFrom = parseDateOnly(input.filters.scheduledStartFrom);
+      const scheduledStartTo = parseDateOnly(input.filters.scheduledStartTo);
+      if (scheduledStartFrom === null || scheduledStartTo === null) {
+        return res.status(400).json({ message: "Invalid scheduled start date filter" });
+      }
+      if (scheduledStartFrom && scheduledStartTo && scheduledStartFrom > scheduledStartTo) {
+        return res.status(400).json({ message: "Scheduled start date range is reversed" });
+      }
+
+      const filters = getChangeReportExportFilters(input.filters);
+      const scheduledStartToExclusive = scheduledStartTo
+        ? new Date(scheduledStartTo.getTime() + 86400000)
+        : undefined;
+      const pageQueryOptions = {
+        page: 1,
+        pageSize: 100,
+        search: input.filters.search || undefined,
+        searchType: true,
+        type: input.filters.type === "all" ? undefined : input.filters.type,
+        status: input.filters.status === "all" ? undefined : input.filters.status,
+        risk: input.filters.risk === "all" ? undefined : input.filters.risk,
+        scheduledStartFrom: scheduledStartFrom || undefined,
+        scheduledStartToExclusive,
+        cursorPaging: true,
+      };
+      const firstPage = await storage.getChangeReportPage({
+        ...pageQueryOptions,
+        includeTotal: true,
+      });
+      const resultTotal = firstPage.total;
+      res.setHeader("X-Export-Count", String(resultTotal));
+      const pages = async function* () {
+        let cursorChangeNumber: string | undefined;
+        let result = firstPage;
+        while (!clientDisconnected && !res.destroyed) {
+          if (!result.changes.length) return;
+
+          const lastChange = result.changes[result.changes.length - 1];
+          cursorChangeNumber = lastChange.changeNumber;
+          const impactSummaries = await getChangeImpactSummaries(result.changes.map(change => change.id));
+          yield result.changes.map(change => ({
+            ...change,
+            impactSummary: impactSummaries.get(change.id),
+          }));
+
+          if (result.changes.length < 100) return;
+          result = await storage.getChangeReportPage({
+            ...pageQueryOptions,
+            cursorChangeNumber,
+            includeTotal: false,
+          });
+        }
+      };
+
+      const filename = "changes-report";
+      if (input.action === "Excel") {
+        res.status(200);
+        res.type("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        res.attachment(`${filename}.xlsx`);
+        await writeChangeReportWorkbook(res, input.fieldKeys, filters, pages(), input.timeZone);
+        return;
+      }
+
+      const pdf = await buildChangeReportPdf(input.fieldKeys, filters, pages(), input.timeZone);
+      if (clientDisconnected || res.destroyed) return;
+      res.status(200).type("application/pdf");
+      res.setHeader(
+        "Content-Disposition",
+        `${input.action === "Print" ? "inline" : "attachment"}; filename="${filename}.pdf"`,
+      );
+      res.setHeader("X-Export-Count", String(resultTotal));
+      res.send(pdf);
+    } catch (error) {
+      if (res.headersSent || res.destroyed) {
+        if (!res.destroyed) res.destroy(error instanceof Error ? error : undefined);
+        return;
+      }
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid change report export request", errors: error.issues });
+      }
+      respondWithApiError(res, error, "Failed to generate change report export");
+    }
   });
 
   // ── ITSM Sample Data Seed ────────────────────────────────────────────────────

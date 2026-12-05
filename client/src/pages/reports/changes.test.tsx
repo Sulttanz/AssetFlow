@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { exportToExcel, exportToPDF, formatDate } from "@/lib/report-utils";
-import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
+import { exportLargeChangeReport, exportToExcel, exportToPDF, formatDate } from "@/lib/report-utils";
+import { CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD } from "@shared/change-report";
 import ChangesReport from "./changes";
 
 const { printMock, printConfig, authState } = vi.hoisted(() => ({
@@ -29,6 +29,7 @@ vi.mock("@/lib/report-utils", async (importOriginal) => {
     ...actual,
     exportToExcel: vi.fn(),
     exportToPDF: vi.fn(),
+    exportLargeChangeReport: vi.fn(),
   };
 });
 
@@ -127,6 +128,7 @@ describe("change report page", () => {
     onPageSizePatchStarted = null;
     vi.mocked(exportToExcel).mockClear();
     vi.mocked(exportToPDF).mockClear();
+    vi.mocked(exportLargeChangeReport).mockReset().mockResolvedValue(0);
     printMock.mockClear();
     printConfig.options = null;
     HTMLElement.prototype.hasPointerCapture = () => false;
@@ -243,7 +245,7 @@ describe("change report page", () => {
       if (params.get("exportSnapshot") === "true") {
         const changeIds = [...matching]
           .sort((left, right) => right.changeNumber.localeCompare(left.changeNumber))
-          .slice(0, CHANGE_REPORT_EXPORT_MAX_ROWS)
+          .slice(0, CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD)
           .map(change => change.id);
         return {
           ok: true,
@@ -1401,8 +1403,8 @@ describe("change report page", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it.each(["Excel", "PDF", "Print"])("stops oversized %s exports before loading change rows", async exportType => {
-    reportRows = Array.from({ length: CHANGE_REPORT_EXPORT_MAX_ROWS + 1 }, (_, index) => ({
+  it.each(["Excel", "PDF", "Print"])("uses server generation for oversized %s exports", async exportType => {
+    reportRows = Array.from({ length: CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD + 1 }, (_, index) => ({
       id: `large-change-${index + 1}`,
       changeNumber: `LARGE-${String(index + 1).padStart(5, "0")}`,
       title: `Large report change ${index + 1}`,
@@ -1420,17 +1422,57 @@ describe("change report page", () => {
 
     await user.click(screen.getByRole("button", { name: exportType }));
 
-    const errorNotice = await screen.findByRole("alert");
-    expect(errorNotice.textContent).toContain(
-      `${exportType} report failed: This report matches 5,001 changes, exceeding the 5,000-change export limit.`,
-    );
-    expect(errorNotice.textContent).toContain("Add filters and try again.");
+    await waitFor(() => expect(exportLargeChangeReport).toHaveBeenCalledOnce());
+    expect(await screen.findByText(exportType === "Print"
+      ? "Print copy opened in a new tab."
+      : `${exportType} report is ready.`)).toBeTruthy();
+    expect(vi.mocked(exportLargeChangeReport).mock.calls[0][0]).toBe(exportType);
+    expect(vi.mocked(exportLargeChangeReport).mock.calls[0][1]).toEqual({
+      search: "",
+      status: "all",
+      type: "all",
+      risk: "all",
+      scheduledStartFrom: "",
+      scheduledStartTo: "",
+    });
     expect(requests.some(url =>
-      new URL(url, "http://report.test").searchParams.has("exportChangeIds"),
+      new URL(url, "http://report.test").searchParams.has("exportSnapshot"),
     )).toBe(false);
     expect(exportToExcel).not.toHaveBeenCalled();
     expect(exportToPDF).not.toHaveBeenCalled();
     expect(printMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["Excel", "PDF", "Print"])("allows retry after a server-generated %s export fails", async exportType => {
+    reportRows = Array.from({ length: CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD + 1 }, (_, index) => ({
+      id: `server-retry-change-${index + 1}`,
+      changeNumber: `SRV-${String(index + 1).padStart(5, "0")}`,
+      title: `Server retry change ${index + 1}`,
+      type: "normal",
+      status: "completed",
+      priority: "medium",
+      risk: "low",
+      createdAt: "2026-10-01T00:00:00.000Z",
+      approvals: [],
+      removedApprovals: [],
+    }));
+    vi.mocked(exportLargeChangeReport)
+      .mockRejectedValueOnce(new Error("The server could not finish this export."))
+      .mockResolvedValueOnce(CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD + 1);
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Server retry change 1")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: exportType }));
+    const errorNotice = await screen.findByRole("alert");
+    expect(errorNotice.textContent).toContain("The server could not finish this export.");
+    await user.click(within(errorNotice).getByRole("button", { name: `Retry ${exportType}` }));
+
+    await waitFor(() => expect(exportLargeChangeReport).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(await screen.findByText(exportType === "Print"
+      ? "Print copy opened in a new tab."
+      : `${exportType} report is ready.`)).toBeTruthy();
   });
 
   it("shows a clear error when the print dialog fails", async () => {

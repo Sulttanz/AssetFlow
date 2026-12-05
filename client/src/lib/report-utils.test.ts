@@ -209,4 +209,51 @@ describe("change report file generation", () => {
     expect(autoTable).toHaveBeenCalledWith(pdfDocument, expect.objectContaining({ startY: 30 }));
     expect(pdfDocument.text).not.toHaveBeenCalledWith("Applied filters", 14, 30);
   });
+
+  it("shows the server error for a failed large download", async () => {
+    const { exportLargeChangeReport } = await reportUtils;
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      json: async () => ({ message: "Too many large report exports. Please try again in a minute." }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(exportLargeChangeReport(
+      "Excel",
+      { search: "", status: "all", type: "all", risk: "all", scheduledStartFrom: "", scheduledStartTo: "" },
+      ["changeNumber"],
+      new AbortController().signal,
+    )).rejects.toThrow("Too many large report exports. Please try again in a minute.");
+  });
+
+  it("turns a failed large-file transfer into a clear retry message", async () => {
+    const { exportLargeChangeReport } = await reportUtils;
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+
+    await expect(exportLargeChangeReport(
+      "PDF",
+      { search: "", status: "all", type: "all", risk: "all", scheduledStartFrom: "", scheduledStartTo: "" },
+      ["changeNumber"],
+      new AbortController().signal,
+    )).rejects.toThrow("Could not download the PDF. Check your connection and retry.");
+  });
+
+  it("reports a blocked print copy before starting a server request", async () => {
+    const { exportLargeChangeReport } = await reportUtils;
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    try {
+      await expect(exportLargeChangeReport(
+        "Print",
+        { search: "", status: "all", type: "all", risk: "all", scheduledStartFrom: "", scheduledStartTo: "" },
+        ["changeNumber"],
+        new AbortController().signal,
+      )).rejects.toThrow("The browser blocked the print copy. Allow pop-ups and retry.");
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

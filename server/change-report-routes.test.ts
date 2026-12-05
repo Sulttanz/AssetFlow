@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
+import ExcelJS from "exceljs";
 import type { Server } from "node:http";
 
 const store = vi.hoisted(() => ({
@@ -34,7 +35,7 @@ vi.mock("./auth", () => ({
 }));
 
 import { registerRoutes } from "./routes";
-import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
+import { CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD } from "@shared/change-report";
 
 type ReportChange = {
   id: string;
@@ -306,7 +307,7 @@ describe("change report and KPI endpoints", () => {
       status: "completed",
       type: "normal",
       risk: "low",
-      limit: CHANGE_REPORT_EXPORT_MAX_ROWS,
+      limit: CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD,
     }));
 
     const batch = await getJson(
@@ -325,6 +326,109 @@ describe("change report and KPI endpoints", () => {
       type: "normal",
       risk: "low",
     }));
+  });
+
+  it("streams more than 5,000 matching rows into a server-generated workbook", async () => {
+    const largeChanges = Array.from({ length: CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD + 1 }, (_, index) => ({
+      id: `large-change-${index + 1}`,
+      changeNumber: `CHG-${String(index + 1).padStart(6, "0")}`,
+      title: `Large change ${index + 1}`,
+      type: "normal",
+      status: "completed",
+      risk: "low",
+      priority: "medium",
+      createdAt: new Date("2026-10-01T00:00:00.000Z"),
+      scheduledStart: null,
+      scheduledEnd: null,
+      requestedByLabel: null,
+      assignedToLabel: null,
+      activeApprovalCount: 0,
+      approvedCount: 0,
+      pendingCount: 0,
+      cabEscalationHistory: [],
+      approvals: [],
+    }));
+    store.getChangeReportPage.mockImplementation(async (options: {
+      pageSize: number;
+      cursorChangeNumber?: string;
+      includeTotal?: boolean;
+    }) => {
+      const matching = largeChanges
+        .filter(change => !options.cursorChangeNumber || change.changeNumber < options.cursorChangeNumber)
+        .sort((left, right) => right.changeNumber.localeCompare(left.changeNumber));
+      return {
+        changes: matching.slice(0, options.pageSize),
+        total: options.includeTotal === false ? 0 : largeChanges.length,
+      };
+    });
+
+    const response = await fetch(`${baseUrl}/api/reports/changes/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "Excel",
+        timeZone: "UTC",
+        fieldKeys: ["changeNumber", "title"],
+        filters: {
+          search: "",
+          status: "all",
+          type: "all",
+          risk: "all",
+          scheduledStartFrom: "",
+          scheduledStartTo: "",
+        },
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("spreadsheetml.sheet");
+    expect(response.headers.get("x-export-count")).toBe(String(largeChanges.length));
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+    const sheet = workbook.getWorksheet("Report")!;
+    expect(sheet.rowCount).toBe(largeChanges.length + 1);
+    expect(sheet.getRow(1).values).toEqual([, "Change #", "Title"]);
+    expect(sheet.getRow(2).values).toEqual([, "CHG-005001", "Large change 5001"]);
+    expect(sheet.getRow(largeChanges.length + 1).values).toEqual([, "CHG-000001", "Large change 1"]);
+    expect(store.getChangeReportPage).toHaveBeenCalledTimes(51);
+    expect(store.getChangeReportPage).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      pageSize: 100,
+      cursorPaging: true,
+      includeTotal: true,
+    }));
+    expect(store.getChangeReportPage).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      includeTotal: false,
+      cursorChangeNumber: "CHG-004902",
+    }));
+    expect(store.getChangeReportMatchingIds).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it.each([
+    ["PDF", "attachment"],
+    ["Print", "inline"],
+  ] as const)("generates a server-side PDF for %s with the expected disposition", async (action, disposition) => {
+    const response = await fetch(`${baseUrl}/api/reports/changes/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action,
+        timeZone: "UTC",
+        fieldKeys: ["changeNumber"],
+        filters: {
+          search: "",
+          status: "all",
+          type: "all",
+          risk: "all",
+          scheduledStartFrom: "",
+          scheduledStartTo: "",
+        },
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("application/pdf");
+    expect(response.headers.get("content-disposition")).toContain(disposition);
+    expect(Buffer.from(await response.arrayBuffer()).subarray(0, 4).toString()).toBe("%PDF");
   });
 
   it("includes both date boundaries and paginates only matching scheduled starts", async () => {

@@ -41,7 +41,8 @@ describe("on-prem deployment safeguards", () => {
       env: { PATH: process.env.PATH, NODE_ENV: "production", npm_config_omit: "dev" },
     });
     expect(result.status).toBe(0);
-    expect(result.stdout).toBe("production-build-tools-ready");
+    expect(result.stdout).toMatch(/^Active npm \d+\.\d+\.\d+ matches package\.json packageManager\.$/m);
+    expect(result.stdout.trim().endsWith("production-build-tools-ready")).toBe(true);
   });
 
   it("only bootstraps an empty schema and refuses partial installations", async () => {

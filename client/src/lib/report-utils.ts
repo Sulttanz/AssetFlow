@@ -222,6 +222,61 @@ export async function exportToExcel(
   window.URL.revokeObjectURL(url);
 }
 
+export type ChangeReportExportAction = "Excel" | "PDF" | "Print";
+
+export async function exportLargeChangeReport(
+  action: ChangeReportExportAction,
+  filters: ChangeReportFilters,
+  fieldKeys: ChangeReportExportFieldKey[],
+  signal: AbortSignal,
+): Promise<number> {
+  const printWindow = action === "Print" ? window.open("about:blank", "_blank") : null;
+  if (action === "Print" && !printWindow) {
+    throw new Error("The browser blocked the print copy. Allow pop-ups and retry.");
+  }
+
+  try {
+    const response = await fetch("/api/reports/changes/export", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action,
+        filters,
+        fieldKeys,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      }),
+      signal,
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      throw new Error(error?.message ?? `Failed to generate the ${action.toLowerCase()} report.`);
+    }
+
+    const blob = await response.blob();
+    const url = window.URL.createObjectURL(blob);
+    if (action === "Print") {
+      printWindow!.location.href = url;
+    } else {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `changes-report.${action === "Excel" ? "xlsx" : "pdf"}`;
+      link.click();
+    }
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
+
+    const exportedCount = Number(response.headers.get("X-Export-Count"));
+    return Number.isFinite(exportedCount) && exportedCount >= 0 ? exportedCount : 0;
+  } catch (error) {
+    printWindow?.close();
+    if (!signal.aborted && error instanceof TypeError) {
+      const reportName = action === "Print" ? "print copy" : action === "PDF" ? "PDF" : "Excel";
+      throw new Error(`Could not download the ${reportName}. Check your connection and retry.`);
+    }
+    throw error;
+  }
+}
+
 // PDF Export Utility
 export function exportToPDF(
   data: any[][],
