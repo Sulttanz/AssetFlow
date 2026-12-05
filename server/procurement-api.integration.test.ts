@@ -248,4 +248,88 @@ describe.runIf(Boolean(enabled))("Procure-to-Pay HTTP and inventory integrity", 
     expect(report.accountsPayable.byPaymentMethod.find((row: any) => row.currency === "SAR" && row.paymentMethod === "cash")?.paid).toBeGreaterThanOrEqual(20);
     expect(report.accountsPayable.byPaymentMethod.find((row: any) => row.currency === "SAR" && row.paymentMethod === "bank_transfer")?.paid).toBeGreaterThanOrEqual(30);
   }, 60_000);
+
+  it("calculates fixed and percentage discounts correctly for inclusive and exclusive tax", async () => {
+    const pricingCases = [
+      {
+        mode: "exclusive" as const,
+        totalAmount: "523.20",
+        taxAmount: "87.20",
+        lineTotals: ["264.00", "259.20"],
+      },
+      {
+        mode: "inclusive" as const,
+        totalAmount: "436.00",
+        taxAmount: "72.67",
+        lineTotals: ["220.00", "216.00"],
+      },
+    ];
+    const createdOrderIds: string[] = [];
+    try {
+      for (const pricingCase of pricingCases) {
+        const order = await request("POST", "/api/purchase-orders", {
+          poNumber: `PO-PRICING-${suffix}-${pricingCase.mode}`,
+          vendorId,
+          orderDate: "2026-01-01",
+          currency: "SAR",
+          taxMode: pricingCase.mode,
+          taxRate: 20,
+          totalAmount: pricingCase.totalAmount,
+          items: [
+            {
+              description: `Fixed discount ${pricingCase.mode}`,
+              quantity: 2,
+              unitPrice: 120,
+              discountType: "fixed",
+              discountValue: 20,
+            },
+            {
+              description: `Percentage discount ${pricingCase.mode}`,
+              quantity: 2,
+              unitPrice: 120,
+              discountType: "percentage",
+              discountValue: 10,
+            },
+          ],
+        }, 201);
+        createdOrderIds.push(order.id);
+        expect(order).toMatchObject({
+          subtotal: "436.00",
+          taxAmount: pricingCase.taxAmount,
+          totalAmount: pricingCase.totalAmount,
+          taxMode: pricingCase.mode,
+        });
+
+        const lines = await db.select().from(s.purchaseOrderItems)
+          .where(eq(s.purchaseOrderItems.purchaseOrderId, order.id));
+        const byDescription = new Map(lines.map(line => [line.description, line]));
+        expect([
+          byDescription.get(`Fixed discount ${pricingCase.mode}`),
+          byDescription.get(`Percentage discount ${pricingCase.mode}`),
+        ]).toMatchObject([
+          {
+            discountType: "fixed",
+            discountValue: "20.00",
+            discountAmount: "20.00",
+            taxRate: "20.0000",
+            taxInclusive: pricingCase.mode === "inclusive",
+            totalPrice: pricingCase.lineTotals[0],
+          },
+          {
+            discountType: "percentage",
+            discountValue: "10.00",
+            discountAmount: "24.00",
+            taxRate: "20.0000",
+            taxInclusive: pricingCase.mode === "inclusive",
+            totalPrice: pricingCase.lineTotals[1],
+          },
+        ]);
+      }
+    } finally {
+      for (const id of createdOrderIds) {
+        await db.delete(s.purchaseOrderItems).where(eq(s.purchaseOrderItems.purchaseOrderId, id));
+        await db.delete(s.purchaseOrders).where(eq(s.purchaseOrders.id, id));
+      }
+    }
+  });
 });
