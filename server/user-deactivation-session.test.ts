@@ -563,7 +563,33 @@ describe("user deactivation session revocation", () => {
       });
       expect(authTestState.users.get("target")?.isActive).toBe(true);
       expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: targetSession } })).status).toBe(200);
+      const retry = await setAccountActive(adminSession, false);
+      expect(retry.status).toBe(500);
+      expect(await retry.json()).toEqual({
+        message: "Failed to update user", code: "INTERNAL_SERVER_ERROR", requestId: expect.any(String),
+      });
+      expect(authTestState.users.get("target")?.isActive).toBe(true);
       expect(authTestState.notifications).toHaveLength(0);
+      const deliveryFailureLogs = errorLog.mock.calls.filter(
+        ([message]) => message === "Account deactivation security notification failed",
+      );
+      expect(deliveryFailureLogs).toHaveLength(2);
+      for (const [, details] of deliveryFailureLogs) {
+        expect(details).toMatchObject({
+          event: "account_security_notification_delivery_failed",
+          operation: "deactivate_account",
+          processFailureCount: expect.any(Number),
+        });
+        expect(Object.keys(details).sort()).toEqual([
+          "event",
+          "operation",
+          "processFailureCount",
+        ]);
+      }
+      const firstFailureCount = (deliveryFailureLogs[0][1] as { processFailureCount: number }).processFailureCount;
+      const secondFailureCount = (deliveryFailureLogs[1][1] as { processFailureCount: number }).processFailureCount;
+      expect(firstFailureCount).toBeGreaterThan(0);
+      expect(secondFailureCount).toBe(firstFailureCount + 1);
       expect(JSON.stringify(errorLog.mock.calls)).not.toContain("private-notification-content");
       expect(JSON.stringify(errorLog.mock.calls)).not.toContain("private-session-content");
     } finally {

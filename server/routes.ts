@@ -112,6 +112,9 @@ import {
 } from "./outbound-email";
 import { canonicalServerPurpose } from "@shared/server-purpose";
 
+// Per-process total is included in structured logs for operational aggregation.
+let accountSecurityNotificationDeliveryFailureCount = 0;
+
 // Column order is part of the import format; both template and export use it.
 const assetSpreadsheetColumns = [
   { header: 'Name*', key: 'name', width: 25 },
@@ -1383,9 +1386,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 }
               } catch {
                 console.error("Account deactivation security notification failed", {
+                  event: "account_security_notification_delivery_failed",
                   operation: "deactivate_account",
-                  actorUserId: req.user?.id,
-                  targetUserId: req.params.id,
+                  processFailureCount: ++accountSecurityNotificationDeliveryFailureCount,
                 });
               }
               throw error;
