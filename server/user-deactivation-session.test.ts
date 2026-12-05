@@ -21,6 +21,7 @@ const authTestState = vi.hoisted(() => ({
   auditLogs: [] as Array<Record<string, unknown>>,
   lookupGate: null as null | { username: string; entered: () => void; wait: Promise<void> },
   sessionSaveGate: null as null | { entered: () => void; wait: Promise<void>; saved: () => void },
+  lockAcquireError: null as Error | null,
   lockWaitEntered: null as null | (() => void),
   clients: [] as Array<{ query: any; release: any }>,
   advisoryLocks: new Map<string, { locked: boolean; waiters: Array<() => void> }>(),
@@ -149,6 +150,7 @@ vi.mock("./db", () => ({
         query: vi.fn(async (sql: string, values: unknown[] = []) => {
           const key = String(values[0]);
           if (sql.includes("pg_advisory_lock(")) {
+            if (authTestState.lockAcquireError) throw authTestState.lockAcquireError;
             await authTestState.acquireAdvisoryLock(key);
             heldLocks.add(key);
             return { rows: [{ pg_advisory_lock: true }] };
@@ -244,6 +246,7 @@ describe("user deactivation session revocation", () => {
     authTestState.accountSecuritySelectIndex = 0;
     authTestState.auditLogs.length = 0;
     authTestState.advisoryLocks.clear();
+    authTestState.lockAcquireError = null;
     authTestState.lookupGate = null;
     authTestState.sessionSaveGate = null;
     authTestState.lockWaitEntered = null;
@@ -683,6 +686,60 @@ describe("user deactivation session revocation", () => {
     const deactivation = await setAccountActive(adminSession, false);
     expect(deactivation.status).toBe(200);
     expect(authTestState.users.get("target")?.isActive).toBe(false);
+  });
+
+  it("returns the database client and skips deactivation when account-lock acquisition fails", async () => {
+    const targetSession = await signIn("target");
+    const adminSession = await signIn("admin");
+    authTestState.query.mockClear();
+    authTestState.lockAcquireError = new Error("Advisory lock unavailable");
+
+    const blocked = await setAccountActive(adminSession, false);
+    expect(blocked.status).toBe(500);
+    expect(await blocked.json()).toEqual({
+      message: "Failed to update user", code: "INTERNAL_SERVER_ERROR", requestId: expect.any(String),
+    });
+    expect(authTestState.query).not.toHaveBeenCalled();
+    expect(authTestState.users.get("target")?.isActive).toBe(true);
+    expect(Array.from(authTestState.sessions.values()).some(saved => saved.passport?.user === "target")).toBe(true);
+    expect(authTestState.advisoryLocks.has("user-session:target")).toBe(false);
+
+    const failedLockClient = authTestState.clients
+      .filter(client => client.query.mock.calls.some(([sql, values]) =>
+        sql.includes("pg_advisory_lock(") && values[0] === "user-session:target"))
+      .at(-1)!;
+    expect(failedLockClient.query).toHaveBeenCalledWith(
+      "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+      ["user-session:target"],
+    );
+    expect(failedLockClient.query).not.toHaveBeenCalledWith(
+      "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+      ["user-session:target"],
+    );
+    expect(failedLockClient.release).toHaveBeenCalledTimes(1);
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: targetSession } })).status).toBe(200);
+
+    authTestState.lockAcquireError = null;
+    const retry = await setAccountActive(adminSession, false);
+    expect(retry.status).toBe(200);
+    expect(authTestState.users.get("target")?.isActive).toBe(false);
+    expect(authTestState.advisoryLocks.has("user-session:target")).toBe(false);
+    expect(authTestState.query).toHaveBeenCalledWith(
+      `DELETE FROM "sessions" WHERE sess::jsonb->'passport'->>'user' = $1`,
+      ["target"],
+    );
+
+    const successfulLockClient = authTestState.clients.at(-1)!;
+    expect(successfulLockClient).not.toBe(failedLockClient);
+    expect(successfulLockClient.query).toHaveBeenCalledWith(
+      "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+      ["user-session:target"],
+    );
+    expect(successfulLockClient.query).toHaveBeenCalledWith(
+      "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+      ["user-session:target"],
+    );
+    expect(successfulLockClient.release).toHaveBeenCalledTimes(1);
   });
 
   it("does not persist a sign-in that looked up the account before deactivation", async () => {
