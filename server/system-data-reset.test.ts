@@ -542,6 +542,8 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
     const location = await memory.createLocation({ name: "Retained memory location" });
     const department = await memory.createDepartment({ name: "Retained memory department" });
     await memory.createAsset({ name: "Removed memory asset", type: "laptop" });
+    const change = await memory.createChange({ title: "Removed memory change" });
+    const systemSetting = await memory.createSystemSetting({ key: "memory-reset-sentinel", value: "preserve" });
     const rolesBefore = await memory.getUserRoles(admin.id);
     await new Promise<void>((resolve, reject) => memory.sessionStore.set("memory-admin-session", { passport: { user: admin.id } }, (error?: Error) => error ? reject(error) : resolve()));
     await new Promise<void>((resolve, reject) => memory.sessionStore.set("memory-user-session", { passport: { user: endUser.id } }, (error?: Error) => error ? reject(error) : resolve()));
@@ -556,6 +558,9 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
     expect(await memory.getDropdownOptions()).toContainEqual(option);
     expect(await memory.getLocations()).toContainEqual(location);
     expect(await memory.getDepartments()).toContainEqual(department);
+    expect(await memory.getChange(change.id)).toBeUndefined();
+    expect(await memory.getChanges()).toEqual([]);
+    expect(await memory.getSystemSetting(systemSetting.key)).toEqual(systemSetting);
     expect(await memory.getAssets()).toHaveLength(0);
     expect(await memory.getAuditLogs()).toHaveLength(1);
     const employee = await memory.createEmployee({
@@ -563,6 +568,7 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
     });
     await memory.updateUser(admin.id, { employeeId: employee.id });
     const asset = await memory.createAsset({ name: "Keep inventory", type: "laptop", status: "assigned", assetCustodian: "Retained Employee" });
+    const operationalChange = await memory.createChange({ title: "Retain during inventory-preserving reset" });
     expect(await memory.clearAllData({
       userId: admin.id, username: admin.username,
       options: { keepUsers: false, keepEmployees: true, keepAssets: true },
@@ -572,6 +578,9 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
     expect(await memory.getUser(admin.id)).toMatchObject({ employeeId: employee.id });
     expect(await memory.getEmployee(employee.id)).toEqual(employee);
     expect(await memory.getAsset(asset.id)).toMatchObject({ status: "available", assetCustodian: null });
+    expect(await memory.getChange(operationalChange.id)).toMatchObject(operationalChange);
+    expect(await memory.getChanges()).toContainEqual(expect.objectContaining(operationalChange));
+    expect(await memory.getSystemSetting(systemSetting.key)).toEqual(systemSetting);
     const remainingSessions = await new Promise<any>((resolve, reject) => memory.sessionStore.all((error: Error | null, rows: any) => error ? reject(error) : resolve(rows)));
     expect(Object.keys(remainingSessions)).toEqual(["memory-admin-session"]);
   });

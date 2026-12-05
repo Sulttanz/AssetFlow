@@ -3064,7 +3064,7 @@ export class MemStorage implements IStorage {
     this.serviceRequests.clear();
     this.tickets.clear();
     this.ticketComments.clear();
-    this.changes.clear();
+    if (!options.keepAssets) this.changes.clear();
     await this.createAuditLog(systemDataResetAudit(actor));
     // Preserve accounts, authorization, settings, sessions and reference data.
     return true;
