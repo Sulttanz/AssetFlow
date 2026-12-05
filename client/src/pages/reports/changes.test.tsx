@@ -1044,6 +1044,9 @@ describe("change report page", () => {
     await user.click(screen.getByRole("button", { name: "Move Title up" }));
     await user.click(screen.getByRole("button", { name: "Save new" }));
     await waitFor(() => expect(savedLayouts).toHaveLength(1));
+    const layoutsUpdatedKey = "change-report-layouts-updated:viewer-1";
+    const createdLayoutSignal = window.localStorage.getItem(layoutsUpdatedKey);
+    expect(createdLayoutSignal).not.toBeNull();
     expect(savedLayouts[0].fieldKeys).toEqual(["title", "changeNumber"]);
 
     await user.click(screen.getByRole("combobox", { name: "Saved export layouts" }));
@@ -1074,10 +1077,53 @@ describe("change report page", () => {
     await user.type(screen.getByRole("textbox", { name: "Layout name" }), "CAB review");
     await user.click(screen.getByRole("button", { name: "Update" }));
     await waitFor(() => expect(savedLayouts[0].name).toBe("CAB review"));
+    const renamedLayoutSignal = window.localStorage.getItem(layoutsUpdatedKey);
+    expect(renamedLayoutSignal).not.toBe(createdLayoutSignal);
     await user.click(screen.getByRole("button", { name: "Delete" }));
     await user.click(screen.getByRole("button", { name: "Delete layout" }));
     await waitFor(() => expect(savedLayouts).toHaveLength(0));
+    expect(window.localStorage.getItem(layoutsUpdatedKey)).not.toBe(renamedLayoutSignal);
   }, 15_000);
+
+  it("refreshes layouts after same-viewer tab signals and ignores other viewers", async () => {
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    const getLayoutsRequestCount = () => requests.filter(url =>
+      url === "/api/reports/changes/layouts",
+    ).length;
+    await waitFor(() => expect(getLayoutsRequestCount()).toBe(1));
+
+    savedLayouts = [{
+      id: "saved-layout-cross-tab",
+      name: "Updated from another tab",
+      fieldKeys: ["changeNumber", "title"],
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-02T00:00:00.000Z",
+    }];
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: "change-report-layouts-updated:viewer-2",
+        newValue: "other-viewer-change",
+        storageArea: window.localStorage,
+      }));
+    });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(getLayoutsRequestCount()).toBe(1);
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: "change-report-layouts-updated:viewer-1",
+        newValue: "same-viewer-change",
+        storageArea: window.localStorage,
+      }));
+    });
+    await waitFor(() => expect(getLayoutsRequestCount()).toBe(2));
+
+    await userEvent.setup().click(screen.getByRole("button", { name: /Choose export fields/ }));
+    await userEvent.setup().click(screen.getByRole("combobox", { name: "Saved export layouts" }));
+    expect(await screen.findByRole("option", { name: "Updated from another tab" })).toBeTruthy();
+  });
 
   it("lets teammates choose shared layouts while limiting shared editing controls to administrators", async () => {
     const user = userEvent.setup();

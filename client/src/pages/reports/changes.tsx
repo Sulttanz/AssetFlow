@@ -44,6 +44,7 @@ import { useToast } from "@/hooks/use-toast";
 const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
 const DEFAULT_PAGE_SIZE = 50;
 const PAGE_SIZE_STORAGE_KEY = "change-report-page-size";
+const CHANGE_REPORT_LAYOUTS_UPDATED_STORAGE_KEY = "change-report-layouts-updated";
 const CHANGE_REPORT_FILTER_QUERY_KEYS: Record<keyof ChangeReportFilters, string> = {
   search: "search",
   status: "status",
@@ -63,6 +64,22 @@ function normalizePageSize(value: unknown): number | null {
   return PAGE_SIZE_OPTIONS.includes(pageSize as typeof PAGE_SIZE_OPTIONS[number])
     ? pageSize
     : null;
+}
+
+function getChangeReportLayoutsUpdatedStorageKey(userId: string) {
+  return `${CHANGE_REPORT_LAYOUTS_UPDATED_STORAGE_KEY}:${userId}`;
+}
+
+function notifyOtherTabsOfLayoutChange(userId: string | undefined) {
+  if (!userId || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      getChangeReportLayoutsUpdatedStorageKey(userId),
+      `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+  } catch {
+    // A local storage failure should not block a successfully saved layout.
+  }
 }
 
 function getChangeReportFilterParams(filters: ChangeReportFilters): URLSearchParams {
@@ -219,6 +236,23 @@ export default function ChangesReport() {
     selectedLayout && (!selectedLayoutIsShared || canManageSharedLayouts),
   );
   const refreshLayouts = () => queryClient.invalidateQueries({ queryKey: layoutQueryKey });
+
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) return;
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== getChangeReportLayoutsUpdatedStorageKey(userId)
+        || event.storageArea !== window.localStorage) return;
+      void queryClient.invalidateQueries({
+        queryKey: ["/api/reports/changes/layouts", userId],
+      });
+    };
+
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [queryClient, user?.id]);
+
   const savePageSizePreference = useMutation({
     mutationFn: ({ userId, pageSize: nextPageSize }: { userId: string; pageSize: number }) => {
       const pending = pageSizeSaveQueue.current.then(async () => {
@@ -265,6 +299,7 @@ export default function ChangesReport() {
       setSelectedLayoutId(getLayoutSelectionValue(layout));
       setLayoutName(layout.name);
       setLayoutError("");
+      notifyOtherTabsOfLayoutChange(user?.id);
       await refreshLayouts();
     },
     onError: error => setLayoutError(error.message || "Unable to save this layout."),
@@ -281,6 +316,7 @@ export default function ChangesReport() {
       setSelectedLayoutId(getLayoutSelectionValue(layout));
       setLayoutName(layout.name);
       setLayoutError("");
+      notifyOtherTabsOfLayoutChange(user?.id);
       await refreshLayouts();
     },
     onError: error => setLayoutError(error.message || "Unable to update this layout."),
@@ -293,6 +329,7 @@ export default function ChangesReport() {
       setSelectedLayoutId("none");
       setLayoutName("");
       setLayoutError("");
+      notifyOtherTabsOfLayoutChange(user?.id);
       await refreshLayouts();
     },
     onError: error => setLayoutError(error.message || "Unable to delete this layout."),
@@ -309,6 +346,7 @@ export default function ChangesReport() {
       setSelectedLayoutId(getLayoutSelectionValue(layout));
       setLayoutName(layout.name);
       setLayoutError("");
+      notifyOtherTabsOfLayoutChange(user?.id);
       await refreshLayouts();
     },
     onError: error => setLayoutError(error.message || "Unable to publish this shared layout."),
@@ -326,6 +364,7 @@ export default function ChangesReport() {
       setSelectedLayoutId(getLayoutSelectionValue(layout));
       setLayoutName(layout.name);
       setLayoutError("");
+      notifyOtherTabsOfLayoutChange(user?.id);
       await refreshLayouts();
     },
     onError: error => setLayoutError(error.message || "Unable to update this shared layout."),
@@ -338,6 +377,7 @@ export default function ChangesReport() {
       setSelectedLayoutId("none");
       setLayoutName("");
       setLayoutError("");
+      notifyOtherTabsOfLayoutChange(user?.id);
       await refreshLayouts();
     },
     onError: error => setLayoutError(error.message || "Unable to retire this shared layout."),
