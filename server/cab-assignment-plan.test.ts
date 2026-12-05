@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { getTableConfig } from "drizzle-orm/pg-core";
 import { changeApprovals } from "@shared/schema";
 
@@ -15,6 +15,8 @@ const databaseIntegrationEnabled =
 const cabAssignmentBenchmarkEnabled = process.env.RUN_CAB_ASSIGNMENT_BENCHMARK === "1";
 const cabAssignmentWriteBenchmarkEnabled =
   process.env.RUN_CAB_ASSIGNMENT_WRITE_BENCHMARK === "1";
+const cabAssignmentConcurrentBenchmarkEnabled =
+  process.env.RUN_CAB_ASSIGNMENT_CONCURRENT_BENCHMARK === "1";
 
 async function createCabAssignmentPlannerPools(
   databaseUrl: string,
@@ -698,6 +700,281 @@ describe("CAB assignment history lookup index", () => {
           }));
         } finally {
           client.release();
+        }
+      },
+      120_000,
+    );
+  }
+
+  if (cabAssignmentConcurrentBenchmarkEnabled) {
+    it.skipIf(!databaseIntegrationEnabled)(
+      "benchmarks concurrent assignment writes with and without the composite index",
+      async () => {
+        if (!plannerPool) {
+          throw new Error("CAB concurrent assignment benchmark database was not initialized");
+        }
+
+        const pool = plannerPool;
+        const setupClient = await pool.connect();
+        const workerCount = 6;
+        const writesPerWorker = 500;
+        const rounds = 4;
+        const warmupRounds = 1;
+        const baselineRows = 60_000;
+        const withIndexTable = "cab_assignment_concurrent_benchmark_with_index";
+        const withoutIndexTable = "cab_assignment_concurrent_benchmark_without_index";
+        const tables = {
+          withIndex: withIndexTable,
+          withoutIndex: withoutIndexTable,
+        } as const;
+        const workerClients: PoolClient[] = [];
+        let setupSucceeded = false;
+
+        try {
+          await setupClient.query("SET max_parallel_workers_per_gather = 0");
+          await setupClient.query(`
+            DROP TABLE IF EXISTS ${withIndexTable}, ${withoutIndexTable};
+            CREATE TABLE ${withIndexTable} (
+              id varchar PRIMARY KEY,
+              change_id varchar NOT NULL,
+              original_approver_id varchar NOT NULL,
+              decision varchar NOT NULL,
+              removed_at timestamp
+            );
+            CREATE TABLE ${withoutIndexTable} (
+              id varchar PRIMARY KEY,
+              change_id varchar NOT NULL,
+              original_approver_id varchar NOT NULL,
+              decision varchar NOT NULL,
+              removed_at timestamp
+            );
+          `);
+
+          for (const table of Object.values(tables)) {
+            await setupClient.query(`
+              INSERT INTO ${table} (id, change_id, original_approver_id, decision, removed_at)
+              SELECT
+                'history-' || lpad(row_no::text, 7, '0'),
+                'change-' || (((row_no - 1) / 4) + 1),
+                'approver-' || (row_no % 256),
+                'approved',
+                CASE WHEN row_no % 19 = 0 THEN TIMESTAMP '2026-01-01 00:00:00' ELSE NULL END
+              FROM generate_series(1, $1::int) AS rows(row_no)
+            `, [baselineRows]);
+            await setupClient.query(`
+              INSERT INTO ${table} (id, change_id, original_approver_id, decision, removed_at)
+              SELECT
+                operation || '-r' || round_no || '-w' || worker_no || '-' ||
+                  lpad(row_no::text, 5, '0'),
+                operation || '-change-r' || round_no || '-w' || worker_no || '-' || row_no,
+                operation || '-approver-' || worker_no,
+                'pending',
+                NULL
+              FROM unnest(ARRAY['concurrent-decision', 'concurrent-removal']) AS operations(operation)
+              CROSS JOIN generate_series(1, $1::int) AS targets(row_no)
+              CROSS JOIN generate_series(1, $2::int) AS rounds(round_no)
+              CROSS JOIN generate_series(1, $3::int) AS workers(worker_no)
+            `, [writesPerWorker, rounds, workerCount]);
+          }
+
+          await setupClient.query(`
+            CREATE INDEX cab_assignment_concurrent_lookup_idx
+              ON ${withIndexTable} (change_id, original_approver_id);
+            ANALYZE ${withIndexTable};
+            ANALYZE ${withoutIndexTable};
+          `);
+          for (let worker = 0; worker < workerCount; worker += 1) {
+            workerClients.push(await pool.connect());
+          }
+          setupSucceeded = true;
+
+          type Operation = "insert" | "decision" | "removal";
+          type Scenario = keyof typeof tables;
+          const operations = ["insert", "decision", "removal"] as const;
+          const samples: Record<Operation, Record<Scenario, number[]>> = {
+            insert: { withIndex: [], withoutIndex: [] },
+            decision: { withIndex: [], withoutIndex: [] },
+            removal: { withIndex: [], withoutIndex: [] },
+          };
+          const runConcurrentOperation = async (
+            table: string,
+            operation: Operation,
+            round: number,
+          ) => {
+            const startedAt = performance.now();
+            const results = await Promise.all(workerClients.map(async (workerClient, workerIndex) => {
+              const worker = workerIndex + 1;
+              if (operation === "insert") {
+                return workerClient.query(`
+                  INSERT INTO ${table} (id, change_id, original_approver_id, decision, removed_at)
+                  SELECT
+                    'concurrent-insert-r' || $1::text || '-w' || $2::text || '-' ||
+                      lpad(row_no::text, 5, '0'),
+                    'concurrent-insert-change-r' || $1::text || '-w' || $2::text || '-' || row_no,
+                    'concurrent-insert-approver-' || $2::text,
+                    'pending',
+                    NULL
+                  FROM generate_series(1, $3::int) AS targets(row_no)
+                `, [round, worker, writesPerWorker]);
+              }
+              const operationName = operation === "decision"
+                ? "concurrent-decision"
+                : "concurrent-removal";
+              const prefix = `${operationName}-r${round}-w${worker}-%`;
+              if (operation === "decision") {
+                return workerClient.query(`
+                  UPDATE ${table}
+                  SET decision = 'approved'
+                  WHERE id LIKE $1 AND decision = 'pending' AND removed_at IS NULL
+                `, [prefix]);
+              }
+              return workerClient.query(`
+                UPDATE ${table}
+                SET removed_at = TIMESTAMP '2026-02-01 00:00:00'
+                WHERE id LIKE $1 AND decision = 'pending' AND removed_at IS NULL
+              `, [prefix]);
+            }));
+            const elapsedMs = performance.now() - startedAt;
+            const expectedPerWorker = writesPerWorker;
+            for (const result of results) {
+              expect(result.rowCount).toBe(expectedPerWorker);
+            }
+            return workerCount * writesPerWorker * 1000 / elapsedMs;
+          };
+
+          for (const operation of operations) {
+            for (let round = 1; round <= rounds; round += 1) {
+              const scenarioOrder: Scenario[] = round % 2 === 1
+                ? ["withIndex", "withoutIndex"]
+                : ["withoutIndex", "withIndex"];
+              for (const scenario of scenarioOrder) {
+                const rowsPerSecond = await runConcurrentOperation(
+                  tables[scenario],
+                  operation,
+                  round,
+                );
+                if (round > warmupRounds) {
+                  samples[operation][scenario].push(rowsPerSecond);
+                }
+              }
+            }
+          }
+
+          const median = (values: number[]) => {
+            const ordered = [...values].sort((left, right) => left - right);
+            return ordered[Math.floor(ordered.length / 2)];
+          };
+          const operationResults = operations.map(operation => {
+            const withIndexRowsPerSecond = median(samples[operation].withIndex);
+            const withoutIndexRowsPerSecond = median(samples[operation].withoutIndex);
+            expect(withIndexRowsPerSecond).toBeGreaterThan(0);
+            expect(withoutIndexRowsPerSecond).toBeGreaterThan(0);
+            return {
+              operation,
+              withIndexRowsPerSecond: Number(withIndexRowsPerSecond.toFixed(1)),
+              withoutIndexRowsPerSecond: Number(withoutIndexRowsPerSecond.toFixed(1)),
+              throughputChangePercent: Number(
+                (((withIndexRowsPerSecond - withoutIndexRowsPerSecond) /
+                  withoutIndexRowsPerSecond) * 100).toFixed(1),
+              ),
+            };
+          });
+
+          const finalCounts = await Promise.all(
+            Object.entries(tables).map(async ([scenario, table]) => {
+              const result = await setupClient.query(`
+                SELECT
+                  count(*)::int AS total,
+                  count(*) FILTER (WHERE decision = 'pending' AND removed_at IS NULL)::int AS pending,
+                  count(*) FILTER (WHERE decision = 'approved' AND removed_at IS NULL)::int AS approved,
+                  count(*) FILTER (WHERE removed_at IS NOT NULL)::int AS removed
+                FROM ${table}
+              `);
+              return { scenario, ...result.rows[0] } as {
+                scenario: Scenario;
+                total: number;
+                pending: number;
+                approved: number;
+                removed: number;
+              };
+            }),
+          );
+          const expectedFinalCounts = {
+            total: baselineRows + 3 * rounds * workerCount * writesPerWorker,
+            pending: rounds * workerCount * writesPerWorker,
+            approved: baselineRows - Math.floor(baselineRows / 19) +
+              rounds * workerCount * writesPerWorker,
+            removed: Math.floor(baselineRows / 19) +
+              rounds * workerCount * writesPerWorker,
+          };
+          expect(finalCounts.map(({ total, pending, approved, removed }) => ({
+            total,
+            pending,
+            approved,
+            removed,
+          }))).toEqual([expectedFinalCounts, expectedFinalCounts]);
+
+          const outcomeCounts = await Promise.all(
+            Object.values(tables).map(async table => {
+              const result = await setupClient.query(`
+                SELECT decision, (removed_at IS NOT NULL) AS is_removed, count(*)::int AS count
+                FROM ${table}
+                GROUP BY decision, (removed_at IS NOT NULL)
+                ORDER BY decision, is_removed
+              `);
+              return result.rows;
+            }),
+          );
+          expect(outcomeCounts[0]).toEqual(outcomeCounts[1]);
+
+          const rowDifferences = await setupClient.query(`
+            WITH with_index_only AS (
+              SELECT id, change_id, original_approver_id, decision, removed_at
+              FROM ${withIndexTable}
+              EXCEPT
+              SELECT id, change_id, original_approver_id, decision, removed_at
+              FROM ${withoutIndexTable}
+            ),
+            without_index_only AS (
+              SELECT id, change_id, original_approver_id, decision, removed_at
+              FROM ${withoutIndexTable}
+              EXCEPT
+              SELECT id, change_id, original_approver_id, decision, removed_at
+              FROM ${withIndexTable}
+            )
+            SELECT
+              (SELECT count(*) FROM with_index_only) +
+              (SELECT count(*) FROM without_index_only) AS difference_count
+          `);
+          expect(Number(rowDifferences.rows[0]?.difference_count)).toBe(0);
+
+          const indexSizeResult = await setupClient.query(
+            "SELECT pg_relation_size($1::regclass)::bigint AS index_bytes",
+            ["cab_assignment_concurrent_lookup_idx"],
+          );
+          const indexBytes = Number(indexSizeResult.rows[0]?.index_bytes);
+          expect(indexBytes).toBeGreaterThan(0);
+
+          console.info("CAB concurrent assignment history write benchmark", JSON.stringify({
+            baselineRows,
+            workerCount,
+            writesPerWorker,
+            rounds,
+            warmupRounds,
+            indexBytes,
+            finalAssignmentCounts: finalCounts,
+            operations: operationResults,
+          }));
+        } finally {
+          for (const workerClient of workerClients) {
+            workerClient.release();
+          }
+          if (!setupSucceeded) {
+            await setupClient.query(`
+              DROP TABLE IF EXISTS ${withIndexTable}, ${withoutIndexTable}
+            `).catch(() => {});
+          }
+          setupClient.release();
         }
       },
       120_000,

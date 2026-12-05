@@ -296,7 +296,11 @@ try {
       ];
   const selectedBenchmarkEnvironment = selectedTests.includes("server/cab-assignment-plan.test.ts")
     ? Object.fromEntries(
-        ["RUN_CAB_ASSIGNMENT_BENCHMARK", "RUN_CAB_ASSIGNMENT_WRITE_BENCHMARK"]
+        [
+          "RUN_CAB_ASSIGNMENT_BENCHMARK",
+          "RUN_CAB_ASSIGNMENT_WRITE_BENCHMARK",
+          "RUN_CAB_ASSIGNMENT_CONCURRENT_BENCHMARK",
+        ]
           .filter(name => process.env[name] === "1")
           .map(name => [name, "1"]),
       )
@@ -347,6 +351,19 @@ try {
         if (isolatedAssignmentWriteBenchmark.error) throw isolatedAssignmentWriteBenchmark.error;
         if (isolatedAssignmentWriteBenchmark.status !== 0) {
           process.exitCode = isolatedAssignmentWriteBenchmark.status ?? 1;
+        } else {
+          console.log("Running the CAB concurrent assignment benchmark in isolation from other database tests.");
+          const isolatedConcurrentAssignmentBenchmark = await runSuite(
+            ["server/cab-assignment-plan.test.ts"],
+            "isolated CAB concurrent assignment benchmark",
+            { RUN_CAB_ASSIGNMENT_CONCURRENT_BENCHMARK: "1" },
+          );
+          if (isolatedConcurrentAssignmentBenchmark.error) {
+            throw isolatedConcurrentAssignmentBenchmark.error;
+          }
+          if (isolatedConcurrentAssignmentBenchmark.status !== 0) {
+            process.exitCode = isolatedConcurrentAssignmentBenchmark.status ?? 1;
+          }
         }
       }
     }
