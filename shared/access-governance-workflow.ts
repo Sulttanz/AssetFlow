@@ -55,9 +55,13 @@ export const accessGovernanceRequestSchema = z.object({
   }
 });
 
+export const ACCESS_SOD_RULE_SCOPES = ["global", "same_target"] as const;
+export type AccessSodRuleScope = typeof ACCESS_SOD_RULE_SCOPES[number];
+
 export const accessSodRuleSchema = z.object({
   tierA: z.enum(ACCESS_ENTITLEMENT_TIERS),
   tierB: z.enum(ACCESS_ENTITLEMENT_TIERS),
+  scope: z.enum(ACCESS_SOD_RULE_SCOPES).default("global"),
   description: z.string().trim().min(3).max(1000),
 }).superRefine((value, context) => {
   if (value.tierA === value.tierB) {
@@ -72,6 +76,8 @@ export const accessSodRuleUpdateSchema = z.object({
 export const accessSodCheckSchema = z.object({
   employeeIds: z.array(z.string().trim().min(1).max(200)).min(1).max(25),
   privilegeTier: z.enum(ACCESS_ENTITLEMENT_TIERS),
+  catalogSource: z.enum(ACCESS_GOVERNANCE_CATALOG_SOURCES).optional(),
+  catalogItemId: z.string().trim().min(1).max(200).optional(),
 });
 
 export const accessGovernanceReasonSchema = z.object({
@@ -84,4 +90,66 @@ export const accessProvisionSchema = z.object({
 
 export function accessSodPairKey(tierA: string, tierB: string) {
   return [tierA, tierB].sort().join("::");
+}
+
+/**
+ * Decides whether an SoD rule applies to an existing grant. Global rules apply to any
+ * target; same-target rules only apply when the existing grant is on the requested target.
+ * Without a known requested target, same-target rules cannot match.
+ */
+export function accessSodRuleAppliesToGrant(
+  scope: string | null | undefined,
+  requestedTarget: { catalogSource?: string | null; catalogItemId?: string | null } | null,
+  existingGrant: { catalogSource?: string | null; catalogItemId?: string | null },
+) {
+  if ((scope ?? "global") !== "same_target") return true;
+  if (!requestedTarget?.catalogSource || !requestedTarget.catalogItemId) return false;
+  return existingGrant.catalogSource === requestedTarget.catalogSource &&
+    existingGrant.catalogItemId === requestedTarget.catalogItemId;
+}
+
+export const ACCESS_APPROVAL_POLICY_KEYS = {
+  requireAccessApproval: "access_require_approval",
+  allowSelfApproval: "access_allow_self_approval",
+} as const;
+
+export type AccessApprovalPolicy = {
+  requireAccessApproval: boolean;
+  allowSelfApproval: boolean;
+};
+
+/** Strict audit defaults that apply until an administrator changes them. */
+export const DEFAULT_ACCESS_APPROVAL_POLICY: AccessApprovalPolicy = {
+  requireAccessApproval: true,
+  allowSelfApproval: false,
+};
+
+export const accessApprovalPolicySchema = z.object({
+  requireAccessApproval: z.boolean(),
+  allowSelfApproval: z.boolean(),
+}).strict();
+
+export const ACCESS_AUTO_APPROVAL_NOTE = "Auto-approved: approval step disabled by policy";
+export const ACCESS_SELF_APPROVAL_FLAG = "Self-Approved (Policy Allowed)";
+export const ACCESS_APPROVAL_POLICY_FLAGS = ["auto_approved", "self_approved"] as const;
+export type AccessApprovalPolicyFlag = typeof ACCESS_APPROVAL_POLICY_FLAGS[number];
+
+export function parseAccessPolicyBoolean(value: string | null | undefined, fallback: boolean) {
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return fallback;
+}
+
+export function resolveAccessApprovalPolicy(rows: Array<{ key: string; value: string | null }>): AccessApprovalPolicy {
+  const byKey = new Map(rows.map(row => [row.key, row.value]));
+  return {
+    requireAccessApproval: parseAccessPolicyBoolean(
+      byKey.get(ACCESS_APPROVAL_POLICY_KEYS.requireAccessApproval),
+      DEFAULT_ACCESS_APPROVAL_POLICY.requireAccessApproval,
+    ),
+    allowSelfApproval: parseAccessPolicyBoolean(
+      byKey.get(ACCESS_APPROVAL_POLICY_KEYS.allowSelfApproval),
+      DEFAULT_ACCESS_APPROVAL_POLICY.allowSelfApproval,
+    ),
+  };
 }

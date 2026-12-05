@@ -86,6 +86,7 @@ export const employeeAccessSodRules = pgTable("employee_access_sod_rules", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tierA: text("tier_a").notNull(),
   tierB: text("tier_b").notNull(),
+  scope: text("scope").notNull().default("global"),
   description: text("description").notNull(),
   isActive: boolean("is_active").notNull().default(true),
   createdByUserId: varchar("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
