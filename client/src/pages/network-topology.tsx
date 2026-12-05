@@ -43,6 +43,7 @@ export default function NetworkTopologyPage() {
   const canManage = !!user?.permissions?.includes("asset_update") || roleKeys.some(role => ["it_agent", "it_manager", "admin", "system_admin"].includes(role)) || !!user?.permissions?.includes("system_admin");
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState("devices");
+  const [deviceLinkFilter, setDeviceLinkFilter] = useState<"all" | "no-links-documented">("all");
   const [selectedTopologyDeviceId, setSelectedTopologyDeviceId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ kind: DialogKind; id?: string } | null>(null);
   const [form, setForm] = useState<FormState>(blankForm);
@@ -53,7 +54,25 @@ export default function NetworkTopologyPage() {
   const { data: rules = [], isLoading: rulesLoading } = useQuery<Rule[]>({ queryKey: ["/api/network-topology/firewall-rules"] });
   const { data: options = { zones: [], devices: [], owners: [] } } = useQuery<Options>({ queryKey: ["/api/network-topology/options"], enabled: canManage });
 
-  const filteredDevices = useMemo(() => devices.filter(device => JSON.stringify(device).toLowerCase().includes(search.toLowerCase())), [devices, search]);
+  const devicesWithDocumentedLinks = useMemo(() => {
+    const linkedDeviceIds = new Set<string>();
+    links.forEach(link => {
+      linkedDeviceIds.add(link.sourceDeviceId);
+      linkedDeviceIds.add(link.targetDeviceId);
+    });
+    return linkedDeviceIds;
+  }, [links]);
+  const searchFilteredDevices = useMemo(
+    () => devices.filter(device => JSON.stringify(device).toLowerCase().includes(search.toLowerCase())),
+    [devices, search],
+  );
+  const devicesWithoutDocumentedLinks = useMemo(
+    () => searchFilteredDevices.filter(device => !devicesWithDocumentedLinks.has(device.id)),
+    [searchFilteredDevices, devicesWithDocumentedLinks],
+  );
+  const filteredDevices = deviceLinkFilter === "no-links-documented"
+    ? devicesWithoutDocumentedLinks
+    : searchFilteredDevices;
   const filteredZones = useMemo(() => zones.filter(zone => JSON.stringify(zone).toLowerCase().includes(search.toLowerCase())), [zones, search]);
   const filteredLinks = useMemo(() => links.filter(link => JSON.stringify(link).toLowerCase().includes(search.toLowerCase())), [links, search]);
   const filteredRules = useMemo(() => rules.filter(rule => JSON.stringify(rule).toLowerCase().includes(search.toLowerCase())), [rules, search]);
@@ -185,7 +204,22 @@ export default function NetworkTopologyPage() {
       </div>
 
       {activeTab !== "topology" && <div className="flex flex-wrap items-center justify-between gap-3">
-        <Input className="max-w-sm" aria-label="Search network records" placeholder="Search device, IP, zone, rule, or justification…" value={search} onChange={event => setSearch(event.target.value)} />
+        <div className="flex flex-wrap items-center gap-3">
+          <Input className="max-w-sm" aria-label="Search network records" placeholder="Search device, IP, zone, rule, or justification…" value={search} onChange={event => setSearch(event.target.value)} />
+          {activeTab === "devices" && <>
+            <Select value={deviceLinkFilter} onValueChange={value => setDeviceLinkFilter(value as typeof deviceLinkFilter)}>
+              <SelectTrigger className="w-56" aria-label="Device connection filter"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All devices</SelectItem>
+                <SelectItem value="no-links-documented">No links documented</SelectItem>
+              </SelectContent>
+            </Select>
+            <div className="flex flex-col text-xs" aria-live="polite">
+              <span className="font-medium">No links documented: {devicesWithoutDocumentedLinks.length}</span>
+              <span className="text-muted-foreground">Only recorded links are counted; a missing link does not prove physical disconnection.</span>
+            </div>
+          </>}
+        </div>
         <span className="text-xs text-muted-foreground">Rule reviews and topology changes are recorded in the audit log.</span>
       </div>}
 
@@ -196,11 +230,14 @@ export default function NetworkTopologyPage() {
           <TabsTrigger value="zones">Zones ({zones.length})</TabsTrigger>
           <TabsTrigger value="rules">Firewall rules ({rules.length})</TabsTrigger>
         </TabsList>
-        <TabsContent value="devices"><DataPanel loading={loading} empty={!filteredDevices.length} emptyText="No network devices found.">
-          <Table><TableHeader><TableRow><TableHead>Device</TableHead><TableHead>Type</TableHead><TableHead>Management address</TableHead><TableHead>Firmware</TableHead><TableHead>Zone</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>
+        <TabsContent value="devices"><DataPanel loading={loading} empty={!filteredDevices.length} emptyText={deviceLinkFilter === "no-links-documented" ? "No devices match this search and link filter." : "No network devices found."}>
+          <Table><TableHeader><TableRow><TableHead>Device</TableHead><TableHead>Type</TableHead><TableHead>Management address</TableHead><TableHead>Firmware</TableHead><TableHead>Zone</TableHead><TableHead>Documented connections</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>
             {filteredDevices.map(device => <TableRow key={device.id}>
               <TableCell><div className="font-medium">{device.name}</div><div className="text-xs text-muted-foreground">{device.hostname || device.serialNumber || "No hostname"}</div></TableCell>
               <TableCell>{labelize(device.deviceType)}</TableCell><TableCell>{device.managementIp || "—"}</TableCell><TableCell>{device.firmwareVersion || "—"}</TableCell><TableCell>{device.zoneName || "Unassigned"}</TableCell>
+              <TableCell>{devicesWithDocumentedLinks.has(device.id)
+                ? <Badge variant="secondary">Links documented</Badge>
+                : <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">No links documented</Badge>}</TableCell>
               <TableCell><Badge variant={device.status === "active" ? "secondary" : "outline"}>{labelize(device.status)}</Badge></TableCell>
               <TableCell className="text-right">{canManage && <Button size="sm" variant="ghost" onClick={() => openDialog("device", device)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Edit</Button>}</TableCell>
             </TableRow>)}
