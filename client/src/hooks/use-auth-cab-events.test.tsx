@@ -1194,6 +1194,42 @@ it("refreshes active protected data after a long hidden period without hiding th
   expect(screen.queryByText("Sign-in page")).toBeNull();
 });
 
+it("refreshes CAB data once when a suspended tab resumes without a stream reopen", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  let now = 1_800_000_000_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  let visibilityState: DocumentVisibilityState = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibilityState);
+  const fetchSession = vi.fn().mockResolvedValue(
+    response(200, { id: "alice", isActive: true, username: "alice" }),
+  );
+  vi.stubGlobal("fetch", fetchSession);
+  queryClient.setQueryData(["/api/changes"], { records: ["cached change"] });
+  queryClient.setQueryData(["/api/alerts"], { alerts: ["cached alert"] });
+  const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
+  const stream = renderAuthWithStream();
+
+  visibilityState = "hidden";
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+  now += 5 * 60_000 + 1;
+  visibilityState = "visible";
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await flushAsyncWork();
+
+  expect(fetchSession).toHaveBeenCalledTimes(1);
+  expect(stream.close).not.toHaveBeenCalled();
+  expect(FakeEventSource.instances).toHaveLength(1);
+  expect(invalidate).toHaveBeenCalledOnce();
+  const refreshPredicate = invalidate.mock.calls[0]?.[0]?.predicate;
+  expect(refreshPredicate).toBeTypeOf("function");
+  expect(refreshPredicate?.(queryClient.getQueryCache().find({ queryKey: ["/api/changes"] })!)).toBe(true);
+  expect(refreshPredicate?.(queryClient.getQueryCache().find({ queryKey: ["/api/alerts"] })!)).toBe(true);
+  expect(refreshPredicate?.(queryClient.getQueryCache().find({ queryKey: ["/api/user"] })!)).toBe(false);
+});
+
 it("clears protected data instead of refreshing it after a long break with a revoked session", async () => {
   vi.stubGlobal("EventSource", FakeEventSource);
   let now = 1_800_000_000_000;
