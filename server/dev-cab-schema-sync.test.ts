@@ -329,6 +329,105 @@ describe("development SQL migration sync against PostgreSQL", () => {
   );
 
   it.skipIf(!integrationDatabaseUrl)(
+    "allows an unrelated schema to contain a table named like the target index",
+    async () => {
+      const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
+      const suffix = randomUUID().replaceAll("-", "");
+      const targetSchema = `cab_target_idx_${suffix}`;
+      const unrelatedSchema = `cab_unrelated_idx_${suffix}`;
+      const ledgerSchema = `cab_unrelated_ledger_${suffix}`;
+      const quotedTargetSchema = `"${targetSchema}"`;
+      const quotedUnrelatedSchema = `"${unrelatedSchema}"`;
+      const quotedLedgerSchema = `"${ledgerSchema}"`;
+      const migrationName = "001_target_assignment_idx.sql";
+      const migrationSql = [
+        "-- replit: concurrent-index",
+        "CREATE INDEX IF NOT EXISTS expected_assignment_idx",
+        `  ON ${targetSchema}.change_approvals (change_id, original_approver_id);`,
+      ].join("\n");
+      const directory = await createMigrationDirectory({ [migrationName]: migrationSql });
+      let client: Awaited<ReturnType<typeof pool.connect>> | undefined;
+
+      try {
+        client = await pool.connect();
+        await client.query(`CREATE SCHEMA ${quotedTargetSchema}`);
+        await client.query(`CREATE SCHEMA ${quotedUnrelatedSchema}`);
+        await client.query(`
+          CREATE TABLE ${quotedTargetSchema}.change_approvals (
+            change_id varchar NOT NULL,
+            original_approver_id varchar NOT NULL
+          );
+          CREATE TABLE ${quotedUnrelatedSchema}.expected_assignment_idx (
+            marker text PRIMARY KEY,
+            payload text NOT NULL
+          );
+          INSERT INTO ${quotedUnrelatedSchema}.expected_assignment_idx
+            (marker, payload) VALUES ('keep-me', 'unrelated table data');
+        `);
+
+        const captureUnrelatedTable = async () => {
+          const { rows: columns } = await client!.query(
+            `SELECT column_name, data_type, is_nullable
+             FROM information_schema.columns
+             WHERE table_schema = $1 AND table_name = 'expected_assignment_idx'
+             ORDER BY ordinal_position`,
+            [unrelatedSchema],
+          );
+          const { rows } = await client!.query(
+            `SELECT marker, payload FROM ${quotedUnrelatedSchema}.expected_assignment_idx
+             ORDER BY marker`,
+          );
+          return { columns, rows };
+        };
+        const unrelatedTableBefore = await captureUnrelatedTable();
+
+        const firstRun = await applyDevSqlMigrations(client, {
+          directory,
+          ledgerSchema,
+        });
+        expect(firstRun).toEqual({
+          applied: [migrationName],
+          alreadyApplied: [],
+          deferred: null,
+        });
+        const { rows: targetIndexes } = await client.query(
+          `SELECT indexname FROM pg_indexes
+           WHERE schemaname = $1 AND tablename = 'change_approvals'
+             AND indexname = 'expected_assignment_idx'`,
+          [targetSchema],
+        );
+        expect(targetIndexes).toEqual([{ indexname: "expected_assignment_idx" }]);
+
+        const secondRun = await applyDevSqlMigrations(client, {
+          directory,
+          ledgerSchema,
+        });
+        expect(secondRun).toEqual({
+          applied: [],
+          alreadyApplied: [migrationName],
+          deferred: null,
+        });
+        const { rows: ledgerEntries } = await client.query(
+          `SELECT migration_name FROM ${quotedLedgerSchema}.sql_migrations
+           WHERE migration_name = $1`,
+          [migrationName],
+        );
+        expect(ledgerEntries).toEqual([{ migration_name: migrationName }]);
+        expect(await captureUnrelatedTable()).toEqual(unrelatedTableBefore);
+      } finally {
+        if (client) {
+          await client.query(`DROP SCHEMA IF EXISTS ${quotedTargetSchema} CASCADE`).catch(() => {});
+          await client.query(`DROP SCHEMA IF EXISTS ${quotedUnrelatedSchema} CASCADE`).catch(() => {});
+          await client.query(`DROP SCHEMA IF EXISTS ${quotedLedgerSchema} CASCADE`).catch(() => {});
+          client.release();
+        }
+        await pool.end();
+      }
+    },
+    60_000,
+  );
+
+  it.skipIf(!integrationDatabaseUrl)(
     "explains that concurrent indexes cannot target partitioned parent tables",
     async () => {
       const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
