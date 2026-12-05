@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import net from "node:net";
@@ -14,41 +14,93 @@ const postgresLog = path.join(tempRoot, "postgres.log");
 const reportPath = path.join(tempRoot, "vitest-report.json");
 let postgresStarted = false;
 let cleanupStarted = false;
+let activeChild = null;
+let interruptSignal = null;
 const testEnvironment = {};
 for (const key of ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "CI"]) {
   if (process.env[key]) testEnvironment[key] = process.env[key];
 }
 
-function run(command, args, options = {}) {
-  const result = spawnSync(command, args, {
-    cwd: projectRoot,
-    encoding: "utf8",
-    stdio: "inherit",
-    ...options,
-  });
-  if (result.error) throw result.error;
-  if (result.signal) {
-    const error = new Error(`${command} was interrupted by ${result.signal}.`);
-    error.exitCode = 128 + (result.signal === "SIGINT" ? 2 : 15);
-    throw error;
+function interruptionError(signal) {
+  const error = new Error(`The CAB schema sync test runner was interrupted by ${signal}.`);
+  error.exitCode = 128 + (signal === "SIGINT" ? 2 : 15);
+  return error;
+}
+
+function stopActiveChild(signal) {
+  const child = activeChild;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+
+  try {
+    child.kill(signal);
+  } catch (error) {
+    console.error(`Could not send ${signal} to the active test child:`, error);
   }
+
+  const forceStop = setTimeout(() => {
+    if (activeChild === child && child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+    }
+  }, 1_000);
+  forceStop.unref();
+  child.once("close", () => clearTimeout(forceStop));
+}
+
+function runChild(command, args, options = {}) {
+  const { encoding = "utf8", ...spawnOptions } = options;
+  const child = spawn(command, args, {
+    cwd: projectRoot,
+    stdio: "inherit",
+    ...spawnOptions,
+  });
+  activeChild = child;
+  let stdout = "";
+  let stderr = "";
+  if (child.stdout) {
+    if (encoding) child.stdout.setEncoding(encoding);
+    child.stdout.on("data", chunk => { stdout += chunk; });
+  }
+  if (child.stderr) {
+    if (encoding) child.stderr.setEncoding(encoding);
+    child.stderr.on("data", chunk => { stderr += chunk; });
+  }
+
+  return new Promise((resolve, reject) => {
+    child.once("error", error => {
+      if (activeChild === child) activeChild = null;
+      reject(error);
+    });
+    child.once("close", (status, signal) => {
+      if (activeChild === child) activeChild = null;
+      resolve({ status, signal, stdout, stderr });
+    });
+  });
+}
+
+async function run(command, args, options = {}) {
+  const { allowDuringInterrupt = false, ...childOptions } = options;
+  if (interruptSignal && !allowDuringInterrupt) throw interruptionError(interruptSignal);
+
+  const result = await runChild(command, args, childOptions);
+  if (interruptSignal && !allowDuringInterrupt) throw interruptionError(interruptSignal);
+  if (result.signal) throw interruptionError(result.signal);
   if (result.status !== 0) {
     throw new Error(`${command} ${args.join(" ")} failed with exit code ${result.status}`);
   }
+  return result;
 }
 
-function assertExpectedPostgresMajor() {
+async function assertExpectedPostgresMajor() {
   const expectedMajor = process.env.EXPECTED_POSTGRES_MAJOR;
   if (!expectedMajor) return;
   assert.match(expectedMajor, /^\d+$/, "EXPECTED_POSTGRES_MAJOR must be a PostgreSQL major version number.");
 
-  const result = spawnSync("postgres", ["--version"], {
+  const result = await run("postgres", ["--version"], {
     cwd: projectRoot,
     encoding: "utf8",
     env: testEnvironment,
+    stdio: ["ignore", "pipe", "pipe"],
   });
-  if (result.error) throw result.error;
-  assert.equal(result.status, 0, `Could not inspect the selected postgres binary: ${result.stderr}`);
   const actualMajor = result.stdout.match(/\(PostgreSQL\)\s+(\d+)/)?.[1];
   assert.equal(
     actualMajor,
@@ -58,12 +110,14 @@ function assertExpectedPostgresMajor() {
   console.log(`Verified PostgreSQL ${actualMajor} for the isolated CAB schema sync suite.`);
 }
 
-function cleanupTemporaryPostgres() {
+async function cleanupTemporaryPostgres() {
   if (cleanupStarted) return;
   cleanupStarted = true;
   try {
     if (postgresStarted) {
-      run("pg_ctl", ["-D", dataDirectory, "-m", "fast", "-w", "stop"]);
+      await run("pg_ctl", ["-D", dataDirectory, "-m", "fast", "-w", "stop"], {
+        allowDuringInterrupt: true,
+      });
     }
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
@@ -72,12 +126,10 @@ function cleanupTemporaryPostgres() {
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
-    try {
-      cleanupTemporaryPostgres();
-    } catch (error) {
-      console.error(`Failed to clean up the temporary PostgreSQL cluster after ${signal}:`, error);
-    }
-    process.exit(128 + (signal === "SIGINT" ? 2 : 15));
+    if (interruptSignal || cleanupStarted) return;
+    interruptSignal = signal;
+    process.exitCode = interruptionError(signal).exitCode;
+    stopActiveChild(signal);
   });
 }
 
@@ -122,9 +174,9 @@ function assertNoSkippedTests(report) {
 }
 
 try {
-  assertExpectedPostgresMajor();
+  await assertExpectedPostgresMajor();
   const port = await findAvailablePort();
-  run("initdb", [
+  await run("initdb", [
     "-D", dataDirectory,
     "--no-locale",
     "--encoding=UTF8",
@@ -136,14 +188,14 @@ try {
   // Treat startup as possibly successful even when an interruption stops
   // pg_ctl after PostgreSQL has begun starting in the background.
   postgresStarted = true;
-  run("pg_ctl", [
+  await run("pg_ctl", [
     "-D", dataDirectory,
     "-l", postgresLog,
     "-o", `-h 127.0.0.1 -k ${tempRoot} -p ${port} -c listen_addresses=127.0.0.1`,
     "-w",
     "start",
   ]);
-  run("psql", [
+  await run("psql", [
     "--host", "127.0.0.1",
     "--port", String(port),
     "--username", "postgres",
@@ -152,7 +204,7 @@ try {
     "--file", path.join(projectRoot, "scripts/fixtures/cab-schema-sync-legacy.sql"),
   ]);
 
-  const result = spawnSync(
+  const result = await runChild(
     process.execPath,
     [
       path.join(projectRoot, "node_modules/vitest/vitest.mjs"),
@@ -182,12 +234,8 @@ try {
       },
     },
   );
-  if (result.signal) {
-    const error = new Error(`Vitest was interrupted by ${result.signal}.`);
-    error.exitCode = 128 + (result.signal === "SIGINT" ? 2 : 15);
-    throw error;
-  }
-  if (result.error) throw result.error;
+  if (interruptSignal) throw interruptionError(interruptSignal);
+  if (result.signal) throw interruptionError(result.signal);
   const report = JSON.parse(await readFile(reportPath, "utf8"));
   if (result.status !== 0) {
     for (const file of report.testResults.filter((testFile) => testFile.status !== "passed")) {
@@ -209,5 +257,5 @@ try {
   if (error?.exitCode) process.exitCode = error.exitCode;
   else throw error;
 } finally {
-  cleanupTemporaryPostgres();
+  await cleanupTemporaryPostgres();
 }

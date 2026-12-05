@@ -18,17 +18,19 @@ all application databases. Do not indiscriminately delete temporary directories 
 terminate unrelated processes. Use the background task's completion result instead
 of starting duplicate test runs.
 
-Signal listeners do not run while a Node.js runner is blocked in `spawnSync`. Check
-the synchronous child result's `signal` as well, mark PostgreSQL as possibly started
-before invoking `pg_ctl start`, and clean the runner's exact temp root when handling
-an interrupted startup.
+Signal listeners do not run while a Node.js runner is blocked in `spawnSync`. Keep
+runner subprocesses asynchronous, stop the active child on the first SIGINT/SIGTERM,
+then let awaited final cleanup stop PostgreSQL and remove that runner's exact temp
+root. Do not call `process.exit()` inside the signal handler. Mark PostgreSQL as
+possibly started before invoking `pg_ctl start`.
 
 **Why:** Interrupting `pg_ctl start` can kill the synchronous child before Node
-dispatches its signal callback, even though PostgreSQL may already be starting.
+dispatches its signal callback, even though PostgreSQL may already be starting;
+exiting from a signal handler can also skip orderly child and database cleanup.
 
-**How to apply:** When a test runner uses synchronous child processes, verify both
-process-level signal handling and the child result's signal when testing interruption
-cleanup.
+**How to apply:** Keep long-running child processes asynchronous and retain the
+expected `128 + signal` exit code while awaiting cleanup. If a synchronous child
+remains, verify its result signal too.
 
 The full Vitest suite and the dedicated CAB PostgreSQL suite can interfere when
 started together: a UI test with a short timeout may fail under the combined load,
