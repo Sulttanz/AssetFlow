@@ -1929,5 +1929,16 @@ describe("change report page", () => {
 
     const errorNotice = await screen.findByRole("alert");
     expect(errorNotice.textContent).toContain("Print report failed: The browser blocked printing.");
+    await user.click(within(errorNotice).getByRole("button", { name: "Retry Print" }));
+
+    await waitFor(() => expect(printMock).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("Opening print dialog");
+
+    await act(async () => {
+      printConfig.options?.onAfterPrint?.("print", new Error("Printed"));
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });
