@@ -45,9 +45,34 @@ const application = {
   dataClassification: "confidential",
   criticalityRating: "P1",
   criticalityRationale: "Required for salary payments and regulatory close.",
+  rto: "4 hours",
+  rpo: "30 minutes",
   status: "active",
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-12-01T00:00:00.000Z",
+};
+const hostedServer = {
+  id: "server-1",
+  hostname: "payroll-db-01",
+  ipAddress: "10.0.0.12",
+  purpose: "Database",
+  environment: "production",
+  status: "offline",
+  osPlatform: "Linux",
+  location: "DC-1",
+  criticalityRating: "critical",
+  criticalityRationale: "Stores payroll transactions.",
+  rto: "2 hours",
+  rpo: "15 minutes",
+  statusHistory: [{
+    id: "status-event-1",
+    previousStatus: "online",
+    newStatus: "offline",
+    reasonCategory: "incident",
+    reasonNotes: "Storage controller outage",
+    actorSnapshot: "Infrastructure Admin",
+    occurredAt: "2026-12-02T10:00:00.000Z",
+  }],
 };
 
 function renderPage() {
@@ -90,12 +115,13 @@ function stubCatalogFetch() {
     if (url.startsWith("/api/applications?")) {
       return new Response(JSON.stringify({ data: [application], total: 1, page: 1, pageSize: 20 }), { status: 200 });
     }
+    if (url === `/api/applications/${application.id}`) return new Response(JSON.stringify(application), { status: 200 });
     if (url === "/api/dropdowns/options/application_category") {
       return new Response(JSON.stringify([{ id: "category-1", value: "finance", label: "Finance", isActive: true }]), { status: 200 });
     }
     if (url === "/api/dropdowns/options/server_purpose") return new Response(JSON.stringify([]), { status: 200 });
     if (url === "/api/employees") return new Response(JSON.stringify([]), { status: 200 });
-    if (url.endsWith("/servers")) return new Response(JSON.stringify([]), { status: 200 });
+    if (url.includes("/servers")) return new Response(JSON.stringify([hostedServer]), { status: 200 });
     return new Response(JSON.stringify([]), { status: 200 });
   }));
   return requestedUrls;
@@ -116,13 +142,21 @@ describe("Applications Catalog enterprise metadata", () => {
   });
 
   it("shows application metadata in the detail view and provides all fields in the edit form", async () => {
-    stubCatalogFetch();
+    const requestedUrls = stubCatalogFetch();
     const { client } = renderPage();
     expect(await screen.findByText("Finance Suite")).toBeTruthy();
+    expect(screen.getByText(/RTO: 4 hours/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "View details for Finance Suite" }));
     expect((await screen.findAllByText("Payroll and month-end processing")).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("https://finance.example.test")).toBeTruthy();
     expect(screen.getByText("Required for salary payments and regulatory close.")).toBeTruthy();
+    expect(screen.getByText(/RTO: 4 hours · RPO: 30 minutes/)).toBeTruthy();
+    await waitFor(() => expect(requestedUrls).toContain(`/api/applications/${application.id}/servers`));
+    fireEvent.click(screen.getByRole("tab", { name: "Hosted Infrastructure (1)" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Critical application may be impacted by unavailable infrastructure.");
+    expect(screen.getByText("Hosts payroll transactions.")).toBeTruthy();
+    expect(screen.getByText("Storage controller outage")).toBeTruthy();
+    expect(screen.getByText("Infrastructure Admin")).toBeTruthy();
 
     client.clear();
     cleanup();
@@ -135,6 +169,8 @@ describe("Applications Catalog enterprise metadata", () => {
     expect(screen.getByText("Authentication / SSO Method")).toBeTruthy();
     expect(screen.getByText("Data Classification")).toBeTruthy();
     expect(screen.getByLabelText("Criticality Rationale / Business Impact")).toBeTruthy();
+    expect(screen.getByLabelText("RTO")).toBeTruthy();
+    expect(screen.getByLabelText("RPO")).toBeTruthy();
     editClient.clear();
   });
 
@@ -151,6 +187,13 @@ describe("Applications Catalog enterprise metadata", () => {
     expect(screen.getByText("طريقة المصادقة / الدخول الموحد")).toBeTruthy();
     expect(screen.getByText("تصنيف البيانات")).toBeTruthy();
     expect(screen.getByLabelText("مبررات الأهمية / أثر العمل")).toBeTruthy();
+    expect(await screen.findByLabelText("زمن الاستعادة المستهدف")).toBeTruthy();
+    expect(screen.getByLabelText("نقطة الاستعادة المستهدفة")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "إلغاء" }));
+    fireEvent.click(screen.getByRole("button", { name: "عرض تفاصيل Finance Suite" }));
+    fireEvent.click(await screen.findByRole("tab", { name: /البنية التحتية المستضافة/ }));
+    expect((await screen.findByRole("alert")).textContent).toContain("قد يتأثر التطبيق الحرج بسبب تعطل البنية التحتية.");
+    expect(screen.getByText("سجل الحالة والانقطاع")).toBeTruthy();
     client.clear();
   });
 });

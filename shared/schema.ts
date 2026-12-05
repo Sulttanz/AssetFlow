@@ -1500,6 +1500,8 @@ export const cmdbApplications = pgTable("cmdb_applications", {
   dataClassification: text("data_classification"),
   criticalityRating: text("criticality_rating").notNull().default("P3"),
   criticalityRationale: text("criticality_rationale"),
+  rto: text("rto"),
+  rpo: text("rpo"),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at").notNull().default(sql`now()`),
   updatedAt: timestamp("updated_at").notNull().default(sql`now()`),
@@ -2360,6 +2362,8 @@ export const insertCmdbApplicationSchema = createInsertSchema(cmdbApplications, 
   dataClassification: z.enum(["public", "internal", "confidential", "restricted"]).nullable().optional(),
   criticalityRating: z.enum(["P1", "P2", "P3", "P4"]),
   criticalityRationale: z.string().trim().max(4000).nullable().optional(),
+  rto: z.string().trim().max(120).nullable().optional(),
+  rpo: z.string().trim().max(120).nullable().optional(),
   status: z.enum(["active", "inactive", "retired"]),
 }).omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertCmdbApplication = z.infer<typeof insertCmdbApplicationSchema>;

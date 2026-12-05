@@ -91,6 +91,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const abort = new AbortController();
       const timeout = setTimeout(() => abort.abort(), 5000);
       void apiRequest("POST", "/api/logout", undefined, { signal: abort.signal })
+        .then(() => {
+          // Only revoke other tabs after the server confirms this logout.
+          notifyOtherTabsOfSessionRevocation(user.id);
+        })
         .catch(() => undefined)
         .finally(() => {
           clearTimeout(timeout);

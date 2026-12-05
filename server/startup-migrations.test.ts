@@ -302,6 +302,7 @@ describe("on-prem startup migrations", () => {
       "20261114_project_workspace_timestamps.sql",
       "20261115_project_baselines_risk_residuals.sql",
       "20270102_application_audit_metadata.sql",
+      "20270107_application_recovery_objectives.sql",
       "20261127_assignment_groups.sql",
       "20261124_change_calendar_blackouts.sql",
       "20261204_procurement_catalog_stock_adjustments.sql",

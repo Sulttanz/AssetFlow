@@ -61,13 +61,29 @@ type AccessRecord = {
   lastCertifiedAt: string | null;
   ticketReference: string | null;
   sodOverrideReason: string | null;
+  sodConflicts: Array<{
+    existingAccessRightId: string;
+    existingSystemName: string;
+    existingTier: string;
+    requestedTier: string;
+    ruleDescription: string;
+  }>;
   requestedAt: string | null;
   requestedByUserId: string | null;
+  requestedBy: string | null;
   approvedAt: string | null;
+  approvedBy: string | null;
+  approvalReason: string | null;
+  rejectedAt: string | null;
+  rejectedBy: string | null;
+  rejectionReason: string | null;
   provisionedAt: string | null;
+  provisionedBy: string | null;
   provisioningEvidence: string | null;
+  lastCertifiedBy: string | null;
   revocationReason: string | null;
   revokedAt: string | null;
+  revokedBy: string | null;
   employee: Employee;
 };
 
@@ -138,7 +154,8 @@ async function fetchJson<T>(url: string): Promise<T> {
 }
 
 function csvCell(value: unknown) {
-  const text = value == null ? "" : String(value);
+  const raw = value == null ? "" : String(value);
+  const text = /^[\s]*[=+\-@]/.test(raw) ? `'${raw}` : raw;
   return `"${text.replace(/"/g, '""')}"`;
 }
 
@@ -346,23 +363,52 @@ export default function AccessGovernance() {
         allRecords.push(...response.records);
       }
       const columns = [
-        t("Employee"), t("Department"), t("Target"), t("Entitlement tier"), t("Grant type"),
-        t("System owner"), t("Start date"), t("Expiry date"), t("Status"), t("Critical system"),
-        t("Ticket or change reference"), t("Business justification"),
+        t("Employee"), t("Department"), t("Target"), t("Access type"), t("Account username"),
+        t("Entitlement tier"), t("Grant type"), t("Start date"), t("Expiry date"), t("Status"),
+        t("Critical system"), t("System owner"), t("Requested by"), t("Requested at"),
+        t("Ticket or change reference"), t("Business justification"), t("SoD conflict details"),
+        t("SoD override justification"), t("Approved by"), t("Approved at"), t("Approval reason"),
+        t("Rejected by"), t("Rejected at"), t("Rejection reason"), t("Provisioned by"),
+        t("Provisioned at"), t("Provisioning evidence"), t("Next review date"),
+        t("Last certified by"), t("Last certified at"), t("Revoked by"), t("Revoked at"),
+        t("Revocation reason"),
       ];
       const rows = allRecords.map(record => [
         `${record.employee.firstName} ${record.employee.lastName}`,
         record.employee.department ?? record.employee.departmentDetails?.name ?? "",
         record.applicationName,
+        t(ACCESS_TYPE_LABELS[record.accessType] ?? record.accessType),
+        record.accountUsername ?? "",
         ACCESS_ENTITLEMENT_TIER_LABELS[record.privilegeLevel as AccessEntitlementTier] ?? record.privilegeLevel,
         record.grantType === "time_bound" ? t("Time-Bound") : t("Permanent"),
-        record.systemOwner ?? "",
         formatDateDisplay(record.grantDate),
         record.expiresAt ? formatDateDisplay(record.expiresAt) : t("No expiry"),
         statusLabel(record),
         record.criticalSystem ? t("Yes") : t("No"),
+        record.systemOwner ?? "",
+        record.requestedBy ?? "",
+        record.requestedAt ? eventTimestamp(record.requestedAt, language) : "",
         record.ticketReference ?? "",
         record.businessJustification,
+        (record.sodConflicts ?? []).map(conflict =>
+          `${conflict.existingSystemName} (${conflict.existingTier}) conflicts with ${conflict.requestedTier}: ${conflict.ruleDescription} [${conflict.existingAccessRightId}]`,
+        ).join(" | "),
+        record.sodOverrideReason ?? "",
+        record.approvedBy ?? "",
+        record.approvedAt ? eventTimestamp(record.approvedAt, language) : "",
+        record.approvalReason ?? "",
+        record.rejectedBy ?? "",
+        record.rejectedAt ? eventTimestamp(record.rejectedAt, language) : "",
+        record.rejectionReason ?? "",
+        record.provisionedBy ?? "",
+        record.provisionedAt ? eventTimestamp(record.provisionedAt, language) : "",
+        record.provisioningEvidence ?? "",
+        record.nextReviewAt ? formatDateDisplay(record.nextReviewAt) : "",
+        record.lastCertifiedBy ?? "",
+        record.lastCertifiedAt ? eventTimestamp(record.lastCertifiedAt, language) : "",
+        record.revokedBy ?? "",
+        record.revokedAt ? eventTimestamp(record.revokedAt, language) : "",
+        record.revocationReason ?? "",
       ]);
       const csv = "\uFEFF" + [columns, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n");
       const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));

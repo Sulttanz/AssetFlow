@@ -4560,6 +4560,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           dataClassification: cmdbApplications.dataClassification,
           criticalityRating: cmdbApplications.criticalityRating,
           criticalityRationale: cmdbApplications.criticalityRationale,
+          rto: cmdbApplications.rto,
+          rpo: cmdbApplications.rpo,
           status: cmdbApplications.status,
           createdAt: cmdbApplications.createdAt,
           updatedAt: cmdbApplications.updatedAt,
@@ -4609,6 +4611,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.get("/api/applications/:id", requireAuth, requireModule("cmdb"), requireAnyPermission("asset_update", "cmdb_view", "system_admin"), async (req, res) => {
+    try {
+      const employeeDirectoryEnabled = await isFeatureEnabled("asset_management");
+      const [application] = await db.select({
+        id: cmdbApplications.id,
+        name: cmdbApplications.name,
+        description: cmdbApplications.description,
+        category: cmdbApplications.category,
+        vendor: cmdbApplications.vendor,
+        businessOwner: cmdbApplications.businessOwner,
+        businessOwnerName: employeeDirectoryEnabled ? sql<string | null>`(SELECT concat_ws(' ', first_name, last_name) FROM employees WHERE id = ${cmdbApplications.businessOwner})` : sql<string | null>`NULL`,
+        technicalOwner: cmdbApplications.technicalOwner,
+        technicalOwnerName: employeeDirectoryEnabled ? sql<string | null>`(SELECT concat_ws(' ', first_name, last_name) FROM employees WHERE id = ${cmdbApplications.technicalOwner})` : sql<string | null>`NULL`,
+        hostingType: cmdbApplications.hostingType,
+        applicationUrl: cmdbApplications.applicationUrl,
+        authenticationMethod: cmdbApplications.authenticationMethod,
+        dataClassification: cmdbApplications.dataClassification,
+        criticalityRating: cmdbApplications.criticalityRating,
+        criticalityRationale: cmdbApplications.criticalityRationale,
+        rto: cmdbApplications.rto,
+        rpo: cmdbApplications.rpo,
+        status: cmdbApplications.status,
+        createdAt: cmdbApplications.createdAt,
+        updatedAt: cmdbApplications.updatedAt,
+      }).from(cmdbApplications).where(eq(cmdbApplications.id, req.params.id)).limit(1);
+      if (!application) return res.status(404).json({ message: "Application not found" });
+      res.json(application);
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to load application");
+    }
+  });
+
   app.get("/api/applications/:id/servers", requireAuth, requireModule("cmdb"), requireAnyPermission("asset_update", "cmdb_view", "system_admin"), async (req, res) => {
     try {
       const [application] = await db.select({ id: cmdbApplications.id }).from(cmdbApplications).where(eq(cmdbApplications.id, req.params.id));
@@ -4622,10 +4656,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
         status: servers.status,
         osPlatform: servers.osPlatform,
         location: servers.location,
+        criticalityRating: servers.criticalityRating,
+        criticalityRationale: servers.criticalityRationale,
+        rto: servers.rto,
+        rpo: servers.rpo,
       }).from(applicationServerLinks).innerJoin(servers, eq(servers.id, applicationServerLinks.serverId))
         .where(eq(applicationServerLinks.applicationId, application.id))
         .orderBy(asc(servers.hostname));
-      res.json(hostedServers);
+      const history = hostedServers.length
+        ? await db.select().from(serverStatusHistory)
+          .where(inArray(serverStatusHistory.serverId, hostedServers.map(server => server.id)))
+          .orderBy(desc(serverStatusHistory.occurredAt))
+        : [];
+      const historyByServer = new Map<string, typeof history>();
+      for (const event of history) {
+        const events = historyByServer.get(event.serverId) ?? [];
+        events.push(event);
+        historyByServer.set(event.serverId, events);
+      }
+      res.json(hostedServers.map(hostedServer => ({
+        ...hostedServer,
+        statusHistory: historyByServer.get(hostedServer.id) ?? [],
+      })));
     } catch (error) {
       respondWithApiError(res, error, "Failed to load hosted infrastructure");
     }
@@ -6172,16 +6224,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
         approvedAt: employeeAccessRights.approvedAt,
         approvedByUserId: employeeAccessRights.approvedByUserId,
         approvalReason: employeeAccessRights.approvalReason,
+        approvedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS approval_event WHERE approval_event.access_right_id = ${employeeAccessRights.id} AND approval_event.event_type = 'Approved' ORDER BY approval_event.occurred_at DESC LIMIT 1)`,
+        rejectedAt: employeeAccessRights.rejectedAt,
+        rejectionReason: employeeAccessRights.rejectionReason,
+        rejectedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS rejection_event WHERE rejection_event.access_right_id = ${employeeAccessRights.id} AND rejection_event.event_type = 'Rejected' ORDER BY rejection_event.occurred_at DESC LIMIT 1)`,
         provisionedAt: employeeAccessRights.provisionedAt,
         provisionedByUserId: employeeAccessRights.provisionedByUserId,
         provisioningEvidence: employeeAccessRights.provisioningEvidence,
+        provisionedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS provision_event WHERE provision_event.access_right_id = ${employeeAccessRights.id} AND provision_event.event_type = 'Provisioned' ORDER BY provision_event.occurred_at DESC LIMIT 1)`,
         ticketReference: employeeAccessRights.ticketReference,
         sodOverrideReason: employeeAccessRights.sodOverrideReason,
+        sodConflicts: sql<Array<{
+          existingAccessRightId: string;
+          existingSystemName: string;
+          existingTier: string;
+          requestedTier: string;
+          ruleDescription: string;
+        }>>`COALESCE((
+          SELECT request_event.payload -> 'sodConflicts'
+          FROM employee_access_governance_events AS request_event
+          WHERE request_event.access_right_id = ${employeeAccessRights.id}
+            AND request_event.event_type = 'Requested'
+          ORDER BY request_event.occurred_at ASC
+          LIMIT 1
+        ), '[]'::jsonb)`,
         nextReviewAt: employeeAccessRights.nextReviewAt,
         lastCertifiedAt: employeeAccessRights.lastCertifiedAt,
         lastCertifiedByUserId: employeeAccessRights.lastCertifiedByUserId,
+        lastCertifiedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS certify_event WHERE certify_event.access_right_id = ${employeeAccessRights.id} AND certify_event.event_type = 'Certified' ORDER BY certify_event.occurred_at DESC LIMIT 1)`,
         revocationReason: employeeAccessRights.revocationReason,
         revokedAt: employeeAccessRights.revokedAt,
+        revokedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS revoke_event WHERE revoke_event.access_right_id = ${employeeAccessRights.id} AND revoke_event.event_type = 'Revoked' ORDER BY revoke_event.occurred_at DESC LIMIT 1)`,
+        requestedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS request_actor_event WHERE request_actor_event.access_right_id = ${employeeAccessRights.id} AND request_actor_event.event_type = 'Requested' ORDER BY request_actor_event.occurred_at ASC LIMIT 1)`,
         employee: {
           id: employees.id,
           employeeId: employees.employeeId,

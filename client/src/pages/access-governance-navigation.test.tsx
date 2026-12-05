@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import AccessGovernance from "./access-governance";
+import { LanguageProvider } from "@/hooks/use-language";
 
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: { permissions: [] } }) }));
 vi.mock("@/components/layout/header", () => ({ default: () => null }));
@@ -11,14 +12,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   window.history.replaceState({}, "", "/");
+  localStorage.removeItem("assetflow-language");
+  document.documentElement.dir = "ltr";
 });
 
 it("exports every matching row exactly once when started from the second display page", async () => {
   const records = Array.from({ length: 61 }, (_, index) => ({
     id: `grant-${index + 1}`, employeeId: "employee-1", applicationName: `Target ${index + 1}`,
-    accessType: "application", privilegeLevel: "standard_user", grantType: "permanent",
+    accessType: "application", accountUsername: index === 0 ? "amina" : null,
+    privilegeLevel: "standard_user", grantType: index === 0 ? "time_bound" : "permanent",
     businessJustification: "Business access", grantDate: "2026-01-01", expiresAt: null,
     status: "active", expiryState: "active",
+    ...(index === 0 ? {
+      requestedBy: "Amina Requester", requestedAt: "2026-01-02T10:00:00.000Z",
+      sodConflicts: [{
+        existingAccessRightId: "prior-grant-9", existingSystemName: "Payroll",
+        existingTier: "admin_privileged", requestedTier: "standard_user",
+        ruleDescription: "Separate payroll administration duties",
+      }],
+      sodOverrideReason: "Temporary break-glass access with monitoring",
+      approvedBy: "Amina Approver", approvedAt: "2026-01-03T10:00:00.000Z",
+      approvalReason: "Manager approved",
+      provisionedBy: "IT Provisioner", provisionedAt: "2026-01-04T10:00:00.000Z",
+      provisioningEvidence: "=OPENURL", nextReviewAt: "2026-04-04",
+      lastCertifiedBy: "Access Auditor", lastCertifiedAt: "2026-02-01T09:00:00.000Z",
+      revokedBy: "IT Provisioner", revokedAt: "2026-02-02T09:00:00.000Z",
+      revocationReason: "Employee offboarding completed",
+    } : {}),
     employee: { id: "employee-1", firstName: "Amina", lastName: "Admin", status: "active" },
   }));
   const exportPages: number[] = [];
@@ -54,9 +74,61 @@ it("exports every matching row exactly once when started from the second display
     reader.readAsText(exported!);
   });
   expect(csv.trim().split("\r\n")).toHaveLength(62);
+  expect(csv).toContain("\"SoD conflict details\"");
+  expect(csv).toContain("\"Approved by\"");
+  expect(csv).toContain("\"Provisioned by\"");
+  expect(csv).toContain("\"Amina Approver\"");
+  expect(csv).toContain("\"Payroll (admin_privileged) conflicts with standard_user: Separate payroll administration duties [prior-grant-9]\"");
+  expect(csv).toContain("\"'=OPENURL\"");
+  expect(csv).toContain("\"Employee offboarding completed\"");
   for (let index = 1; index <= 61; index += 1) {
     expect(csv.split(`"Target ${index}"`).length - 1).toBe(1);
   }
+  client.clear();
+});
+
+it("exports translated access-audit headers in Arabic RTL", async () => {
+  localStorage.setItem("assetflow-language", "ar");
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith("/api/access-governance?")) {
+      return new Response(JSON.stringify({
+        records: [{
+          id: "arabic-grant", employeeId: "employee-1", applicationName: "نظام الرواتب",
+          accessType: "application", privilegeLevel: "standard_user", grantType: "permanent",
+          businessJustification: "حاجة عمل", grantDate: "2026-01-01", expiresAt: null,
+          status: "active", expiryState: "active", employee: {
+            id: "employee-1", firstName: "أمينة", lastName: "مديرة", status: "active",
+          },
+        }],
+        total: 1, page: 1, pageSize: 20,
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  let exported: Blob | undefined;
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn((blob: Blob) => {
+    exported = blob;
+    return "blob:arabic-governance-export";
+  }) });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, queryFn: async () => [] } } });
+  render(<QueryClientProvider client={client}><LanguageProvider><AccessGovernance /></LanguageProvider></QueryClientProvider>);
+  const page = await screen.findByTestId("access-governance-page");
+  expect(page.getAttribute("dir")).toBe("rtl");
+  fireEvent.click(await screen.findByRole("button", { name: "تصدير CSV" }));
+  await waitFor(() => expect(exported).toBeTruthy());
+  const csv = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = reject;
+    reader.readAsText(exported!);
+  });
+  expect(csv).toContain("\"تفاصيل تعارض فصل المهام\"");
+  expect(csv).toContain("\"معتمد بواسطة\"");
+  expect(csv).toContain("\"منفذ التجهيز التقني\"");
+  expect(csv).toContain("\"سبب إلغاء الوصول\"");
   client.clear();
 });
 

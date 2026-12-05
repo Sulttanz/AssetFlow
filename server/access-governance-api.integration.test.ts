@@ -259,8 +259,23 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       const viewed = await request(auditorId, path);
       expect(viewed.response.status, `${path}: ${JSON.stringify(viewed.data)}`).toBe(200);
     }
+    const auditList = await request(auditorId, "/api/access-governance");
+    const auditRecord = auditList.data.records.find((record: any) => record.id === rightId);
+    expect(auditRecord).toMatchObject({
+      requestedBy: requesterId,
+      approvedBy: approverId,
+      approvalReason: "Manager approved the business need",
+      provisionedBy: provisionerId,
+      provisioningEvidence: "Provisioned in the application and ticket CHG-ACCESS-42",
+    });
+    expect(auditRecord.approvedAt).toBeTruthy();
+    expect(auditRecord.provisionedAt).toBeTruthy();
     const certified = await request(auditorId, `/api/access-governance/${rightId}/certify`, "POST", { reason: "Reviewed the access evidence" });
     expect(certified.response.status, JSON.stringify(certified.data)).toBe(200);
+    const certifiedList = await request(auditorId, "/api/access-governance");
+    const certifiedRecord = certifiedList.data.records.find((record: any) => record.id === rightId);
+    expect(certifiedRecord).toMatchObject({ lastCertifiedBy: auditorId });
+    expect(certifiedRecord.lastCertifiedAt).toBeTruthy();
     const deniedCertification = await request(readOnlyId, `/api/access-governance/${rightId}/certify`, "POST", { reason: "A read-only user cannot certify" });
     expect(deniedCertification.response.status).toBe(403);
     const deniedApproval = await request(provisionerId, `/api/access-governance/${rightId}/approve`, "POST", { reason: "An agent cannot approve" });
@@ -308,6 +323,16 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     });
     expect(overridden.response.status, JSON.stringify(overridden.data)).toBe(201);
     expect(overridden.data.records[0].sodOverrideReason).toBe("Temporary break-glass access with secondary monitoring");
+    const audited = await request(auditorId, "/api/access-governance");
+    const exportedRecord = audited.data.records.find((record: any) => record.id === overridden.data.records[0].id);
+    expect(exportedRecord.sodOverrideReason).toBe("Temporary break-glass access with secondary monitoring");
+    expect(exportedRecord.sodConflicts).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        existingSystemName: `${prefix} application`,
+        existingTier: "standard_user",
+        requestedTier: "admin_privileged",
+      }),
+    ]));
   });
 
   it("preserves existing access table rows while new lifecycle fields use safe defaults", async () => {

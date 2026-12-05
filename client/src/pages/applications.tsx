@@ -36,6 +36,8 @@ type ApplicationRecord = {
   dataClassification: "public" | "internal" | "confidential" | "restricted" | null;
   criticalityRating: "P1" | "P2" | "P3" | "P4";
   criticalityRationale: string | null;
+  rto: string | null;
+  rpo: string | null;
   status: "active" | "inactive" | "retired";
   createdAt: string;
   updatedAt: string;
@@ -44,7 +46,29 @@ type ApplicationRecord = {
 type ListResponse = { data: ApplicationRecord[]; total: number; page: number; pageSize: number };
 type Option = { id: string; value: string; label: string; isActive: boolean };
 type EmployeeOption = { id: string; firstName: string; lastName: string; employeeId?: string; status?: string };
-type HostedServer = { id: string; hostname: string; ipAddress: string | null; purpose: string | null; environment: string; status: string; osPlatform: string; location: string | null };
+type HostedServer = {
+  id: string;
+  hostname: string;
+  ipAddress: string | null;
+  purpose: string | null;
+  environment: string;
+  status: string;
+  osPlatform: string;
+  location: string | null;
+  criticalityRating: string | null;
+  criticalityRationale: string | null;
+  rto: string | null;
+  rpo: string | null;
+  statusHistory: Array<{
+    id: string;
+    previousStatus: string | null;
+    newStatus: string;
+    reasonCategory: string | null;
+    reasonNotes: string;
+    actorSnapshot: string;
+    occurredAt: string;
+  }>;
+};
 type ApplicationFormData = Omit<ApplicationRecord, "id" | "businessOwnerName" | "technicalOwnerName" | "createdAt" | "updatedAt">;
 
 const emptyForm: ApplicationFormData = {
@@ -60,6 +84,8 @@ const emptyForm: ApplicationFormData = {
   dataClassification: null,
   criticalityRating: "P3",
   criticalityRationale: "",
+  rto: "",
+  rpo: "",
   status: "active",
 };
 
@@ -101,6 +127,15 @@ export default function Applications() {
       return response.json();
     },
   });
+  const { data: applicationDetails } = useQuery<ApplicationRecord>({
+    queryKey: ["/api/applications", detailsFor?.id, "detail"],
+    enabled: Boolean(detailsFor),
+    queryFn: async () => {
+      const response = await fetch(`/api/applications/${detailsFor!.id}`, { credentials: "include" });
+      if (!response.ok) throw new Error("Failed to load application details");
+      return response.json();
+    },
+  });
   const { data: categoryOptions = [] } = useQuery<Option[]>({ queryKey: ["/api/dropdowns/options/application_category"] });
   const { data: serverPurposeOptions = [] } = useQuery<Option[]>({ queryKey: ["/api/dropdowns/options/server_purpose"] });
   const { isModuleEnabled } = useModules();
@@ -123,6 +158,8 @@ export default function Applications() {
         vendor: form.vendor?.trim() || null,
         applicationUrl: form.applicationUrl?.trim() || null,
         criticalityRationale: form.criticalityRationale?.trim() || null,
+        rto: form.rto?.trim() || null,
+        rpo: form.rpo?.trim() || null,
         businessOwner: form.businessOwner || null,
         technicalOwner: form.technicalOwner || null,
       };
@@ -161,6 +198,8 @@ export default function Applications() {
       dataClassification: record.dataClassification,
       criticalityRating: record.criticalityRating,
       criticalityRationale: record.criticalityRationale ?? "",
+      rto: record.rto ?? "",
+      rpo: record.rpo ?? "",
       status: record.status,
     });
     setFormOpen(true);
@@ -169,6 +208,9 @@ export default function Applications() {
   const maxPage = Math.max(1, Math.ceil((data?.total ?? 0) / pageSize));
   const rangeStart = data?.total ? (page - 1) * pageSize + 1 : 0;
   const rangeEnd = Math.min(page * pageSize, data?.total ?? 0);
+  const detailRecord = applicationDetails ?? detailsFor;
+  const unavailableHostedServers = hostedServers.filter(server => ["offline", "maintenance", "degraded"].includes(server.status));
+  const criticalApplicationHasUnavailableHost = detailRecord?.criticalityRating === "P1" && unavailableHostedServers.length > 0;
 
   return (
     <div className="space-y-6 p-4 text-start md:p-6" dir={language === "ar" ? "rtl" : "ltr"}>
@@ -199,11 +241,11 @@ export default function Applications() {
           <TableHeader><TableRow>
             <TableHead>{t("Application")}</TableHead><TableHead>{t("Category")}</TableHead><TableHead>{t("Vendor")}</TableHead>
             <TableHead>{t("Business Owner")}</TableHead><TableHead>{t("Technical Owner")}</TableHead><TableHead>{t("Hosting")}</TableHead>
-            <TableHead>{t("Criticality")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead>{t("Updated")}</TableHead><TableHead className="text-end">{t("Actions")}</TableHead>
+            <TableHead>{t("Criticality")}</TableHead><TableHead>{t("RTO / RPO")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead>{t("Updated")}</TableHead><TableHead className="text-end">{t("Actions")}</TableHead>
           </TableRow></TableHeader>
           <TableBody>
-            {isLoading ? <TableRow><TableCell colSpan={10} className="py-12 text-center text-muted-foreground">{t("Loading applications…")}</TableCell></TableRow>
-              : (data?.data ?? []).length === 0 ? <TableRow><TableCell colSpan={10} className="py-12 text-center text-muted-foreground"><Boxes className="mx-auto mb-2 h-5 w-5" />{t("No applications match these filters.")}</TableCell></TableRow>
+            {isLoading ? <TableRow><TableCell colSpan={11} className="py-12 text-center text-muted-foreground">{t("Loading applications…")}</TableCell></TableRow>
+              : (data?.data ?? []).length === 0 ? <TableRow><TableCell colSpan={11} className="py-12 text-center text-muted-foreground"><Boxes className="mx-auto mb-2 h-5 w-5" />{t("No applications match these filters.")}</TableCell></TableRow>
                 : data!.data.map(record => (
                   <TableRow key={record.id}>
                     <TableCell className="font-medium"><div>{record.name}</div>{record.description && <p className="mt-1 max-w-xs truncate text-xs font-normal text-muted-foreground" title={record.description}>{record.description}</p>}</TableCell>
@@ -213,6 +255,7 @@ export default function Applications() {
                     <TableCell>{record.technicalOwnerName || "—"}</TableCell>
                     <TableCell>{t(labelize(record.hostingType))}</TableCell>
                     <TableCell><Badge variant={record.criticalityRating === "P1" ? "destructive" : "outline"}>{record.criticalityRating}</Badge></TableCell>
+                    <TableCell className="min-w-32 whitespace-nowrap text-xs"><span>{t("RTO")}: {record.rto || "—"}</span><br /><span>{t("RPO")}: {record.rpo || "—"}</span></TableCell>
                     <TableCell><Badge variant={record.status === "active" ? "default" : "secondary"}>{t(labelize(record.status))}</Badge></TableCell>
                     <TableCell className="whitespace-nowrap">{formatDateDisplay(record.updatedAt)}</TableCell>
                     <TableCell className="text-right">
@@ -254,6 +297,8 @@ export default function Applications() {
               <div className="space-y-2"><Label>{t("Technical Owner")}</Label><Select value={form.technicalOwner || "unassigned"} onValueChange={value => setForm(current => ({ ...current, technicalOwner: value === "unassigned" ? null : value }))}><SelectTrigger><SelectValue placeholder={t("Select owner")} /></SelectTrigger><SelectContent><SelectItem value="unassigned">{t("Unassigned")}</SelectItem>{employees.filter(employee => employee.status !== "disabled").map(employee => <SelectItem key={employee.id} value={employee.id}>{employee.firstName} {employee.lastName}{employee.employeeId ? ` · ${employee.employeeId}` : ""}</SelectItem>)}</SelectContent></Select></div>
               <div className="space-y-2"><Label>{t("Hosting Type")}</Label><Select value={form.hostingType} onValueChange={value => setForm(current => ({ ...current, hostingType: value as ApplicationFormData["hostingType"] }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="saas">SaaS</SelectItem><SelectItem value="on_prem">{t("On-Prem")}</SelectItem><SelectItem value="hybrid">{t("Hybrid")}</SelectItem></SelectContent></Select></div>
               <div className="space-y-2"><Label>{t("Criticality Rating")}</Label><Select value={form.criticalityRating} onValueChange={value => setForm(current => ({ ...current, criticalityRating: value as ApplicationFormData["criticalityRating"] }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{(["P1", "P2", "P3", "P4"] as const).map((value, index) => <SelectItem key={value} value={value}>{t(["P1 / Critical", "P2 / High", "P3 / Medium", "P4 / Low"][index])}</SelectItem>)}</SelectContent></Select></div>
+              <div className="space-y-2"><Label htmlFor="app-rto">{t("RTO")}</Label><Input id="app-rto" maxLength={120} placeholder={t("Example: 4 hours")} value={form.rto ?? ""} onChange={event => setForm(current => ({ ...current, rto: event.target.value }))} /></div>
+              <div className="space-y-2"><Label htmlFor="app-rpo">{t("RPO")}</Label><Input id="app-rpo" maxLength={120} placeholder={t("Example: 1 hour")} value={form.rpo ?? ""} onChange={event => setForm(current => ({ ...current, rpo: event.target.value }))} /></div>
               <div className="space-y-2 sm:col-span-2"><Label htmlFor="app-url">{t("Application URL / Endpoint")}</Label><Input id="app-url" maxLength={2048} value={form.applicationUrl ?? ""} onChange={event => setForm(current => ({ ...current, applicationUrl: event.target.value }))} placeholder="https://example.com" dir="ltr" /></div>
               <div className="space-y-2"><Label>{t("Authentication / SSO Method")}</Label><Select value={form.authenticationMethod ?? "not_set"} onValueChange={value => setForm(current => ({ ...current, authenticationMethod: value === "not_set" ? null : value as ApplicationFormData["authenticationMethod"] }))}><SelectTrigger><SelectValue placeholder={t("Not specified")} /></SelectTrigger><SelectContent><SelectItem value="not_set">{t("Not specified")}</SelectItem><SelectItem value="ad_ldap">{t("AD / LDAP")}</SelectItem><SelectItem value="entra_saml_sso">{t("Entra ID / SAML / SSO")}</SelectItem><SelectItem value="local_auth">{t("Local Auth")}</SelectItem><SelectItem value="other">{t("Other")}</SelectItem></SelectContent></Select></div>
               <div className="space-y-2"><Label>{t("Data Classification")}</Label><Select value={form.dataClassification ?? "not_set"} onValueChange={value => setForm(current => ({ ...current, dataClassification: value === "not_set" ? null : value as ApplicationFormData["dataClassification"] }))}><SelectTrigger><SelectValue placeholder={t("Not specified")} /></SelectTrigger><SelectContent><SelectItem value="not_set">{t("Not specified")}</SelectItem>{(["public", "internal", "confidential", "restricted"] as const).map(value => <SelectItem key={value} value={value}>{t(labelize(value))}</SelectItem>)}</SelectContent></Select></div>
@@ -268,32 +313,37 @@ export default function Applications() {
       <Dialog open={Boolean(detailsFor)} onOpenChange={open => { if (!open) setDetailsFor(null); }}>
         <DialogContent dir={language === "ar" ? "rtl" : "ltr"} className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader>
-            <DialogTitle>{detailsFor?.name}</DialogTitle>
+            <DialogTitle>{detailRecord?.name}</DialogTitle>
             <DialogDescription>{t("Application profile and its mapped hosted infrastructure.")}</DialogDescription>
           </DialogHeader>
-          {detailsFor && (
-            <Tabs key={detailsFor.id} defaultValue="overview">
+          {detailRecord && (
+            <Tabs key={detailRecord.id} defaultValue="overview">
               <TabsList><TabsTrigger value="overview">{t("Overview")}</TabsTrigger><TabsTrigger value="infrastructure">{t("Hosted Infrastructure")} ({hostedServers.length})</TabsTrigger></TabsList>
               <TabsContent value="overview" className="grid gap-4 pt-4 sm:grid-cols-2">
-                <div className="sm:col-span-2"><p className="text-xs font-medium uppercase text-muted-foreground">{t("Description")}</p><p className="mt-1 whitespace-pre-wrap">{detailsFor.description || "—"}</p></div>
-                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Category")}</p><p className="mt-1">{categoryOptions.find(option => option.value === detailsFor.category)?.label ?? detailsFor.category}</p></div>
-                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Vendor")}</p><p className="mt-1">{detailsFor.vendor || "—"}</p></div>
-                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Business Owner")}</p><p className="mt-1">{detailsFor.businessOwnerName || t("Unassigned")}</p></div>
-                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Technical Owner")}</p><p className="mt-1">{detailsFor.technicalOwnerName || t("Unassigned")}</p></div>
-                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Hosting Type")}</p><p className="mt-1">{t(labelize(detailsFor.hostingType))}</p></div>
-                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Criticality / Status")}</p><p className="mt-1">{detailsFor.criticalityRating} · {t(labelize(detailsFor.status))}</p></div>
-                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Application URL / Endpoint")}</p><p className="mt-1 break-all" dir="ltr">{detailsFor.applicationUrl || "—"}</p></div>
-                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Authentication / SSO Method")}</p><p className="mt-1">{detailsFor.authenticationMethod ? t(({ ad_ldap: "AD / LDAP", entra_saml_sso: "Entra ID / SAML / SSO", local_auth: "Local Auth", other: "Other" } as const)[detailsFor.authenticationMethod]) : "—"}</p></div>
-                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Data Classification")}</p><p className="mt-1">{detailsFor.dataClassification ? t(labelize(detailsFor.dataClassification)) : "—"}</p></div>
-                <div className="sm:col-span-2"><p className="text-xs font-medium uppercase text-muted-foreground">{t("Criticality Rationale / Business Impact")}</p><p className="mt-1 whitespace-pre-wrap">{detailsFor.criticalityRationale || "—"}</p></div>
+                <div className="sm:col-span-2"><p className="text-xs font-medium uppercase text-muted-foreground">{t("Description")}</p><p className="mt-1 whitespace-pre-wrap">{detailRecord.description || "—"}</p></div>
+                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Category")}</p><p className="mt-1">{categoryOptions.find(option => option.value === detailRecord.category)?.label ?? detailRecord.category}</p></div>
+                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Vendor")}</p><p className="mt-1">{detailRecord.vendor || "—"}</p></div>
+                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Business Owner")}</p><p className="mt-1">{detailRecord.businessOwnerName || t("Unassigned")}</p></div>
+                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Technical Owner")}</p><p className="mt-1">{detailRecord.technicalOwnerName || t("Unassigned")}</p></div>
+                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Hosting Type")}</p><p className="mt-1">{t(labelize(detailRecord.hostingType))}</p></div>
+                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Criticality / Status")}</p><p className="mt-1">{t(["P1 / Critical", "P2 / High", "P3 / Medium", "P4 / Low"][Number(detailRecord.criticalityRating.slice(1)) - 1] ?? detailRecord.criticalityRating)} · {t(labelize(detailRecord.status))}</p></div>
+                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("RTO / RPO")}</p><p className="mt-1">{t("RTO")}: {detailRecord.rto || "—"} · {t("RPO")}: {detailRecord.rpo || "—"}</p></div>
+                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Application URL / Endpoint")}</p><p className="mt-1 break-all" dir="ltr">{detailRecord.applicationUrl || "—"}</p></div>
+                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Authentication / SSO Method")}</p><p className="mt-1">{detailRecord.authenticationMethod ? t(({ ad_ldap: "AD / LDAP", entra_saml_sso: "Entra ID / SAML / SSO", local_auth: "Local Auth", other: "Other" } as const)[detailRecord.authenticationMethod]) : "—"}</p></div>
+                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Data Classification")}</p><p className="mt-1">{detailRecord.dataClassification ? t(labelize(detailRecord.dataClassification)) : "—"}</p></div>
+                <div className="sm:col-span-2"><p className="text-xs font-medium uppercase text-muted-foreground">{t("Criticality Rationale / Business Impact")}</p><p className="mt-1 whitespace-pre-wrap">{detailRecord.criticalityRationale || "—"}</p></div>
               </TabsContent>
               <TabsContent value="infrastructure" className="pt-4">
+                {criticalApplicationHasUnavailableHost && <div role="alert" className="mb-4 rounded-md border border-amber-400 bg-amber-50 p-3 text-sm dark:bg-amber-950/30">
+                  <p className="font-semibold">{t("Critical application may be impacted by unavailable infrastructure.")}</p>
+                  <p className="mt-1">{t("Unavailable or degraded hosts:")} {unavailableHostedServers.map(server => `${server.hostname} (${t(labelize(server.status))})`).join(", ")}</p>
+                </div>}
                 <div className="overflow-x-auto rounded-lg border">
                   <Table>
-                    <TableHeader><TableRow><TableHead>{t("Server")}</TableHead><TableHead>{t("Server Purpose")}</TableHead><TableHead>{t("IP Address")}</TableHead><TableHead>{t("Environment")}</TableHead><TableHead>{t("Platform")}</TableHead><TableHead>{t("Status")}</TableHead></TableRow></TableHeader>
+                    <TableHeader><TableRow><TableHead>{t("Server")}</TableHead><TableHead>{t("Server Purpose")}</TableHead><TableHead>{t("IP Address")}</TableHead><TableHead>{t("Environment")}</TableHead><TableHead>{t("Platform")}</TableHead><TableHead>{t("Criticality")}</TableHead><TableHead>{t("RTO / RPO")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead>{t("Status and outage history")}</TableHead></TableRow></TableHeader>
                     <TableBody>
-                      {hostedServersLoading ? <TableRow><TableCell colSpan={6} className="py-8 text-center text-muted-foreground">{t("Loading hosted infrastructure…")}</TableCell></TableRow>
-                        : hostedServers.length === 0 ? <TableRow><TableCell colSpan={6} className="py-8 text-center text-muted-foreground">{t("No servers are linked to this application.")}</TableCell></TableRow>
+                      {hostedServersLoading ? <TableRow><TableCell colSpan={9} className="py-8 text-center text-muted-foreground">{t("Loading hosted infrastructure…")}</TableCell></TableRow>
+                        : hostedServers.length === 0 ? <TableRow><TableCell colSpan={9} className="py-8 text-center text-muted-foreground">{t("No servers are linked to this application.")}</TableCell></TableRow>
                           : hostedServers.map(server => <TableRow key={server.id}>
                             <TableCell className="font-medium">{server.hostname}</TableCell>
                             <TableCell>{server.purpose
@@ -304,7 +354,10 @@ export default function Applications() {
                             <TableCell className="font-mono text-xs">{server.ipAddress || "—"}</TableCell>
                             <TableCell>{labelize(server.environment)}</TableCell>
                             <TableCell>{t(server.osPlatform)}</TableCell>
+                            <TableCell><span>{server.criticalityRating ? t(labelize(server.criticalityRating)) : t("Not assessed")}</span>{server.criticalityRationale && <p className="mt-1 max-w-48 whitespace-pre-wrap text-xs text-muted-foreground">{server.criticalityRationale}</p>}</TableCell>
+                            <TableCell className="min-w-32 whitespace-nowrap text-xs">{t("RTO")}: {server.rto || "—"}<br />{t("RPO")}: {server.rpo || "—"}</TableCell>
                             <TableCell><Badge variant={server.status === "online" ? "default" : "secondary"}>{t(labelize(server.status))}</Badge></TableCell>
+                            <TableCell className="min-w-64 text-xs">{server.statusHistory.length ? <ol className="space-y-2">{server.statusHistory.map(event => <li key={event.id} className="border-s-2 ps-2"><p className="font-medium">{event.previousStatus ? `${t(labelize(event.previousStatus))} → ` : ""}{t(labelize(event.newStatus))} · {formatDateDisplay(event.occurredAt)}</p><p>{event.reasonCategory ? `${t(labelize(event.reasonCategory))}: ` : ""}{event.reasonNotes}</p><p className="text-muted-foreground">{event.actorSnapshot}</p></li>)}</ol> : <span className="text-muted-foreground">{t("No status transitions have been recorded.")}</span>}</TableCell>
                           </TableRow>)}
                     </TableBody>
                   </Table>

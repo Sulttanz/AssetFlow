@@ -3,6 +3,8 @@ import { QueryClient, QueryFunction } from "@tanstack/react-query";
 const nonSessionUnauthorizedPaths = new Set([
   "/api/login",
   "/api/auth/verify-password",
+  // Logout revocation is broadcast explicitly only after a successful response.
+  "/api/logout",
 ]);
 
 const SESSION_REVOCATION_CHANNEL_NAME = "session-revoked";

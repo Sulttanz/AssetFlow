@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
-import { dropdownOptions, userRoles, users } from "@shared/schema";
+import { applicationServerLinks, dropdownOptions, serverStatusHistory, servers, userRoles, users } from "@shared/schema";
 import { getStandardRoleKey } from "@shared/role-catalog";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 
@@ -131,6 +131,8 @@ describe.runIf(integrationEnabled)("Applications Catalog API metadata", () => {
       dataClassification: "confidential",
       criticalityRating: "P1",
       criticalityRationale: "Runs salary payment and regulatory close.",
+      rto: "4 hours",
+      rpo: "30 minutes",
       status: "active",
     });
     expect(create.response.status, JSON.stringify(create.data)).toBe(201);
@@ -140,6 +142,42 @@ describe.runIf(integrationEnabled)("Applications Catalog API metadata", () => {
       authenticationMethod: "entra_saml_sso",
       dataClassification: "confidential",
       criticalityRationale: "Runs salary payment and regulatory close.",
+      rto: "4 hours",
+      rpo: "30 minutes",
+    });
+    const detail = await request(`/api/applications/${create.data.id}`);
+    expect(detail.response.status, JSON.stringify(detail.data)).toBe(200);
+    expect(detail.data).toMatchObject({ rto: "4 hours", rpo: "30 minutes" });
+    const [host] = await db.insert(servers).values({
+      hostname: `${prefix}-offline-host`,
+      osPlatform: "Linux",
+      environment: "production",
+      status: "offline",
+      criticalityRating: "critical",
+      criticalityRationale: "Hosts payroll transactions.",
+      rto: "2 hours",
+      rpo: "15 minutes",
+    }).returning();
+    await db.insert(applicationServerLinks).values({ applicationId: create.data.id, serverId: host.id });
+    await db.insert(serverStatusHistory).values({
+      serverId: host.id,
+      previousStatus: "online",
+      newStatus: "offline",
+      reasonCategory: "incident",
+      reasonNotes: "Storage controller outage",
+      actorUserId: actorId,
+      actorSnapshot: `${prefix}-admin`,
+    });
+    const hostedInfrastructure = await request(`/api/applications/${create.data.id}/servers`);
+    expect(hostedInfrastructure.response.status, JSON.stringify(hostedInfrastructure.data)).toBe(200);
+    expect(hostedInfrastructure.data[0]).toMatchObject({
+      id: host.id,
+      status: "offline",
+      criticalityRating: "critical",
+      criticalityRationale: "Hosts payroll transactions.",
+      rto: "2 hours",
+      rpo: "15 minutes",
+      statusHistory: [expect.objectContaining({ newStatus: "offline", reasonNotes: "Storage controller outage" })],
     });
 
     const legacy = await request("/api/applications", "POST", {
@@ -156,6 +194,8 @@ describe.runIf(integrationEnabled)("Applications Catalog API metadata", () => {
       authenticationMethod: null,
       dataClassification: null,
       criticalityRationale: null,
+      rto: null,
+      rpo: null,
     });
 
     const search = await request(`/api/applications?search=${encodeURIComponent("month-end close")}`);
@@ -171,12 +211,16 @@ describe.runIf(integrationEnabled)("Applications Catalog API metadata", () => {
       description: "Updated application purpose",
       authenticationMethod: "ad_ldap",
       dataClassification: "restricted",
+      rto: "2 hours",
+      rpo: "15 minutes",
     });
     expect(update.response.status, JSON.stringify(update.data)).toBe(200);
     expect(update.data).toMatchObject({
       description: "Updated application purpose",
       authenticationMethod: "ad_ldap",
       dataClassification: "restricted",
+      rto: "2 hours",
+      rpo: "15 minutes",
     });
 
     const invalid = await request(`/api/applications/${create.data.id}`, "PUT", {

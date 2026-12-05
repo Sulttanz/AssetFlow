@@ -359,6 +359,49 @@ it("notifies other tabs only after a manual logout succeeds", async () => {
   unsubscribe();
 });
 
+it("notifies other tabs after an idle logout succeeds", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+  const otherTabClient = new QueryClient();
+  otherTabClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  otherTabClient.setQueryData(["/api/private"], { secret: "other tab data" });
+  const otherTabChannel = new FakeBroadcastChannel("session-revoked");
+  const unsubscribe = subscribeToSessionRevocation(otherTabClient, otherTabChannel);
+  queryClient.setQueryData(["/api/user"], {
+    id: "alice", isActive: true, sessionIdleTimeoutMs: 60_000,
+  });
+  queryClient.setQueryData(["/api/private"], { secret: "current tab data" });
+  vi.stubGlobal("fetch", vi.fn((url: RequestInfo | URL) =>
+    Promise.resolve(response(200, url === "/api/logout" ? undefined : { id: "alice", isActive: true })),
+  ));
+  const install = vi.spyOn(idleTimeout, "installIdleLogout");
+
+  const rendered = render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <div />
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+  const idleLogout = install.mock.calls[0]?.[0];
+  expect(idleLogout).toBeTypeOf("function");
+
+  await act(async () => {
+    idleLogout?.();
+    await flushAsyncWork();
+  });
+
+  await waitFor(() => {
+    expect(otherTabClient.getQueryData(["/api/user"])).toBeNull();
+    expect(otherTabClient.getQueryData(["/api/private"])).toBeUndefined();
+  });
+  expect(FakeBroadcastChannel.instances.flatMap(channel => channel.postedMessages)).toEqual([
+    { type: "session-revoked", userId: "alice" },
+  ]);
+  rendered.unmount();
+  unsubscribe();
+});
+
 it("redirects a protected page when another tab reports a successful logout", async () => {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
@@ -386,6 +429,43 @@ it("redirects a protected page when another tab reports a successful logout", as
     expect(screen.queryByText("private page data")).toBeNull();
     expect(screen.getByText("Sign-in page")).toBeTruthy();
   });
+});
+
+it.each([
+  { name: "a 401 response", fetchResult: () => Promise.resolve(response(401)) },
+  { name: "a failed response", fetchResult: () => Promise.resolve(response(500)) },
+  { name: "a network error", fetchResult: () => Promise.reject(new Error("offline")) },
+])("does not notify other tabs after an idle logout has $name", async ({ fetchResult }) => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+  const otherTabClient = new QueryClient();
+  otherTabClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  otherTabClient.setQueryData(["/api/private"], { secret: "other tab data" });
+  const otherTabChannel = new FakeBroadcastChannel("session-revoked");
+  const unsubscribe = subscribeToSessionRevocation(otherTabClient, otherTabChannel);
+  queryClient.setQueryData(["/api/user"], {
+    id: "alice", isActive: true, sessionIdleTimeoutMs: 60_000,
+  });
+  vi.stubGlobal("fetch", vi.fn(fetchResult));
+  const install = vi.spyOn(idleTimeout, "installIdleLogout");
+
+  const rendered = render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><div /></AuthProvider>
+    </QueryClientProvider>,
+  );
+  const idleLogout = install.mock.calls[0]?.[0];
+  expect(idleLogout).toBeTypeOf("function");
+  rendered.unmount();
+  await act(async () => {
+    idleLogout?.();
+    await flushAsyncWork();
+  });
+
+  expect(FakeBroadcastChannel.instances.flatMap(channel => channel.postedMessages)).toEqual([]);
+  expect(otherTabClient.getQueryData(["/api/user"])).toEqual({ id: "alice", isActive: true });
+  expect(otherTabClient.getQueryData(["/api/private"])).toEqual({ secret: "other tab data" });
+  unsubscribe();
 });
 
 it("does not notify other tabs when a manual logout fails", async () => {
