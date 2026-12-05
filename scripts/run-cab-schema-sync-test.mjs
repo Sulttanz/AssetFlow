@@ -204,6 +204,7 @@ try {
     "--file", path.join(projectRoot, "scripts/fixtures/cab-schema-sync-legacy.sql"),
   ]);
 
+  console.log("Running CAB schema sync PostgreSQL regression tests.");
   const result = await runChild(
     process.execPath,
     [
