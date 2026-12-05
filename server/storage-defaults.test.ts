@@ -174,6 +174,68 @@ describe("explicit insert values and normalization", () => {
     });
   });
 
+  it("preserves omitted and undefined item fields while applying null links and zero values", async () => {
+    const storage = new MemStorage();
+    const original = await storage.createPurchaseOrderItem({
+      purchaseOrderId: "po-update",
+      description: "Original toner",
+      assetType: "other",
+      itemType: "consumable",
+      consumableId: "consumable-update",
+      consumableCategory: "Toner",
+      modelPartNumber: "TONER-1",
+      warehouseLocationId: "warehouse-update",
+      quantity: 2,
+      unitPrice: "25.00",
+      discountType: "percentage",
+      discountValue: "10.00",
+      discountAmount: "5.00",
+      taxRate: "15.0000",
+      taxInclusive: true,
+      totalPrice: "45.00",
+    });
+
+    const updated = await storage.updatePurchaseOrderItem(original.id, {
+      description: "Updated toner",
+      itemType: undefined,
+      quantity: undefined,
+      discountType: undefined,
+      consumableId: null,
+      consumableCategory: null,
+      modelPartNumber: null,
+      warehouseLocationId: null,
+      assetId: null,
+      unitPrice: "0.00",
+      discountValue: "0.00",
+      discountAmount: "0.00",
+      taxRate: "0.0000",
+      taxInclusive: false,
+      totalPrice: "0.00",
+    });
+
+    expect(updated).toMatchObject({
+      id: original.id,
+      purchaseOrderId: original.purchaseOrderId,
+      description: "Updated toner",
+      assetType: "other",
+      itemType: "consumable",
+      consumableId: null,
+      consumableCategory: null,
+      modelPartNumber: null,
+      warehouseLocationId: null,
+      assetId: null,
+      quantity: 2,
+      unitPrice: "0.00",
+      discountType: "percentage",
+      discountValue: "0.00",
+      discountAmount: "0.00",
+      taxRate: "0.0000",
+      taxInclusive: false,
+      totalPrice: "0.00",
+    });
+    expect(await storage.getPurchaseOrderItems("po-update")).toContainEqual(updated);
+  });
+
   it("retains inactive dropdowns and zero display order", async () => {
     const option = await new MemStorage().createDropdownOption({
       category: "status", value: "retired", label: "Retired",

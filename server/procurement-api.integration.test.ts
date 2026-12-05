@@ -8,6 +8,7 @@ import * as s from "@shared/schema";
 import { db, pool } from "./db";
 import { hashPassword } from "./auth";
 import { registerRoutes } from "./routes";
+import { storage } from "./storage";
 
 const url = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL) : null;
 const enabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" &&
@@ -330,6 +331,84 @@ describe.runIf(Boolean(enabled))("Procure-to-Pay HTTP and inventory integrity", 
         await db.delete(s.purchaseOrderItems).where(eq(s.purchaseOrderItems.purchaseOrderId, id));
         await db.delete(s.purchaseOrders).where(eq(s.purchaseOrders.id, id));
       }
+    }
+  });
+
+  it("updates line items consistently when fields are omitted, undefined, null, or zero", async () => {
+    let orderId: string | undefined;
+    let itemId: string | undefined;
+    try {
+      const [order] = await db.insert(s.purchaseOrders).values({
+        poNumber: `PO-LINE-UPDATE-${suffix}`,
+        vendorId,
+        orderDate: "2026-01-01",
+        currency: "SAR",
+        subtotal: "45.00",
+        taxAmount: "0.00",
+        totalAmount: "45.00",
+      }).returning();
+      orderId = order.id;
+      const [item] = await db.insert(s.purchaseOrderItems).values({
+        purchaseOrderId: order.id,
+        description: "Original toner",
+        itemType: "consumable",
+        consumableId: stockId,
+        consumableCategory: "Toner",
+        modelPartNumber: "TONER-1",
+        warehouseLocationId: warehouseId,
+        quantity: 2,
+        unitPrice: "25.00",
+        discountType: "percentage",
+        discountValue: "10.00",
+        discountAmount: "5.00",
+        taxRate: "15.0000",
+        taxInclusive: true,
+        totalPrice: "45.00",
+      }).returning();
+      itemId = item.id;
+      const updated = await storage.updatePurchaseOrderItem(item.id, {
+        description: "Updated toner",
+        itemType: undefined,
+        quantity: undefined,
+        discountType: undefined,
+        consumableId: null,
+        consumableCategory: null,
+        modelPartNumber: null,
+        warehouseLocationId: null,
+        assetId: null,
+        unitPrice: "0.00",
+        discountValue: "0.00",
+        discountAmount: "0.00",
+        taxRate: "0.0000",
+        taxInclusive: false,
+        totalPrice: "0.00",
+      });
+      const [saved] = await db.select().from(s.purchaseOrderItems)
+        .where(eq(s.purchaseOrderItems.id, item.id));
+      expect(updated).toMatchObject({
+        id: item.id,
+        purchaseOrderId: order.id,
+        description: "Updated toner",
+        itemType: "consumable",
+        consumableId: null,
+        consumableCategory: null,
+        modelPartNumber: null,
+        warehouseLocationId: null,
+        assetId: null,
+        quantity: 2,
+        unitPrice: "0.00",
+        discountType: "percentage",
+        discountValue: "0.00",
+        discountAmount: "0.00",
+        taxRate: "0.0000",
+        taxInclusive: false,
+        totalPrice: "0.00",
+      });
+      expect(saved).toMatchObject(updated!);
+      expect(saved.assetType).toBe("other");
+    } finally {
+      if (itemId) await db.delete(s.purchaseOrderItems).where(eq(s.purchaseOrderItems.id, itemId));
+      if (orderId) await db.delete(s.purchaseOrders).where(eq(s.purchaseOrders.id, orderId));
     }
   });
 });

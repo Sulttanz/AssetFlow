@@ -1616,7 +1616,10 @@ export class MemStorage implements IStorage {
   async updatePurchaseOrderItem(id: string, updateData: Partial<InsertPurchaseOrderItem>): Promise<PurchaseOrderItem | undefined> {
     const item = this.purchaseOrderItems.get(id);
     if (!item) return undefined;
-    const updatedItem = { ...item, ...updateData };
+    const definedUpdates = Object.fromEntries(
+      Object.entries(updateData).filter(([, value]) => value !== undefined),
+    ) as Partial<InsertPurchaseOrderItem>;
+    const updatedItem = { ...item, ...definedUpdates };
     this.purchaseOrderItems.set(id, updatedItem);
     return updatedItem;
   }
