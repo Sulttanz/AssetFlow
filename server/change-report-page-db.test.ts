@@ -91,4 +91,77 @@ describe.skipIf(!databaseIntegrationEnabled)("change report page order (PostgreS
       "CHG-000002",
     ]);
   });
+
+  it("limits large report snapshots while preserving the exact filtered total and ordering", async () => {
+    const matchingCount = 5_007;
+    const matchingRows = Array.from({ length: matchingCount }, (_, index) => ({
+      id: `snapshot-match-${String(index + 1).padStart(6, "0")}`,
+      changeNumber: `CHG-SNAPSHOT-MATCH-${String(index + 1).padStart(6, "0")}`,
+      title: `Snapshot-match target ${index + 1}`,
+      type: "normal",
+      status: "completed",
+      risk: "low",
+      scheduledStart: new Date("2026-10-05T12:00:00.000Z"),
+    }));
+    const filteredOutRows = [
+      ...Array.from({ length: 7 }, (_, index) => ({
+        id: `snapshot-wrong-status-${index + 1}`,
+        changeNumber: `CHG-SNAPSHOT-MATCH-STATUS-${String(index + 1).padStart(3, "0")}`,
+        title: `Snapshot-match wrong status ${index + 1}`,
+        type: "normal",
+        status: "draft",
+        risk: "low",
+        scheduledStart: new Date("2026-10-05T12:00:00.000Z"),
+      })),
+      ...Array.from({ length: 5 }, (_, index) => ({
+        id: `snapshot-wrong-type-${index + 1}`,
+        changeNumber: `CHG-SNAPSHOT-MATCH-TYPE-${String(index + 1).padStart(3, "0")}`,
+        title: `Snapshot-match wrong type ${index + 1}`,
+        type: "emergency",
+        status: "completed",
+        risk: "low",
+        scheduledStart: new Date("2026-10-05T12:00:00.000Z"),
+      })),
+      ...Array.from({ length: 4 }, (_, index) => ({
+        id: `snapshot-wrong-risk-${index + 1}`,
+        changeNumber: `CHG-SNAPSHOT-MATCH-RISK-${String(index + 1).padStart(3, "0")}`,
+        title: `Snapshot-match wrong risk ${index + 1}`,
+        type: "normal",
+        status: "completed",
+        risk: "high",
+        scheduledStart: new Date("2026-10-05T12:00:00.000Z"),
+      })),
+      ...Array.from({ length: 3 }, (_, index) => ({
+        id: `snapshot-outside-date-${index + 1}`,
+        changeNumber: `CHG-SNAPSHOT-MATCH-DATE-${String(index + 1).padStart(3, "0")}`,
+        title: `Snapshot-match outside date ${index + 1}`,
+        type: "normal",
+        status: "completed",
+        risk: "low",
+        scheduledStart: new Date("2026-10-06T12:00:00.000Z"),
+      })),
+    ];
+    const allRows = [...matchingRows, ...filteredOutRows];
+    for (let offset = 0; offset < allRows.length; offset += 500) {
+      await db.insert(changes).values(allRows.slice(offset, offset + 500));
+    }
+
+    const result = await storage.getChangeReportMatchingIds({
+      search: "snapshot-match",
+      searchType: true,
+      type: "normal",
+      status: "completed",
+      risk: "low",
+      scheduledStartFrom: new Date("2026-10-05T00:00:00.000Z"),
+      scheduledStartToExclusive: new Date("2026-10-06T00:00:00.000Z"),
+      limit: 5_000,
+    });
+
+    expect(result.total).toBe(matchingCount);
+    expect(result.changeIds).toHaveLength(5_000);
+    expect(result.changeIds[0]).toBe(matchingRows[matchingCount - 1].id);
+    expect(result.changeIds.at(-1)).toBe(matchingRows[7].id);
+    expect(new Set(result.changeIds).size).toBe(5_000);
+    expect(result.changeIds.every(id => id.startsWith("snapshot-match-"))).toBe(true);
+  }, 60_000);
 });
