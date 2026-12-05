@@ -736,6 +736,52 @@ describe("CAB route notifications across signed-in sessions", () => {
     }
   });
 
+  it("preserves the removed-member conflict when a uniqueness fallback finds removed history", async () => {
+    const manager = await login("manager");
+    const alice = await login("alice");
+    const aliceStream = await openStream(alice);
+    const removedApproval: Approval = {
+      id: "approval-removed-alice-unique-conflict",
+      changeId: change.id,
+      approverId: null,
+      originalApproverId: "alice",
+      decision: "pending",
+      removedAt: new Date(),
+      removedById: "manager",
+      decidedAt: null,
+    };
+    approvals.push(removedApproval);
+    store.createChangeApproval.mockRejectedValueOnce(Object.assign(
+      new Error("duplicate key value violates unique constraint"),
+      { code: "23505" },
+    ));
+
+    try {
+      const response = await request(
+        "/api/changes/change-1/approvals",
+        manager,
+        "POST",
+        { approverId: "alice" },
+      );
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        message: "This CAB member was removed from the change and cannot be re-added.",
+        code: "CAB_APPROVER_REMOVED",
+      });
+      expect(approvals).toEqual([removedApproval]);
+      expect(store.createChangeApproval).toHaveBeenCalledTimes(1);
+      expect(store.getAllChangeApprovalRecords).toHaveBeenCalledTimes(1);
+      expect(store.createAuditLog).not.toHaveBeenCalled();
+      expect(aliceStream.count).toBe(0);
+      expect(notify.mock.calls.some(([sql]) => String(sql).includes("pg_notify"))).toBe(false);
+    } finally {
+      aliceStream.abort();
+      await aliceStream.closed;
+      await vi.waitFor(() => expect(cabLeases).toHaveLength(0));
+    }
+  });
+
   it("returns a safe retry message and keeps the CAB assignment active when audit storage fails", async () => {
     const manager = await login("manager");
     const assignment: Approval = {
