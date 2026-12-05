@@ -6625,7 +6625,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
-  it("rolls back a CAB vote when PostgreSQL rejects status recalculation", async () => {
+  it("retries a CAB vote after PostgreSQL rejects status recalculation once", async () => {
     const approverId = randomUUID();
     const changeId = randomUUID();
     const approvalId = randomUUID();
@@ -6690,6 +6690,26 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
       const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
       expect(savedChange).toMatchObject({ status: "submitted", approvedAt: null });
+
+      await setupPool.query(`
+        DROP TRIGGER fail_cab_vote_status_recalculation ON "${schema}".changes
+      `);
+      const retriedVote = await storage.updateChangeApproval(
+        changeId,
+        approvalId,
+        "approved",
+        "Vote succeeded after retry",
+      );
+      expect(retriedVote).toMatchObject({
+        decision: "approved",
+        comments: "Vote succeeded after retry",
+        approverId,
+      });
+      expect(retriedVote?.decidedAt).toBeInstanceOf(Date);
+
+      const [approvedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(approvedChange?.status).toBe("approved");
+      expect(approvedChange?.approvedAt).toBeInstanceOf(Date);
     } finally {
       await setupPool.query(`
         DROP TRIGGER IF EXISTS fail_cab_vote_status_recalculation ON "${schema}".changes
