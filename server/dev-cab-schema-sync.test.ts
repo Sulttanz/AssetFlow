@@ -329,6 +329,104 @@ describe("development SQL migration sync against PostgreSQL", () => {
   );
 
   it.skipIf(!integrationDatabaseUrl)(
+    "explains that concurrent indexes cannot target partitioned parent tables",
+    async () => {
+      const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
+      const suffix = randomUUID().replaceAll("-", "");
+      const schemaName = `cab_partitioned_idx_${suffix}`;
+      const ledgerSchema = `cab_partitioned_ledger_${suffix}`;
+      const quoteIdentifier = (identifier: string) =>
+        `"${identifier.replaceAll('"', '""')}"`;
+      const quotedSchema = quoteIdentifier(schemaName);
+      const quotedLedgerSchema = quoteIdentifier(ledgerSchema);
+      const partitionedTable = `${quotedSchema}.change_approvals`;
+      const ordinaryTable = `${quotedSchema}.ordinary_approvals`;
+      const relationName = `${quotedSchema}."change_approvals"`;
+      const migrationName = "001_partitioned_index.sql";
+      const migrationSql = (tableName: string) => [
+        "-- replit: concurrent-index",
+        "CREATE INDEX IF NOT EXISTS change_approvals_lookup_idx",
+        `  ON ${tableName} (change_id, original_approver_id);`,
+      ].join("\n");
+      const partitionedMigration = migrationSql(partitionedTable);
+      const directory = await createMigrationDirectory({
+        [migrationName]: partitionedMigration,
+      });
+      let client: Awaited<ReturnType<typeof pool.connect>> | undefined;
+
+      try {
+        client = await pool.connect();
+        await client.query(`CREATE SCHEMA ${quotedSchema}`);
+        await client.query(`
+          CREATE TABLE ${partitionedTable} (
+            change_id varchar NOT NULL,
+            original_approver_id varchar NOT NULL
+          ) PARTITION BY HASH (change_id);
+          CREATE TABLE ${quotedSchema}.change_approvals_part_0
+            PARTITION OF ${partitionedTable}
+            FOR VALUES WITH (MODULUS 1, REMAINDER 0);
+          CREATE TABLE ${ordinaryTable} (
+            change_id varchar NOT NULL,
+            original_approver_id varchar NOT NULL
+          );
+        `);
+
+        await expect(
+          applyDevSqlMigrations(client, { directory, ledgerSchema }),
+        ).rejects.toThrow(
+          `Cannot run a concurrent-index migration against partitioned parent ${relationName}: ` +
+          "PostgreSQL does not support CREATE INDEX CONCURRENTLY on partitioned tables. " +
+          "Create matching indexes concurrently on each leaf partition, then create the parent index without CONCURRENTLY.",
+        );
+        const { rows: [unrecordedMigration] } = await client.query(
+          `SELECT migration_name FROM ${quotedLedgerSchema}.sql_migrations
+           WHERE migration_name = $1`,
+          [migrationName],
+        );
+        expect(unrecordedMigration).toBeUndefined();
+        const { rows: partitionedIndexes } = await client.query(
+          `SELECT indexname FROM pg_indexes
+           WHERE schemaname = $1 AND tablename = 'change_approvals'
+             AND indexname = 'change_approvals_lookup_idx'`,
+          [schemaName],
+        );
+        expect(partitionedIndexes).toEqual([]);
+
+        await writeFile(
+          path.join(directory, migrationName),
+          migrationSql(ordinaryTable),
+        );
+        const ordinaryResult = await applyDevSqlMigrations(client, {
+          directory,
+          ledgerSchema,
+        });
+        expect(ordinaryResult).toEqual({
+          applied: [migrationName],
+          alreadyApplied: [],
+          deferred: null,
+        });
+        const { rows: ordinaryIndexes } = await client.query(
+          `SELECT indexname FROM pg_indexes
+           WHERE schemaname = $1 AND tablename = 'ordinary_approvals'
+             AND indexname = 'change_approvals_lookup_idx'`,
+          [schemaName],
+        );
+        expect(ordinaryIndexes).toEqual([
+          { indexname: "change_approvals_lookup_idx" },
+        ]);
+      } finally {
+        if (client) {
+          await client.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`).catch(() => {});
+          await client.query(`DROP SCHEMA IF EXISTS ${quotedLedgerSchema} CASCADE`).catch(() => {});
+          client.release();
+        }
+        await pool.end();
+      }
+    },
+    60_000,
+  );
+
+  it.skipIf(!integrationDatabaseUrl)(
     "resolves quoted schema and table names exactly for concurrent index migrations",
     async () => {
       const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });

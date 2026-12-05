@@ -354,6 +354,7 @@ async function prepareConcurrentIndexRetry(client, definition) {
   const { rows: [existing] } = await client.query(`
     SELECT table_namespace.nspname AS schema_name,
       indexed_table.relname AS table_name,
+      table_class.relkind AS target_relkind,
       index_class.relkind,
       index_info.indisvalid,
       index_info.indisready,
@@ -378,7 +379,15 @@ async function prepareConcurrentIndexRetry(client, definition) {
     WHERE table_class.oid = to_regclass($2)
   `, [definition.indexName, definition.relationName]);
 
-  if (!existing || existing.relkind == null) return true;
+  if (!existing) return true;
+  if (existing.target_relkind === "p") {
+    throw new Error(
+      `Cannot run a concurrent-index migration against partitioned parent ${definition.relationName}: ` +
+      "PostgreSQL does not support CREATE INDEX CONCURRENTLY on partitioned tables. " +
+      "Create matching indexes concurrently on each leaf partition, then create the parent index without CONCURRENTLY.",
+    );
+  }
+  if (existing.relkind == null) return true;
 
   const matchesIndexShape =
     existing.relkind === "i" &&
