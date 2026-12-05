@@ -1574,7 +1574,10 @@ describe("change report page", () => {
     const pageTwoRequest = new Promise<void>((resolve) => {
       pageTwoRequested = resolve;
     });
-    exportPageTwoGate = new Promise<void>(() => {});
+    let releasePageTwo!: () => void;
+    exportPageTwoGate = new Promise<void>(resolve => {
+      releasePageTwo = resolve;
+    });
     onExportPageTwoRequest = pageTwoRequested;
 
     render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
@@ -1588,6 +1591,11 @@ describe("change report page", () => {
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel export" })).toBeNull();
+    await act(async () => {
+      releasePageTwo();
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(`${exportType} report is ready.`)).toBeNull();
     expect(exportToExcel).not.toHaveBeenCalled();
     expect(exportToPDF).not.toHaveBeenCalled();
     expect(printMock).not.toHaveBeenCalled();
@@ -1602,6 +1610,36 @@ describe("change report page", () => {
       if (exportType === "PDF") expect(exportToPDF).toHaveBeenCalledOnce();
       if (exportType === "Print") expect(printMock).toHaveBeenCalledOnce();
     });
+  });
+
+  it.each(["Excel", "PDF"])("does not offer cancellation while the %s file is being created", async exportType => {
+    const user = userEvent.setup();
+    let finishExcelGeneration!: () => void;
+    if (exportType === "Excel") {
+      vi.mocked(exportToExcel).mockImplementationOnce(() => new Promise<void>(resolve => {
+        finishExcelGeneration = resolve;
+      }));
+    } else {
+      vi.mocked(exportToPDF).mockImplementationOnce(() => {
+        expect(screen.queryByRole("button", { name: "Cancel export" })).toBeNull();
+        expect(screen.getByRole("status").textContent).toContain("cancellation is unavailable");
+      });
+    }
+
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: exportType }));
+
+    if (exportType === "Excel") {
+      expect(await screen.findByText(/Excel report: creating the file/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Cancel export" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Excel" }).hasAttribute("disabled")).toBe(true);
+      expect(exportToExcel).toHaveBeenCalledOnce();
+      finishExcelGeneration();
+    }
+
+    expect(await screen.findByText(`${exportType} report is ready.`)).toBeTruthy();
+    if (exportType === "PDF") expect(exportToPDF).toHaveBeenCalledOnce();
   });
 
   it.each(["Excel", "PDF", "Print"])("retries %s with the original filters after controls change", async (exportType) => {
@@ -1811,6 +1849,10 @@ describe("change report page", () => {
       approvals: [],
       removedApprovals: [],
     }));
+    let finishServerGeneration!: (count: number) => void;
+    vi.mocked(exportLargeChangeReport).mockImplementationOnce(() => new Promise<number>(resolve => {
+      finishServerGeneration = resolve;
+    }));
     const user = userEvent.setup();
     render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
     expect(await screen.findByText("Large report change 1")).toBeTruthy();
@@ -1818,10 +1860,16 @@ describe("change report page", () => {
     await user.click(screen.getByRole("button", { name: exportType }));
 
     await waitFor(() => expect(exportLargeChangeReport).toHaveBeenCalledOnce());
+    expect(screen.getByRole("status").textContent).toContain("generating a file on the server");
+    expect(screen.queryByRole("button", { name: "Cancel export" })).toBeNull();
+    expect(screen.queryByText(exportType === "Print"
+      ? "Print copy opened in a new tab."
+      : `${exportType} report is ready.`)).toBeNull();
+    expect(vi.mocked(exportLargeChangeReport).mock.calls[0][0]).toBe(exportType);
+    finishServerGeneration(CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD + 1);
     expect(await screen.findByText(exportType === "Print"
       ? "Print copy opened in a new tab."
       : `${exportType} report is ready.`)).toBeTruthy();
-    expect(vi.mocked(exportLargeChangeReport).mock.calls[0][0]).toBe(exportType);
     expect(vi.mocked(exportLargeChangeReport).mock.calls[0][1]).toEqual({
       search: "",
       status: "all",

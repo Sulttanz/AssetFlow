@@ -141,7 +141,7 @@ interface ExportStatus {
   loaded: number;
   total: number;
   batch: number;
-  phase: "loading" | "printing" | "ready" | "error";
+  phase: "loading" | "generating" | "printing" | "ready" | "error";
   error?: string;
   serverGenerated?: boolean;
 }
@@ -208,6 +208,7 @@ export default function ChangesReport() {
   const [layoutError, setLayoutError] = useState("");
   const exportInProgress = useRef(false);
   const exportController = useRef<AbortController | null>(null);
+  const exportCancelable = useRef(false);
   const retryRequest = useRef<ExportRequest | null>(null);
   const printRef = useRef<HTMLDivElement>(null);
   const layoutQueryKey = ["/api/reports/changes/layouts", user?.id];
@@ -488,6 +489,7 @@ export default function ChangesReport() {
     onPrintError: (_location, error) => {
       exportInProgress.current = false;
       exportController.current = null;
+      exportCancelable.current = false;
       setPrintChanges(null);
       setPrintFilters([]);
       setExportStatus((current) => current ? {
@@ -501,6 +503,7 @@ export default function ChangesReport() {
       setPrintFilters([]);
       setExportStatus(null);
       exportInProgress.current = false;
+      exportCancelable.current = false;
     },
   });
   const records = report?.changes ?? [];
@@ -591,6 +594,7 @@ export default function ChangesReport() {
   const startExport = async (request: ExportRequest) => {
     if (exportInProgress.current) return;
     exportInProgress.current = true;
+    exportCancelable.current = true;
     const controller = new AbortController();
     exportController.current = controller;
     retryRequest.current = request;
@@ -617,12 +621,14 @@ export default function ChangesReport() {
         }, controller.signal);
 
       if (exportChanges === null) {
+        if (controller.signal.aborted || exportController.current !== controller) return;
+        exportCancelable.current = false;
         setExportStatus({
           action: request.action,
           loaded: 0,
           total: request.matchingTotal,
           batch: 0,
-          phase: "loading",
+          phase: "generating",
           serverGenerated: true,
         });
         const exportedCount = await exportLargeChangeReport(
@@ -631,7 +637,7 @@ export default function ChangesReport() {
           request.fieldKeys,
           controller.signal,
         );
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || exportController.current !== controller) return;
         setExportStatus({
           action: request.action,
           loaded: exportedCount,
@@ -646,6 +652,8 @@ export default function ChangesReport() {
       }
 
       if (request.action === "Print") {
+        if (controller.signal.aborted || exportController.current !== controller) return;
+        exportCancelable.current = false;
         exportController.current = null;
         setExportStatus((current) => current ? { ...current, phase: "printing" } : null);
         setPrintFieldKeys(request.fieldKeys);
@@ -653,6 +661,18 @@ export default function ChangesReport() {
         setPrintChanges(exportChanges);
         return;
       }
+
+      if (controller.signal.aborted || exportController.current !== controller) return;
+      exportCancelable.current = false;
+      setExportStatus({
+        action: request.action,
+        loaded: exportChanges.length,
+        total: exportChanges.length,
+        batch: Math.ceil(exportChanges.length / 100),
+        phase: "generating",
+      });
+      await new Promise<void>(resolve => window.setTimeout(resolve, 0));
+      if (controller.signal.aborted || exportController.current !== controller) return;
 
       if (request.action === "Excel") {
         const columns = request.fieldKeys.map(key => {
@@ -679,6 +699,7 @@ export default function ChangesReport() {
           pdfLayout.tableOptions,
         );
       }
+      if (controller.signal.aborted || exportController.current !== controller) return;
       setExportStatus({
         action: request.action,
         loaded: exportChanges.length,
@@ -688,6 +709,7 @@ export default function ChangesReport() {
       });
       exportController.current = null;
       exportInProgress.current = false;
+      exportCancelable.current = false;
     } catch (error) {
       if (controller.signal.aborted) {
         if (exportController.current === controller) {
@@ -696,6 +718,7 @@ export default function ChangesReport() {
           setPrintChanges(null);
           setPrintFilters([]);
           exportInProgress.current = false;
+          exportCancelable.current = false;
         }
         return;
       }
@@ -707,12 +730,14 @@ export default function ChangesReport() {
       } : null);
       exportController.current = null;
       exportInProgress.current = false;
+      exportCancelable.current = false;
     }
   };
 
   const cancelExport = () => {
     const controller = exportController.current;
-    if (!controller) return;
+    if (!controller || !exportCancelable.current) return;
+    exportCancelable.current = false;
     exportController.current = null;
     controller.abort();
     setExportStatus(null);
@@ -771,7 +796,9 @@ export default function ChangesReport() {
   const handleExportExcel = () => startCurrentExport("Excel");
   const handleExportPDF = () => startCurrentExport("PDF");
   const handlePrintAll = () => startCurrentExport("Print");
-  const exportIsActive = exportStatus?.phase === "loading" || exportStatus?.phase === "printing";
+  const exportIsActive = exportStatus?.phase === "loading"
+    || exportStatus?.phase === "generating"
+    || exportStatus?.phase === "printing";
 
   return (
     <div className="flex flex-col min-h-screen">
@@ -1078,16 +1105,20 @@ export default function ChangesReport() {
                   <p>
                     {exportStatus.serverGenerated
                       ? `${exportStatus.action} report: generating a file on the server for ${exportStatus.total.toLocaleString()} matching changes.`
+                      : exportStatus.phase === "generating"
+                      ? `${exportStatus.action} report: creating the file; cancellation is unavailable during this step.`
                       : exportStatus.phase === "printing"
                       ? `Print report loaded ${exportStatus.loaded} of ${exportStatus.total} matching changes. Opening print dialog…`
                       : `${exportStatus.action} report: loaded ${exportStatus.loaded} of ${exportStatus.total} matching changes (batch ${exportStatus.batch} of ${Math.max(1, Math.ceil(exportStatus.total / 100))}).`}
                   </p>
-                  <progress
-                    className="mt-2 block h-2 w-full"
-                    value={exportStatus.serverGenerated ? undefined : exportStatus.loaded}
-                    max={Math.max(exportStatus.total, 1)}
-                    aria-label={`${exportStatus.action} report loading progress`}
-                  />
+                  {exportStatus.phase !== "generating" && (
+                    <progress
+                      className="mt-2 block h-2 w-full"
+                      value={exportStatus.serverGenerated ? undefined : exportStatus.loaded}
+                      max={Math.max(exportStatus.total, 1)}
+                      aria-label={`${exportStatus.action} report loading progress`}
+                    />
+                  )}
                   {exportStatus.phase === "loading" && (
                     <Button className="mt-3" variant="outline" size="sm" onClick={cancelExport}>
                       Cancel export
