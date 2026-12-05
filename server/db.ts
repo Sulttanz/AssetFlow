@@ -43,7 +43,10 @@ if (databaseDriver === "pg") {
   activePool = pool;
   activeDatabase = drizzlePg(pool, { schema });
 } else {
-  const pool = new NeonPool({ connectionString });
+  const pool = new NeonPool({
+    connectionString,
+    max: DATABASE_POOL_MAX,
+  });
   activePool = pool;
   activeDatabase = drizzleNeon({ client: pool, schema }) as unknown as ReturnType<typeof drizzlePg>;
 }
