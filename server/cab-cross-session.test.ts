@@ -521,9 +521,13 @@ describe("CAB route notifications across signed-in sessions", () => {
     ]);
   });
 
-  async function openStream(cookie: string) {
+  async function openStream(
+    cookie: string,
+    endpoint = "/api/changes/events",
+    eventName = "cab-change",
+  ) {
     const controller = new AbortController();
-    const response = await fetch(`${baseUrl}/api/changes/events`, {
+    const response = await fetch(`${baseUrl}${endpoint}`, {
       headers: { cookie }, signal: controller.signal,
     });
     expect(response.status).toBe(200);
@@ -544,7 +548,7 @@ describe("CAB route notifications across signed-in sessions", () => {
           while ((boundary = pending.indexOf("\n\n")) !== -1) {
             const event = pending.slice(0, boundary);
             pending = pending.slice(boundary + 2);
-            if (event.startsWith("event: cab-change\n")) {
+            if (event.startsWith(`event: ${eventName}\n`)) {
               signals++;
               wake?.();
             }
@@ -600,6 +604,41 @@ describe("CAB route notifications across signed-in sessions", () => {
 
     leaseQuery.mockImplementation(normalLeaseQuery);
     const recoveredStream = await openStream(cookie);
+    try {
+      expect(cabLeases).toHaveLength(1);
+    } finally {
+      recoveredStream.abort();
+      await recoveredStream.closed;
+    }
+    await vi.waitFor(() => expect(cabLeases).toHaveLength(0));
+  });
+
+  it("returns a retryable error for module-settings events and admits a later request", async () => {
+    const cookie = await login("alice");
+    const normalLeaseQuery = leaseQuery.getMockImplementation()!;
+    leaseQuery.mockImplementation(async (sql: string, parameters: any[] = []) => {
+      const statement = sql.replace(/\s+/g, " ").trim();
+      if (statement.startsWith("SELECT pg_advisory_xact_lock")) {
+        throw new Error("Temporary CAB lease database failure");
+      }
+      return normalLeaseQuery(sql, parameters);
+    });
+
+    const failedResponse = await request("/api/module-settings/events", cookie);
+    expect(failedResponse.status).toBe(503);
+    expect(failedResponse.headers.get("content-type")).not.toContain("text/event-stream");
+    expect(failedResponse.headers.get("cache-control")).toBeNull();
+    expect(await failedResponse.json()).toMatchObject({
+      message: "CAB alert connections are temporarily unavailable",
+    });
+    expect(cabLeases).toHaveLength(0);
+
+    leaseQuery.mockImplementation(normalLeaseQuery);
+    const recoveredStream = await openStream(
+      cookie,
+      "/api/module-settings/events",
+      "itsm-enabled",
+    );
     try {
       expect(cabLeases).toHaveLength(1);
     } finally {
@@ -916,7 +955,7 @@ describe("CAB route notifications across signed-in sessions", () => {
     const activeStreams: Awaited<ReturnType<typeof openStream>>[] = [];
     try {
       const cookies = await Promise.all(Array.from({ length: 6 }, () => login("manager")));
-      activeStreams.push(...await Promise.all(cookies.map(openStream)));
+      activeStreams.push(...await Promise.all(cookies.map(cookie => openStream(cookie))));
       expect(cabLeases).toHaveLength(6);
 
       const failedLease = cabLeases[0];
@@ -953,7 +992,7 @@ describe("CAB route notifications across signed-in sessions", () => {
     const cookies = await Promise.all(Array.from({ length: 6 }, () => login("manager")));
     const [firstTab, secondTab, ...others] = await Promise.all([
       openStream(cookies[0]), openStream(cookies[0]),
-      ...cookies.slice(1, 5).map(openStream),
+      ...cookies.slice(1, 5).map(cookie => openStream(cookie)),
     ]);
     const denied = await request("/api/changes/events", cookies[5]);
     expect(denied.status).toBe(429);

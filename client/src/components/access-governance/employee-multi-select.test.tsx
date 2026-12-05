@@ -68,7 +68,7 @@ describe("EmployeeMultiSelect", () => {
   it("renders no more than 50 matches and prevents selections beyond 25", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
-    const selectedIds = employees.slice(0, 25).map(employee => employee.id);
+    const selectedIds = employees.slice(0, 25).map(employee => employee.id).filter((id): id is string => typeof id === "string");
     render(
       <EmployeeMultiSelect
         employees={employees}

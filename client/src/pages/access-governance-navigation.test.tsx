@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -289,5 +289,89 @@ it("keeps elapsed active grants visible when navigating from an expired-access d
   expect(await screen.findByText("Finance ERP")).toBeTruthy();
   expect(screen.getByText("Amina Admin")).toBeTruthy();
   expect(requests.some(url => url.includes("status=expiry_review") && url.includes("search=Finance+ERP"))).toBe(true);
+  client.clear();
+});
+
+it("selects multiple employees in the request modal and keeps IDs safe for SoD checks", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  const employees = [
+    {
+      id: 101,
+      employeeId: "EMP-101",
+      firstName: "Amina",
+      lastName: "Khan",
+      email: null,
+      department: null,
+      status: "active",
+    },
+    {
+      id: "employee-2",
+      employeeId: null,
+      firstName: "Omar",
+      lastName: "Saleh",
+      email: "omar@example.test",
+      department: "Finance",
+      status: "active",
+    },
+  ];
+  const sodCheckRequests: Array<{ employeeIds: unknown[] }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith("/api/access-governance/sod-check")) {
+      sodCheckRequests.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ conflicts: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({
+      records: [],
+      total: 0,
+      page: 1,
+      pageSize: 20,
+      expirySummary: { expiring: 0, expired: 0, pendingApproval: 0, pendingProvisioning: 0, reviewDue: 0 },
+      approvalPolicy: { requireAccessApproval: true, allowSelfApproval: false },
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  const client = new QueryClient({ defaultOptions: {
+    queries: { retry: false, gcTime: 0, staleTime: Infinity, queryFn: async () => [] },
+  } });
+  client.setQueryData(["/api/employees"], employees);
+  client.setQueryData(["/api/access-governance/catalog"], [{
+    key: "application:app-1",
+    id: "app-1",
+    name: "Finance ERP",
+    label: "Finance ERP",
+    accessType: "application",
+    source: "application",
+    criticalSystem: false,
+  }]);
+  client.setQueryData(["/api/access-governance/sod-rules"], []);
+  client.setQueryData(["/api/access-governance/revocation-checklist"], []);
+  client.setQueryData(["/api/access-governance/approval-policy"], {
+    requireAccessApproval: true,
+    allowSelfApproval: false,
+  });
+
+  render(<QueryClientProvider client={client}><AccessGovernance /></QueryClientProvider>);
+  await user.click(await screen.findByRole("button", { name: "Request access" }));
+  expect(await screen.findByRole("dialog", { name: "Request employee access" })).toBeTruthy();
+
+  await user.click(screen.getByRole("combobox", { name: "Choose employees" }));
+  await user.click(await screen.findByRole("option", { name: /Amina Khan/ }));
+  await user.click(await screen.findByRole("option", { name: /Omar Saleh/ }));
+
+  const chipList = screen.getByRole("list", { name: "Selected employees" });
+  expect(within(chipList).getByText("Amina Khan")).toBeTruthy();
+  expect(within(chipList).getByText("Omar Saleh")).toBeTruthy();
+  expect(screen.getByText("2/25")).toBeTruthy();
+  await waitFor(() => {
+    expect(sodCheckRequests.at(-1)?.employeeIds).toEqual(["101", "employee-2"]);
+  });
   client.clear();
 });
