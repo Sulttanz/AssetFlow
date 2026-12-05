@@ -23,6 +23,7 @@ import {
   getChangeReportExportField,
   getChangeReportExportValue,
   getSavedChangeReportExportFieldKeys,
+  subscribeToChangeReportExportFieldKeys,
   saveChangeReportExportFieldKeys,
   exportToExcel,
   exportToPDF,
@@ -380,6 +381,15 @@ export default function ChangesReport() {
     setExportFieldPreference(current => current.userId === user?.id
       ? current
       : { userId: user?.id, fieldKeys: getSavedChangeReportExportFieldKeys(user?.id) });
+  }, [user?.id]);
+
+  useEffect(() => {
+    const userId = user?.id;
+    return subscribeToChangeReportExportFieldKeys(userId, fieldKeys => {
+      setExportFieldPreference(current => userId && current.userId === userId
+        ? { userId, fieldKeys }
+        : current);
+    });
   }, [user?.id]);
 
   useEffect(() => {

@@ -992,6 +992,42 @@ describe("change report page", () => {
     returningViewer.unmount();
   });
 
+  it("adopts export field changes from the same viewer and ignores other viewers", async () => {
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: /Choose export fields/ }));
+
+    const savedForViewerOne = JSON.stringify(["title", "changeNumber"]);
+    window.localStorage.setItem("change-report-export-fields:viewer-1", savedForViewerOne);
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: "change-report-export-fields:viewer-1",
+        newValue: savedForViewerOne,
+        storageArea: window.localStorage,
+      }));
+    });
+
+    await waitFor(() => {
+      expect((screen.getByRole("checkbox", { name: "Title" }) as HTMLButtonElement).getAttribute("data-state")).toBe("checked");
+      expect((screen.getByRole("checkbox", { name: "Assigned To" }) as HTMLButtonElement).getAttribute("data-state")).toBe("unchecked");
+    });
+
+    const savedForViewerTwo = JSON.stringify(["status"]);
+    window.localStorage.setItem("change-report-export-fields:viewer-2", savedForViewerTwo);
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: "change-report-export-fields:viewer-2",
+        newValue: savedForViewerTwo,
+        storageArea: window.localStorage,
+      }));
+    });
+
+    expect((screen.getByRole("checkbox", { name: "Title" }) as HTMLButtonElement).getAttribute("data-state")).toBe("checked");
+    expect((screen.getByRole("checkbox", { name: "Status" }) as HTMLButtonElement).getAttribute("data-state")).toBe("unchecked");
+    expect(window.localStorage.getItem("change-report-export-fields:viewer-1")).toBe(savedForViewerOne);
+    expect(window.localStorage.getItem("change-report-export-fields:viewer-2")).toBe(savedForViewerTwo);
+  });
+
   it("saves a named field order and reuses it for Excel, PDF, and print", async () => {
     const user = userEvent.setup();
     window.localStorage.setItem(
