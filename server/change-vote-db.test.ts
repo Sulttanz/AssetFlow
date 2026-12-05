@@ -6310,7 +6310,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
-  it("allows only one of two concurrent requests to assign the same CAB member", async () => {
+  it("allows only one concurrent CAB assignment across separate app instances", async () => {
     const managerIds = [randomUUID(), randomUUID()];
     const approverId = randomUUID();
     const changeId = randomUUID();
@@ -6327,6 +6327,18 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       status: "submitted",
     });
 
+    const secondApp = express();
+    secondApp.set("trust proxy", 1);
+    secondApp.use(express.json());
+    const secondServer = await (await import("./routes")).registerRoutes(secondApp);
+    await new Promise<void>(resolve => secondServer.listen(0, "127.0.0.1", resolve));
+    const secondAddress = secondServer.address();
+    if (!secondAddress || typeof secondAddress === "string") {
+      await new Promise<void>(resolve => secondServer.close(() => resolve()));
+      throw new Error("Expected a TCP listener for the second CAB app instance");
+    }
+    const secondBaseUrl = `http://127.0.0.1:${secondAddress.port}`;
+
     let arrivals = 0;
     let releaseAssignments!: () => void;
     const bothArrived = new Promise<void>(resolve => { releaseAssignments = resolve; });
@@ -6338,15 +6350,19 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     });
     const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
     const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const publishSpy = vi.spyOn(appPool, "query");
 
     try {
-      const responses = await Promise.all(managerIds.map(managerId =>
-        fetch(`${baseUrl}/api/changes/${changeId}/approvals`, {
+      const request = (url: string, managerId: string) =>
+        fetch(`${url}/api/changes/${changeId}/approvals`, {
           method: "POST",
           headers: { "content-type": "application/json", "x-test-user": managerId },
           body: JSON.stringify({ approverId }),
-        }),
-      ));
+        });
+      const responses = await Promise.all([
+        request(baseUrl, managerIds[0]),
+        request(secondBaseUrl, managerIds[1]),
+      ]);
       expect(arrivals).toBe(2);
       expect(responses.map(response => response.status).sort()).toEqual([201, 409]);
 
@@ -6357,10 +6373,15 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       const saved = await db.select().from(changeApprovals).where(eq(changeApprovals.changeId, changeId));
       expect(saved).toHaveLength(1);
       expect(saved[0].originalApproverId).toBe(approverId);
+      expect(publishSpy.mock.calls.filter(([query]) => String(query).includes("pg_notify($1, $2)"))).toHaveLength(1);
     } finally {
       assignmentSpy.mockRestore();
       permissionSpy.mockRestore();
       auditSpy.mockRestore();
+      publishSpy.mockRestore();
+      await new Promise<void>((resolve, reject) =>
+        secondServer.close(error => error ? reject(error) : resolve()),
+      );
     }
   }, 15_000);
 
