@@ -364,6 +364,78 @@ it("notifies other tabs only after a manual logout succeeds", async () => {
   unsubscribe();
 });
 
+it("notifies other tabs through storage after a successful manual logout without BroadcastChannel", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("BroadcastChannel", undefined);
+  const otherTabClient = new QueryClient();
+  otherTabClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  otherTabClient.setQueryData(["/api/private"], { secret: "other tab data" });
+  const unsubscribe = subscribeToSessionRevocation(otherTabClient);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "current tab data" });
+  vi.stubGlobal("fetch", vi.fn((url: RequestInfo | URL) =>
+    Promise.resolve(response(url === "/api/logout" ? 200 : 401)),
+  ));
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><LogoutButton /></AuthProvider>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+
+  await waitFor(() => {
+    expect(window.localStorage.getItem("assetflow:session-revoked")).toMatch(/^revoked:[a-z0-9]+:[a-z0-9]+$/);
+    expect(queryClient.getQueryData(["/api/user"])).toBeNull();
+    expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+  });
+  const marker = window.localStorage.getItem("assetflow:session-revoked");
+  expect(FakeBroadcastChannel.instances).toHaveLength(0);
+  expect(otherTabClient.getQueryData(["/api/user"])).toEqual({ id: "alice", isActive: true });
+
+  act(() => {
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "assetflow:session-revoked",
+      newValue: marker,
+    }));
+  });
+  expect(otherTabClient.getQueryData(["/api/user"])).toBeNull();
+  expect(otherTabClient.getQueryData(["/api/private"])).toBeUndefined();
+
+  unsubscribe();
+});
+
+it("does not signal other tabs through storage when a manual logout fails", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("BroadcastChannel", undefined);
+  const otherTabClient = new QueryClient();
+  otherTabClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  otherTabClient.setQueryData(["/api/private"], { secret: "other tab data" });
+  const unsubscribe = subscribeToSessionRevocation(otherTabClient);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "current tab data" });
+  const failedLogout = vi.fn().mockResolvedValue(response(500));
+  vi.stubGlobal("fetch", failedLogout);
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><LogoutButton /></AuthProvider>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+  await waitFor(() => expect(failedLogout).toHaveBeenCalledWith("/api/logout", expect.objectContaining({ method: "POST" })));
+  await flushAsyncWork();
+
+  expect(window.localStorage.getItem("assetflow:session-revoked")).toBeNull();
+  expect(FakeBroadcastChannel.instances).toHaveLength(0);
+  expect(queryClient.getQueryData(["/api/user"])).toEqual({ id: "alice", isActive: true });
+  expect(queryClient.getQueryData(["/api/private"])).toEqual({ secret: "current tab data" });
+  expect(otherTabClient.getQueryData(["/api/user"])).toEqual({ id: "alice", isActive: true });
+  expect(otherTabClient.getQueryData(["/api/private"])).toEqual({ secret: "other tab data" });
+
+  unsubscribe();
+});
+
 it("notifies only the displaced account's tabs after a login succeeds", async () => {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
