@@ -194,6 +194,17 @@ describe("on-prem startup migrations", () => {
     expect(migration).toMatch(/CREATE SEQUENCE IF NOT EXISTS change_number_seq/i);
     expect(migration).toMatch(/max\(substring\(change_number FROM '\^CHG-/i);
     expect(migration).toMatch(/ALTER TABLE changes ALTER COLUMN change_number SET DEFAULT/i);
+    for (const unsafe of [
+      migration.replace("GREATEST(", "LEAST("),
+      migration.replace("SET DEFAULT", "SET NOT NULL"),
+      `${migration}\nDELETE FROM changes;`,
+    ]) {
+      expect(() => assertAdditiveMigration(unsafe, "20270105_change_number_sequence.sql")).toThrow();
+    }
+    const alignment = await readFile("migrations/onprem/20270106_change_number_sequence_alignment.sql", "utf8");
+    expect(() => assertAdditiveMigration(alignment, "20270106_change_number_sequence_alignment.sql")).not.toThrow();
+    expect(() => assertAdditiveMigration(alignment.replace("GREATEST(", "LEAST("),
+      "20270106_change_number_sequence_alignment.sql")).toThrow();
   });
 
   it("reports a blocked migration with a credential-safe startup failure signal", async () => {

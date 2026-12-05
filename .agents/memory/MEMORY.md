@@ -76,3 +76,4 @@
 - [Access governance evidence](access-governance-evidence-policy.md) — preserve historical grants and immutable lifecycle evidence; approval alone never activates new access.
 - [Infrastructure record retention](infrastructure-record-retention.md) — preserve existing CMDB records and configuration history; use additive migrations and soft-retire entries instead of wiping rows.
 - [Conditional migration backfills](conditional-migration-backfills.md) — guard optional source tables and narrowly allowlist the exact additive backfill in startup migration validation.
+- [Change number retention](change-number-retention.md) — change references may have gaps; never reset the high-water mark to close gaps or match surviving record counts.

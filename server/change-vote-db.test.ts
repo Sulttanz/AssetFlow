@@ -222,12 +222,16 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
   it("allocates unique change numbers concurrently and does not reuse a number after deletion", async () => {
     const concurrentChanges = await Promise.all(Array.from({ length: 12 }, (_, index) =>
-      storage.createChange({ title: `Concurrent sequence allocation ${index + 1}` }),
+      storage.createChange({
+        ...{ changeNumber: "CHG-CALLER-SUPPLIED" },
+        title: `Concurrent sequence allocation ${index + 1}`,
+      }),
     ));
     const changeNumbers = concurrentChanges.map(change => change.changeNumber);
     const numericSuffixes = changeNumbers.map(changeNumber => Number(changeNumber.slice("CHG-".length)));
 
     expect(new Set(changeNumbers).size).toBe(concurrentChanges.length);
+    expect(changeNumbers).not.toContain("CHG-CALLER-SUPPLIED");
     expect(numericSuffixes.every(Number.isSafeInteger)).toBe(true);
 
     const highestChange = concurrentChanges.reduce((highest, current) =>
@@ -238,6 +242,37 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     const afterDeletion = await storage.createChange({ title: "Change created after a numbered change was deleted" });
     expect(afterDeletion.changeNumber).not.toBe(highestChange.changeNumber);
     expect(Number(afterDeletion.changeNumber.slice("CHG-".length))).toBeGreaterThan(Math.max(...numericSuffixes));
+  });
+
+  it("initializes change numbering above historical numbers and never rewinds on migration reruns", async () => {
+    const legacyId = randomUUID();
+    await db.insert(changes).values([
+      { id: legacyId, title: "Historical numbered change", changeNumber: "CHG-999999" },
+      { title: "Historical custom reference", changeNumber: `LEGACY-${randomUUID()}` },
+    ]);
+    const migration = await readFile("migrations/onprem/20270105_change_number_sequence.sql", "utf8")
+      + await readFile("migrations/onprem/20270106_change_number_sequence_alignment.sql", "utf8");
+    const applyMigration = async () => {
+      const client = await appPool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(migration);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    };
+
+    await applyMigration();
+    const first = await storage.createChange({ title: "First change after legacy number migration" });
+    expect(first.changeNumber).toBe("CHG-1000000");
+    await db.delete(changes).where(inArray(changes.id, [legacyId, first.id]));
+    await applyMigration();
+    const second = await storage.createChange({ title: "Change after migration rerun and deletion" });
+    expect(second.changeNumber).toBe("CHG-1000001");
   });
 
 

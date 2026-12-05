@@ -4738,7 +4738,8 @@ export class DatabaseStorage implements IStorage {
   }
   async createChange(change: InsertChange, options?: ChangeSaveOptions): Promise<Change> {
     return db.transaction(async tx => {
-      const [created] = await tx.insert(changes).values(change).returning();
+      // Allocate in PostgreSQL even if an untyped internal caller supplies a number.
+      const [created] = await tx.insert(changes).values({ ...change, changeNumber: sql`DEFAULT` }).returning();
       await options?.syncTargets?.(tx, created.id);
       return created;
     });
