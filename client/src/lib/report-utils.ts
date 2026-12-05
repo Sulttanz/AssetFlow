@@ -1,5 +1,5 @@
 import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import autoTable, { type UserOptions } from 'jspdf-autotable';
 import { formatDateDisplay, formatDateTime } from "./date-utils";
 import { formatExportValue } from "@shared/date-format";
 import { CHANGE_REPORT_EXPORT_FIELD_KEYS, type ChangeReportExportFieldKey } from "@shared/change-report";
@@ -183,6 +183,67 @@ export function getChangeReportExportField(key: ChangeReportExportFieldKey) {
   return CHANGE_REPORT_EXPORT_FIELDS.find(field => field.key === key)!;
 }
 
+const CHANGE_REPORT_PDF_COLUMN_WIDTHS: Record<ChangeReportExportFieldKey, number> = {
+  changeNumber: 25,
+  title: 38,
+  type: 22,
+  status: 25,
+  priority: 22,
+  risk: 22,
+  requestedBy: 34,
+  assignedTo: 34,
+  affectedServices: 52,
+  affectedAssets: 58,
+  approvals: 36,
+  cabReviewResets: 75,
+  scheduledStart: 30,
+  scheduledEnd: 30,
+  createdAt: 27,
+};
+const CHANGE_REPORT_PDF_PAGE_WIDTHS = {
+  portrait: 210,
+  landscape: 297,
+} as const;
+const CHANGE_REPORT_PDF_HORIZONTAL_MARGINS = 28;
+
+export type ChangeReportPdfTableOptions = Pick<
+  UserOptions,
+  "columnStyles" | "horizontalPageBreak" | "horizontalPageBreakRepeat"
+>;
+
+export function getChangeReportPdfLayout(fieldKeys: ChangeReportExportFieldKey[]): {
+  fieldKeys: ChangeReportExportFieldKey[];
+  orientation: "portrait" | "landscape";
+  tableOptions: ChangeReportPdfTableOptions;
+} {
+  const portraitContentWidth = CHANGE_REPORT_PDF_PAGE_WIDTHS.portrait - CHANGE_REPORT_PDF_HORIZONTAL_MARGINS;
+  const landscapeContentWidth = CHANGE_REPORT_PDF_PAGE_WIDTHS.landscape - CHANGE_REPORT_PDF_HORIZONTAL_MARGINS;
+  const selectedWidth = fieldKeys.reduce((total, key) => total + CHANGE_REPORT_PDF_COLUMN_WIDTHS[key], 0);
+  const needsHorizontalPageBreak = selectedWidth > landscapeContentWidth;
+  const pdfFieldKeys: ChangeReportExportFieldKey[] = needsHorizontalPageBreak && !fieldKeys.includes("changeNumber")
+    ? ["changeNumber", ...fieldKeys]
+    : [...fieldKeys];
+  const tableWidth = pdfFieldKeys.reduce((total, key) => total + CHANGE_REPORT_PDF_COLUMN_WIDTHS[key], 0);
+  const orientation = tableWidth > portraitContentWidth ? "landscape" : "portrait";
+  const horizontalPageBreak = tableWidth > landscapeContentWidth;
+  const changeNumberIndex = pdfFieldKeys.indexOf("changeNumber");
+
+  return {
+    fieldKeys: pdfFieldKeys,
+    orientation,
+    tableOptions: {
+      columnStyles: Object.fromEntries(pdfFieldKeys.map((key, index) => [
+        index,
+        { cellWidth: CHANGE_REPORT_PDF_COLUMN_WIDTHS[key] },
+      ])),
+      horizontalPageBreak,
+      ...(horizontalPageBreak && changeNumberIndex >= 0
+        ? { horizontalPageBreakRepeat: [changeNumberIndex] }
+        : {}),
+    },
+  };
+}
+
 export function getChangeReportExportValue(
   change: ChangeReportRow,
   key: ChangeReportExportFieldKey,
@@ -309,6 +370,7 @@ export function exportToPDF(
   filename: string,
   orientation: "portrait" | "landscape" = "portrait",
   filters: ChangeReportFilter[] = [],
+  tableOptions: ChangeReportPdfTableOptions = {},
 ) {
   const doc = new jsPDF({ orientation });
   
@@ -374,6 +436,7 @@ export function exportToPDF(
     margin: { top: 14, right: 14, bottom: 14, left: 14 },
     headStyles: { fillColor: [55, 65, 81], textColor: [255, 255, 255], fontStyle: 'bold' },
     styles: { fontSize: 8, overflow: 'linebreak', cellPadding: 2, valign: 'top' },
+    ...tableOptions,
   });
 
   doc.save(`${filename}.pdf`);

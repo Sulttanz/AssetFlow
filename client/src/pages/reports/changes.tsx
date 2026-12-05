@@ -21,6 +21,7 @@ import {
   CHANGE_REPORT_EXPORT_PRESETS,
   getChangeReportActiveFilters,
   getChangeReportExportField,
+  getChangeReportPdfLayout,
   getChangeReportExportValue,
   getSavedChangeReportExportFieldKeys,
   subscribeToChangeReportExportFieldKeys,
@@ -667,13 +668,15 @@ export default function ChangesReport() {
           activeFilters,
         );
       } else {
+        const pdfLayout = getChangeReportPdfLayout(request.fieldKeys);
         exportToPDF(
-          exportChanges.map(change => request.fieldKeys.map(key => getChangeReportExportValue(change, key))),
-          request.fieldKeys.map(key => getChangeReportExportField(key).label),
+          exportChanges.map(change => pdfLayout.fieldKeys.map(key => getChangeReportExportValue(change, key))),
+          pdfLayout.fieldKeys.map(key => getChangeReportExportField(key).label),
           "Change Management Report",
           "changes-report",
-          "portrait",
+          pdfLayout.orientation,
           activeFilters,
+          pdfLayout.tableOptions,
         );
       }
       setExportStatus({

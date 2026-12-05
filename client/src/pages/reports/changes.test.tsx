@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { exportLargeChangeReport, exportToExcel, exportToPDF, formatDate } from "@/lib/report-utils";
+import {
+  CHANGE_REPORT_EXPORT_FIELDS,
+  exportLargeChangeReport,
+  exportToExcel,
+  exportToPDF,
+  formatDate,
+} from "@/lib/report-utils";
 import { CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD } from "@shared/change-report";
 import ChangesReport from "./changes";
 
@@ -938,6 +944,29 @@ describe("change report page", () => {
         "None", "None", "None", formatDate(history[8].createdAt), "None",
       ]);
     }
+  });
+
+  it("uses a landscape PDF with a repeated change identifier when all fields are selected", async () => {
+    const user = userEvent.setup();
+    const allFieldKeys = CHANGE_REPORT_EXPORT_FIELDS.map(field => field.key);
+    window.localStorage.setItem(
+      "change-report-export-fields:viewer-1",
+      JSON.stringify(allFieldKeys),
+    );
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "PDF" }));
+    await waitFor(() => expect(exportToPDF).toHaveBeenCalledOnce());
+
+    const [rows, headers, , , orientation, , tableOptions] = vi.mocked(exportToPDF).mock.calls[0];
+    expect(headers).toEqual(CHANGE_REPORT_EXPORT_FIELDS.map(field => field.label));
+    expect(rows[0]).toHaveLength(CHANGE_REPORT_EXPORT_FIELDS.length);
+    expect(orientation).toBe("landscape");
+    expect(tableOptions).toMatchObject({
+      horizontalPageBreak: true,
+      horizontalPageBreakRepeat: [0],
+    });
   });
 
   it("previews the selected columns and order without exporting or changing the saved selection", async () => {

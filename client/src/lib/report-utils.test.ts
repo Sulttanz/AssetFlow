@@ -141,6 +141,64 @@ describe("change report file generation", () => {
     expect(pdfDocument.save).toHaveBeenCalledWith("changes-report.pdf");
   });
 
+  it("uses a readable landscape layout and repeats Change # when every export field is selected", async () => {
+    const {
+      CHANGE_REPORT_EXPORT_FIELDS,
+      getChangeReportPdfLayout,
+      exportToPDF,
+    } = await reportUtils;
+    const fieldKeys = CHANGE_REPORT_EXPORT_FIELDS.map(field => field.key);
+    const columns = CHANGE_REPORT_EXPORT_FIELDS.map(field => field.label);
+    const row = fieldKeys.map(key => `Example ${key}`);
+    const layout = getChangeReportPdfLayout(fieldKeys);
+
+    exportToPDF(
+      [row],
+      columns,
+      "Change Management Report",
+      "changes-report",
+      layout.orientation,
+      [],
+      layout.tableOptions,
+    );
+
+    expect(layout.orientation).toBe("landscape");
+    expect(layout.tableOptions.horizontalPageBreak).toBe(true);
+    expect(layout.tableOptions.horizontalPageBreakRepeat).toEqual([0]);
+    const tableOptions = autoTable.mock.calls[0][1] as {
+      head: string[][];
+      body: string[][];
+      horizontalPageBreak: boolean;
+      horizontalPageBreakRepeat: number[];
+      columnStyles: Record<string, { cellWidth: number }>;
+    };
+    expect(tableOptions.head).toEqual([columns]);
+    expect(tableOptions.body).toEqual([row]);
+    expect(tableOptions.horizontalPageBreak).toBe(true);
+    expect(tableOptions.horizontalPageBreakRepeat).toEqual([0]);
+    expect(tableOptions.columnStyles[0].cellWidth).toBeGreaterThan(0);
+    expect(tableOptions.columnStyles[columns.length - 1].cellWidth).toBeGreaterThan(0);
+    expect(createPdf).toHaveBeenCalledWith({ orientation: "landscape" });
+  });
+
+  it("keeps Change # on every horizontally split PDF even when it was not selected", async () => {
+    const { getChangeReportPdfLayout } = await reportUtils;
+    const layout = getChangeReportPdfLayout([
+      "title",
+      "requestedBy",
+      "assignedTo",
+      "affectedServices",
+      "affectedAssets",
+      "cabReviewResets",
+      "scheduledEnd",
+    ]);
+
+    expect(layout.fieldKeys[0]).toBe("changeNumber");
+    expect(layout.orientation).toBe("landscape");
+    expect(layout.tableOptions.horizontalPageBreak).toBe(true);
+    expect(layout.tableOptions.horizontalPageBreakRepeat).toEqual([0]);
+  });
+
   it("repeats clear headings and keeps change values readable across table pages", async () => {
     const { exportToPDF } = await reportUtils;
     const rows = Array.from({ length: 80 }, (_, index) => [
