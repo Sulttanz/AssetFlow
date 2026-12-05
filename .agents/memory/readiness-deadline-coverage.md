@@ -7,4 +7,4 @@ Database readiness deadlines must cover both connection acquisition and query ex
 
 **Why:** A database endpoint can accept TCP connections but stall during PostgreSQL setup, leaving health checks waiting on the pool's longer connection timeout instead of the query timeout.
 
-**How to apply:** When changing database health checks, enforce an outer deadline around the whole pool operation and test a fresh connection whose startup response is stalled; verify the endpoint recovers when the stall is removed.
+**How to apply:** When changing database health checks, enforce an outer deadline around the whole pool operation and test a fresh connection whose startup response is stalled; verify the endpoint recovers when the stall is removed. A local Neon WebSocket proxy test using PostgreSQL trust authentication must disable Neon connection pipelining, which assumes password authentication.

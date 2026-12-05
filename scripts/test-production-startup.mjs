@@ -1,10 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { access, mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { WebSocketServer } from "ws";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tempRoot = await mkdtemp(path.join(os.tmpdir(), "production-startup-smoke-"));
@@ -16,6 +18,7 @@ let appProcess;
 let appExit;
 let appOutput = "";
 let postgresProxy;
+let neonWebSocketProxy;
 
 // Health checks have a 5-second total deadline, including PostgreSQL connection
 // setup. Allow two extra seconds for HTTP delivery and process scheduling.
@@ -130,6 +133,73 @@ async function startPostgresProxy(targetPort, proxyPort) {
   };
 }
 
+async function startNeonWebSocketProxy(targetPort, proxyPort) {
+  const server = createServer();
+  const webSocketServer = new WebSocketServer({ noServer: true });
+  const webSockets = new Set();
+  const pendingUpgrades = new Set();
+  let stalled = false;
+
+  function acceptUpgrade(upgrade) {
+    if (!pendingUpgrades.delete(upgrade)) return;
+    webSocketServer.handleUpgrade(upgrade.request, upgrade.socket, upgrade.head, webSocket => {
+      webSockets.add(webSocket);
+      webSocket.once("close", () => webSockets.delete(webSocket));
+      const upstream = net.createConnection({ host: "127.0.0.1", port: targetPort });
+      const closeConnection = () => {
+        webSocket.terminate();
+        upstream.destroy();
+      };
+      webSocket.on("message", data => {
+        if (!upstream.destroyed) upstream.write(Buffer.from(data));
+      });
+      webSocket.on("error", closeConnection);
+      webSocket.on("close", () => upstream.destroy());
+      upstream.on("data", data => {
+        if (webSocket.readyState === webSocket.OPEN) webSocket.send(data, { binary: true });
+      });
+      upstream.on("error", closeConnection);
+      upstream.on("close", () => webSocket.terminate());
+    });
+  }
+
+  server.on("upgrade", (request, socket, head) => {
+    const upgrade = { request, socket, head };
+    pendingUpgrades.add(upgrade);
+    if (!stalled) acceptUpgrade(upgrade);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(proxyPort, "127.0.0.1", resolve);
+  });
+
+  return {
+    async stallHandshake() {
+      stalled = true;
+      for (const webSocket of webSockets) webSocket.terminate();
+      const deadline = Date.now() + 5_000;
+      while (webSockets.size > 0 && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(webSockets.size, 0, "Existing Neon proxy connections did not close before the handshake test.");
+    },
+    setStalled(value) {
+      stalled = value;
+      if (!stalled) {
+        for (const upgrade of [...pendingUpgrades]) acceptUpgrade(upgrade);
+      }
+    },
+    async close() {
+      for (const upgrade of pendingUpgrades) upgrade.socket.destroy();
+      pendingUpgrades.clear();
+      for (const webSocket of webSockets) webSocket.terminate();
+      await new Promise((resolve, reject) => {
+        server.close(error => error ? reject(error) : resolve());
+      });
+    },
+  };
+}
+
 function appendOutput(chunk) {
   appOutput = (appOutput + chunk.toString()).slice(-30_000);
 }
@@ -231,6 +301,19 @@ async function stopApp() {
   }
 }
 
+function startApp(environment) {
+  appExit = undefined;
+  appOutput = "";
+  appProcess = spawn(process.execPath, [path.join(projectRoot, "dist/index.js")], {
+    cwd: projectRoot,
+    env: testEnvironment(environment),
+  });
+  appProcess.stdout.on("data", appendOutput);
+  appProcess.stderr.on("data", appendOutput);
+  appProcess.once("error", error => { appExit = { code: 1, signal: null, error }; });
+  appProcess.once("exit", (code, signal) => { appExit = { code, signal }; });
+}
+
 async function stopPostgres() {
   if (!postgresStarted) return;
   run("pg_ctl", ["-D", dataDirectory, "-m", "fast", "-w", "stop"]);
@@ -276,23 +359,19 @@ try {
   postgresProxy = await startPostgresProxy(databasePort, proxyPort);
 
   const databaseUrl = new URL(`postgresql://postgres@127.0.0.1:${postgresProxy.port}/postgres`);
-  appProcess = spawn(process.execPath, [path.join(projectRoot, "dist/index.js")], {
-    cwd: projectRoot,
-    env: testEnvironment({
-      NODE_ENV: "production",
-      DATABASE_URL: databaseUrl.toString(),
-      DB_DRIVER: "pg",
-      SESSION_SECRET: "production-startup-smoke-session-secret",
-      READINESS_POOL_SATURATION_TEST: "1",
-      HOST: "127.0.0.1",
-      PORT: String(assignedPort),
-      UPLOAD_DIR: uploadsDirectory,
-    }),
+  const commonAppEnvironment = {
+    NODE_ENV: "production",
+    SESSION_SECRET: "production-startup-smoke-session-secret",
+    HOST: "127.0.0.1",
+    PORT: String(assignedPort),
+    UPLOAD_DIR: uploadsDirectory,
+  };
+  startApp({
+    ...commonAppEnvironment,
+    DATABASE_URL: databaseUrl.toString(),
+    DB_DRIVER: "pg",
+    READINESS_POOL_SATURATION_TEST: "1",
   });
-  appProcess.stdout.on("data", appendOutput);
-  appProcess.stderr.on("data", appendOutput);
-  appProcess.once("error", error => { appExit = { code: 1, signal: null, error }; });
-  appProcess.once("exit", (code, signal) => { appExit = { code, signal }; });
 
   await waitForHealthStatus(assignedPort, 200, "ok", 90_000, "startup", true);
   postgresProxy.setStalled(true);
@@ -340,16 +419,39 @@ try {
   await waitForHealthStatus(assignedPort, 503, "unavailable", 20_000, "database outage");
   await startPostgres(databasePort);
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "database recovery");
-  console.log(`Production health smoke test passed: ${CONCURRENT_HEALTH_CHECK_COUNT} concurrent health requests returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during established-connection and startup-handshake stalls and application pool saturation, health recovered after each condition was removed, and health also recovered after a full database outage on assigned PORT=${assignedPort}.`);
+
+  await stopApp();
+  const neonProxyPort = await findAvailablePort(new Set([databasePort, proxyPort, assignedPort, 5000]));
+  neonWebSocketProxy = await startNeonWebSocketProxy(databasePort, neonProxyPort);
+  startApp({
+    ...commonAppEnvironment,
+    DATABASE_URL: `postgresql://postgres@127.0.0.1:${databasePort}/postgres?sslmode=disable`,
+    DB_DRIVER: "neon",
+    READINESS_NEON_PROXY_TEST: "1",
+    READINESS_NEON_TEST_WS_PROXY: `127.0.0.1:${neonProxyPort}/v2`,
+  });
+  await waitForHealthStatus(assignedPort, 200, "ok", 90_000, "Neon driver startup", true);
+  await neonWebSocketProxy.stallHandshake();
+  try {
+    await assertUnavailableConcurrentlyWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
+  } finally {
+    neonWebSocketProxy.setStalled(false);
+  }
+  await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "Neon WebSocket setup recovery");
+  console.log(`Production health smoke test passed: ${CONCURRENT_HEALTH_CHECK_COUNT} concurrent health requests returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during PostgreSQL connection stalls and Neon WebSocket setup stalls, health recovered after each condition was removed, and health also recovered after a full database outage on assigned PORT=${assignedPort}.`);
 } finally {
   await stopApp();
   try {
-    if (postgresProxy) await postgresProxy.close();
+    if (neonWebSocketProxy) await neonWebSocketProxy.close();
   } finally {
     try {
-      await stopPostgres();
+      if (postgresProxy) await postgresProxy.close();
     } finally {
-      await rm(tempRoot, { recursive: true, force: true });
+      try {
+        await stopPostgres();
+      } finally {
+        await rm(tempRoot, { recursive: true, force: true });
+      }
     }
   }
 }

@@ -7,6 +7,15 @@ import * as schema from "@shared/schema";
 import { resolvePostgresDriver } from "./db-driver-selection";
 
 neonConfig.webSocketConstructor = ws;
+if (process.env.READINESS_NEON_PROXY_TEST === "1") {
+  const testWebSocketProxy = process.env.READINESS_NEON_TEST_WS_PROXY;
+  if (!testWebSocketProxy) {
+    throw new Error("READINESS_NEON_TEST_WS_PROXY must be set for the Neon readiness proxy test.");
+  }
+  neonConfig.wsProxy = testWebSocketProxy;
+  neonConfig.useSecureWebSocket = false;
+  neonConfig.pipelineConnect = false;
+}
 
 if (!process.env.DATABASE_URL) {
   throw new Error(
