@@ -359,6 +359,12 @@ export default function ChangesReport() {
   });
   const records = report?.changes ?? [];
   const filtered = records;
+  const exportPreview = records[0]
+    ? exportFieldKeys.map(key => ({
+      ...getChangeReportExportField(key),
+      value: getChangeReportExportValue(records[0], key),
+    }))
+    : [];
   const total = report?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / activePageSize));
   const summary = report?.summary ?? {
@@ -802,6 +808,50 @@ export default function ChangesReport() {
                       );
                     })}
                   </div>
+                  <section
+                    aria-label="Selected export fields preview"
+                    className="mt-3 rounded-md border p-2"
+                  >
+                    <div className="mb-2">
+                      <p className="text-xs font-medium">Preview selected columns</p>
+                      <p className="text-xs text-muted-foreground">Sample from the first matching change.</p>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <Table className="w-max min-w-full text-xs">
+                        <TableHeader>
+                          <TableRow>
+                            {exportPreview.map(field => (
+                              <TableHead key={field.key} className="h-8 whitespace-nowrap px-2">
+                                {field.label}
+                              </TableHead>
+                            ))}
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {exportPreview.length ? (
+                            <TableRow>
+                              {exportPreview.map(field => (
+                                <TableCell
+                                  key={field.key}
+                                  className="max-w-[150px] truncate px-2 py-2"
+                                  title={field.value}
+                                  aria-label={`${field.label}: ${field.value}`}
+                                >
+                                  {field.value || "—"}
+                                </TableCell>
+                              ))}
+                            </TableRow>
+                          ) : (
+                            <TableRow>
+                              <TableCell colSpan={1} className="px-2 py-2 text-muted-foreground">
+                                No matching changes are available for preview.
+                              </TableCell>
+                            </TableRow>
+                          )}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </section>
                 </PopoverContent>
               </Popover>
               <Button variant="outline" size="sm" onClick={handleExportExcel} disabled={!total || exportIsActive}>

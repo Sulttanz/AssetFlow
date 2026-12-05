@@ -832,6 +832,47 @@ describe("change report page", () => {
     }
   });
 
+  it("previews the selected columns and order without exporting or changing the saved selection", async () => {
+    const user = userEvent.setup();
+    const initialFieldKeys = ["title", "changeNumber"];
+    window.localStorage.setItem(
+      "change-report-export-fields:viewer-1",
+      JSON.stringify(initialFieldKeys),
+    );
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    const savedBeforePreview = window.localStorage.getItem("change-report-export-fields:viewer-1");
+
+    await user.click(screen.getByRole("button", { name: /Choose export fields/ }));
+    const preview = screen.getByRole("region", { name: "Selected export fields preview" });
+    const getPreviewTable = () => within(preview).getByRole("table");
+    const getHeaders = () => within(getPreviewTable()).getAllByRole("columnheader")
+      .map(header => header.textContent);
+    const getValues = () => within(getPreviewTable()).getAllByRole("cell")
+      .map(cell => cell.textContent);
+
+    expect(getHeaders()).toEqual(["Title", "Change #"]);
+    expect(getValues()).toEqual(["Mixed CAB decisions", "CHG-1"]);
+    expect(window.localStorage.getItem("change-report-export-fields:viewer-1")).toBe(savedBeforePreview);
+    expect(exportToExcel).not.toHaveBeenCalled();
+    expect(exportToPDF).not.toHaveBeenCalled();
+    expect(exportLargeChangeReport).not.toHaveBeenCalled();
+    expect(printMock).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Move Change # up" }));
+    expect(getHeaders()).toEqual(["Change #", "Title"]);
+    await user.click(screen.getByRole("checkbox", { name: "Approvals" }));
+    expect(getHeaders()).toEqual(["Change #", "Title", "Approvals"]);
+    expect(getValues()).toEqual(["CHG-1", "Mixed CAB decisions", "1 approved, 2 pending"]);
+    await user.click(screen.getByRole("checkbox", { name: "Title" }));
+    expect(getHeaders()).toEqual(["Change #", "Approvals"]);
+    expect(getValues()).toEqual(["CHG-1", "1 approved, 2 pending"]);
+    expect(exportToExcel).not.toHaveBeenCalled();
+    expect(exportToPDF).not.toHaveBeenCalled();
+    expect(exportLargeChangeReport).not.toHaveBeenCalled();
+    expect(printMock).not.toHaveBeenCalled();
+  });
+
   it("restores export fields for each viewer without sharing their choices", async () => {
     const user = userEvent.setup();
     const renderReport = () => render(
