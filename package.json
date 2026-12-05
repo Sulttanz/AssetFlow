@@ -17,6 +17,7 @@
     "test:cab-schema-sync": "node scripts/run-cab-schema-sync-test.mjs",
     "test:dropdown-integrity": "node --import tsx scripts/test-dropdown-integrity.mjs",
     "migrate:backup-evidence": "tsx scripts/migrate-backup-evidence.ts",
+    "migrate:attachments": "tsx scripts/migrate-attachments.ts",
     "test:build-audit-gate": "node scripts/build-audit-gate-check.mjs && node --test scripts/check-production-bundle.test.mjs scripts/npm-audit-to-sarif.test.mjs",
     "test:dependency-security-validation": "node --test scripts/dependency-security-validation.test.mjs",
     "test:dependency-overrides": "node --test scripts/check-dependency-overrides.test.mjs",

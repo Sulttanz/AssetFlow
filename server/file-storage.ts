@@ -51,6 +51,14 @@ function localPathFromReference(reference: string): string {
   }
 }
 
+export function isManagedStoredFileReference(reference: string): boolean {
+  if (reference.startsWith(localReferencePrefix)) {
+    localPathFromReference(reference);
+    return true;
+  }
+  return getAppStorageObjectName(reference) !== null;
+}
+
 function allowedLegacyRoots(): string[] {
   const roots = [
     LEGACY_UPLOAD_ROOT,
