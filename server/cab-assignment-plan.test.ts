@@ -195,6 +195,55 @@ describe("CAB assignment history lookup index", () => {
     expect(initialize).not.toHaveBeenCalled();
   });
 
+  it("preserves the setup error when schema cleanup fails and closes both pools", async () => {
+    const schema = "cab_assignment_plan_cleanup_failure";
+    const setupFailure = new Error("simulated setup failure");
+    const setupQueries: string[] = [];
+    const setupEnd = vi.fn(async () => undefined);
+    const plannerEnd = vi.fn(async () => undefined);
+    const clientRelease = vi.fn();
+    const setupPool = {
+      query: vi.fn(async (sql: string) => {
+        setupQueries.push(sql);
+        if (sql.startsWith("DROP SCHEMA")) throw new Error("simulated schema drop failure");
+        return { rows: [], rowCount: 0 };
+      }),
+      end: setupEnd,
+    } as unknown as Pool;
+    const plannerPool = {
+      connect: vi.fn(async () => ({
+        query: vi.fn(async () => { throw setupFailure; }),
+        release: clientRelease,
+      })),
+      end: plannerEnd,
+    } as unknown as Pool;
+    const createPool = vi.fn()
+      .mockReturnValueOnce(setupPool)
+      .mockReturnValueOnce(plannerPool);
+
+    await expect(createCabAssignmentPlannerPools(
+      "postgres://test.invalid/database",
+      schema,
+      async pool => {
+        const client = await pool.connect();
+        try {
+          await client.query("SIMULATE SETUP FAILURE");
+        } finally {
+          client.release();
+        }
+      },
+      createPool,
+    )).rejects.toBe(setupFailure);
+
+    expect(setupEnd).toHaveBeenCalledOnce();
+    expect(plannerEnd).toHaveBeenCalledOnce();
+    expect(clientRelease).toHaveBeenCalledOnce();
+    expect(setupQueries).toEqual([
+      `CREATE SCHEMA "${schema}"`,
+      `DROP SCHEMA IF EXISTS "${schema}" CASCADE`,
+    ]);
+  });
+
   it("declares a non-unique index matching serialized assignment history lookups", () => {
     const index = getTableConfig(changeApprovals).indexes.find(
       candidate => candidate.config.name === "change_approvals_change_original_approver_idx",
