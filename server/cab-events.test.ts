@@ -317,6 +317,52 @@ describe("CAB PostgreSQL listener recovery", () => {
     expect(mockListenerState.instances).toHaveLength(3);
   });
 
+  it("reconciles an open CAB stream after the PostgreSQL listener reconnects", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("DATABASE_URL", "postgresql://app:secret@db.example.test/app");
+    vi.stubEnv("DB_DRIVER", "pg");
+    vi.stubEnv("CAB_EVENTS_DATABASE_URL", "");
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.resetModules();
+    const {
+      startCabEventListener: start,
+      stopCabEventListener: stop,
+      subscribeToCabEvents: subscribeFresh,
+    } = await import("./cab-events");
+    const flushConnect = async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+
+    start();
+    await flushConnect();
+    const disconnectedClient = mockListenerState.instances.at(-1);
+    const browserStream = response();
+    const releaseStream = await subscribeFresh(
+      browserStream as unknown as Response,
+      "connected-browser",
+      "session-a",
+    );
+    if (!releaseStream) throw new Error("Could not open the CAB browser stream");
+
+    try {
+      disconnectedClient.emit("end");
+      expect(browserStream.destroy).not.toHaveBeenCalled();
+      expect(browserStream.write).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flushConnect();
+
+      expect(mockListenerState.instances).toHaveLength(2);
+      expect(browserStream.destroy).not.toHaveBeenCalled();
+      expect(browserStream.write).toHaveBeenCalledTimes(1);
+      expect(browserStream.write).toHaveBeenCalledWith(event);
+    } finally {
+      await releaseStream();
+      await stop();
+    }
+  });
+
   it("logs one retry per disconnect even when error and end both fire", async () => {
     vi.useFakeTimers();
     vi.stubEnv("DATABASE_URL", "postgresql://app:secret@db.example.test/app");
