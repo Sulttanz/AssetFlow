@@ -5,9 +5,13 @@ import {
   assets,
   employees,
   incidents,
+  permissions,
   projects,
+  rolePermissions,
+  roles,
   serviceContracts,
   serviceRequests,
+  userRoles,
   users,
 } from "@shared/schema";
 import { db, pool } from "./db";
@@ -85,6 +89,46 @@ describe.runIf(integrationEnabled)("comprehensive sample-data seed integration",
     expect(await rowCount(db.select({ count: sql<number>`count(*)::int` }).from(serviceRequests).where(like(serviceRequests.requestNumber, `${prefix}-SR-%`)))).toBe(18);
     expect(await rowCount(db.select({ count: sql<number>`count(*)::int` }).from(assets).where(like(assets.assetTag, `${prefix}-AST-%`)))).toBe(12);
     expect(await rowCount(db.select({ count: sql<number>`count(*)::int` }).from(serviceContracts).where(like(serviceContracts.contractNumber, `${prefix}-CNT-%`)))).toBe(4);
+
+    const persistedUserRoles = await db.select({
+      username: users.username,
+      roleName: roles.name,
+    }).from(userRoles)
+      .innerJoin(users, eq(userRoles.userId, users.id))
+      .innerJoin(roles, eq(userRoles.roleId, roles.id))
+      .where(like(users.username, `${prefix.toLowerCase()}-%`));
+    const actualUserRoles = persistedUserRoles.sort((left, right) =>
+      left.username.localeCompare(right.username) || left.roleName.localeCompare(right.roleName),
+    );
+    const expectedUserRoles = [
+      { username: `${prefix.toLowerCase()}-admin`, roleName: "system_admin" },
+      { username: `${prefix.toLowerCase()}-executive`, roleName: "cab_member" },
+      { username: `${prefix.toLowerCase()}-finance`, roleName: "end_user" },
+      { username: `${prefix.toLowerCase()}-hr`, roleName: "end_user" },
+      { username: `${prefix.toLowerCase()}-manager`, roleName: "it_manager" },
+      { username: `${prefix.toLowerCase()}-operations`, roleName: "end_user" },
+      { username: `${prefix.toLowerCase()}-support-1`, roleName: "it_agent" },
+      { username: `${prefix.toLowerCase()}-support-2`, roleName: "it_agent" },
+    ];
+    expect(actualUserRoles).toEqual(expectedUserRoles);
+
+    const administratorPermissions = await db.select({
+      roleName: roles.name,
+      permissionName: permissions.name,
+      resource: permissions.resource,
+      action: permissions.action,
+    }).from(users)
+      .innerJoin(userRoles, eq(userRoles.userId, users.id))
+      .innerJoin(roles, eq(roles.id, userRoles.roleId))
+      .innerJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
+      .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+      .where(eq(users.username, `${prefix.toLowerCase()}-admin`));
+    expect(administratorPermissions).toContainEqual({
+      roleName: "system_admin",
+      permissionName: "system_admin",
+      resource: "system",
+      action: "manage",
+    });
 
     const activeAndNear = await db.select().from(serviceContracts).where(like(serviceContracts.contractNumber, `${prefix}-CNT-%`));
     expect(activeAndNear.filter(contract => contract.status === "active")).toHaveLength(2);
