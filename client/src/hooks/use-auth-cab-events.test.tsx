@@ -87,6 +87,11 @@ function LoginButton() {
   return <button onClick={() => loginMutation.mutate({ username: "alice", password: "correct-password" })}>Log in</button>;
 }
 
+function LoginAsBobButton() {
+  const { loginMutation } = useAuth();
+  return <button onClick={() => loginMutation.mutate({ username: "bob", password: "correct-password" })}>Log in as Bob</button>;
+}
+
 function AuthStatus() {
   const { user } = useAuth();
   return <div>{user ? "Signed in" : "Signed out"}</div>;
@@ -413,6 +418,132 @@ it("notifies other tabs only after a manual logout succeeds", async () => {
   expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
 
   unsubscribe();
+});
+
+it.each(["manual logout", "cross-tab logout"])(
+  "does not restore a signed-out account when an earlier session check returns after %s",
+  async (logoutKind) => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+  let resolveLateSession!: (value: Response) => void;
+  const lateSessionCheck = new Promise<Response>((resolve) => {
+    resolveLateSession = resolve;
+  });
+  const fetchSession = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/api/user") return lateSessionCheck;
+    if (url === "/api/logout") return Promise.resolve(response(200));
+    return Promise.resolve(response(200, {}));
+  });
+  vi.stubGlobal("fetch", fetchSession);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "alice private data" });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <AuthStatus />
+        <LogoutButton />
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+
+  act(() => window.dispatchEvent(new Event("focus")));
+  await waitFor(() => expect(fetchSession).toHaveBeenCalledWith("/api/user", { credentials: "include" }));
+  expect(queryClient.getQueryData(["/api/user"])).toEqual({ id: "alice", isActive: true });
+
+  if (logoutKind === "manual logout") {
+    fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+  } else {
+    const sender = new FakeBroadcastChannel("session-revoked");
+    act(() => sender.postMessage({ type: "session-revoked", userId: "alice" }));
+  }
+  await waitFor(() => {
+    expect(screen.getByText("Signed out")).toBeTruthy();
+    expect(queryClient.getQueryData(["/api/user"])).toBeNull();
+    expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+  });
+
+  await act(async () => {
+    resolveLateSession(response(200, { id: "alice", isActive: true }));
+    await flushAsyncWork();
+  });
+
+  expect(queryClient.getQueryData(["/api/user"])).toBeNull();
+  expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+  expect(screen.getByText("Signed out")).toBeTruthy();
+});
+
+it.each(["response", "response body"])(
+  "keeps the new account when an earlier session check's %s returns late",
+  async (delayedPart) => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  let resolveLateSession!: (value: Response) => void;
+  const lateSessionCheck = new Promise<Response>((resolve) => {
+    resolveLateSession = resolve;
+  });
+  let resolveLateBody!: (value: unknown) => void;
+  const lateBody = new Promise((resolve) => {
+    resolveLateBody = resolve;
+  });
+  const readBody = vi.fn(() => lateBody);
+  let userRequestCount = 0;
+  const fetchSession = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/api/user") {
+      userRequestCount += 1;
+      if (userRequestCount === 1) {
+        return delayedPart === "response"
+          ? lateSessionCheck
+          : Promise.resolve({ ...response(200), json: readBody });
+      }
+      return Promise.resolve(response(200, { id: "bob", isActive: true, username: "bob" }));
+    }
+    if (url === "/api/login") {
+      return Promise.resolve(response(200, { id: "bob", isActive: true, username: "bob" }));
+    }
+    return Promise.resolve(response(200, {}));
+  });
+  vi.stubGlobal("fetch", fetchSession);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "alice private data" });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <AuthStatus />
+        <LoginAsBobButton />
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+
+  act(() => window.dispatchEvent(new Event("focus")));
+  await waitFor(() => expect(fetchSession).toHaveBeenCalledWith("/api/user", { credentials: "include" }));
+  if (delayedPart === "response body") {
+    await waitFor(() => expect(readBody).toHaveBeenCalledOnce());
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Log in as Bob" }));
+  await waitFor(() => expect(queryClient.getQueryData(["/api/user"])).toEqual({
+    id: "bob",
+    isActive: true,
+    username: "bob",
+  }));
+  expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+
+  await act(async () => {
+    const oldUser = { id: "alice", isActive: true, username: "alice" };
+    if (delayedPart === "response") resolveLateSession(response(200, oldUser));
+    else resolveLateBody(oldUser);
+    await flushAsyncWork();
+  });
+
+  expect(queryClient.getQueryData(["/api/user"])).toEqual({
+    id: "bob",
+    isActive: true,
+    username: "bob",
+  });
+  expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+  expect(screen.getByText("Signed in")).toBeTruthy();
 });
 
 it("notifies other tabs through storage after a successful manual logout without BroadcastChannel", async () => {

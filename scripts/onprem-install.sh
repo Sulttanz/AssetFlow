@@ -6,11 +6,11 @@ APP_DIR="${APP_DIR:-/opt/assetflow}"
 APP_DB_NAME="${APP_DB_NAME:-}"
 APP_DB_USER="${APP_DB_USER:-}"
 APP_PORT="${BIND_PORT:-${PORT:-}}"
-ENABLE_HTTPS="${ENABLE_HTTPS:-false}"
-case "$ENABLE_HTTPS" in
-  true|false) ;;
-  *) echo "ENABLE_HTTPS must be true or false." >&2; exit 1 ;;
-esac
+ENABLE_HTTPS="${ENABLE_HTTPS:-}"
+TLS_SERVER_NAME="${TLS_SERVER_NAME:-}"
+UPDATE_EXISTING_ENV="${UPDATE_EXISTING_ENV:-false}"
+ALLOW_TLS_REPLACEMENT="${ALLOW_TLS_REPLACEMENT:-false}"
+ALLOW_TLS_CONFIG_UPDATE="${ALLOW_TLS_CONFIG_UPDATE:-false}"
 SYSTEMD_UNIT="/etc/systemd/system/assetflow.service"
 
 if [[ "${EUID}" -ne 0 ]]; then
@@ -100,6 +100,14 @@ for tool in git curl psql openssl node npm systemctl runuser; do
   }
 done
 
+for flag_name in UPDATE_EXISTING_ENV ALLOW_TLS_REPLACEMENT ALLOW_TLS_CONFIG_UPDATE; do
+  flag_value="${!flag_name}"
+  case "$flag_value" in
+    true|false) ;;
+    *) echo "${flag_name} must be true or false." >&2; exit 1 ;;
+  esac
+done
+
 NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])')"
 NODE_LTS="$(node -p 'process.release.lts || ""')"
 if [[ "$NODE_MAJOR" -lt 22 || -z "$NODE_LTS" ]]; then
@@ -119,6 +127,40 @@ install -d -o assetflow -g assetflow -m 0750 \
   /var/lib/assetflow \
   /var/lib/assetflow/uploads \
   /var/lib/assetflow/uploads/backup-evidence
+
+read_env_value() {
+  local key="$1"
+  if [[ -f "$ENV_FILE" ]]; then
+    node "$APP_DIR/scripts/onprem-env.mjs" read "$ENV_FILE" "$key"
+  fi
+}
+
+assert_local_database_url() {
+  local database_url="$1" database_name="$2" database_user="$3" expected_password="$4"
+  node --input-type=module - "$database_url" "$database_name" "$database_user" "$expected_password" <<'NODE'
+const [raw, expectedDatabase, expectedUser, expectedPassword] = process.argv.slice(2);
+let url;
+try {
+  url = new URL(raw);
+} catch {
+  console.error("Existing DATABASE_URL is not a PostgreSQL URL; refusing to redirect an existing installation.");
+  process.exit(1);
+}
+const database = decodeURIComponent(url.pathname.replace(/^\//, ""));
+const username = decodeURIComponent(url.username);
+if (
+  !["postgres:", "postgresql:"].includes(url.protocol) ||
+  !["127.0.0.1", "localhost", "::1"].includes(url.hostname) ||
+  (url.port && url.port !== "5432") ||
+  database !== expectedDatabase ||
+  username !== expectedUser ||
+  decodeURIComponent(url.password) !== expectedPassword
+) {
+  console.error("Existing DATABASE_URL does not match this local installation credentials; refusing to switch databases.");
+  process.exit(1);
+}
+NODE
+}
 
 # BEGIN installer update helpers (also exercised with disposable Git repositories).
 update_assetflow_checkout() {
@@ -196,22 +238,99 @@ print_assetflow_install_summary() {
   echo "Service:  systemctl status assetflow"
   echo "Secrets:  ${ENV_FILE} (root:root, mode 0600)"
   echo "Database: ${APP_DB_NAME}; user ${APP_DB_USER}; host 127.0.0.1; port 5432"
+  echo "Backup:   ${UPGRADE_BACKUP_STATUS:-not recorded}"
   if [[ "$GENERATED_DB_PASSWORD" == true ]]; then
     echo "DB credentials: newly generated and saved only in the protected .env."
   else
     echo "DB credentials: existing .env / database credentials kept unchanged; reused, not regenerated."
   fi
-  echo ".env: existing secrets/operator settings preserved; managed runtime settings normalized."
+  if [[ "${EXISTING_INSTALLATION:-false}" == true ]]; then
+    if [[ "${UPDATE_EXISTING_ENV:-false}" == true ]]; then
+      echo ".env: updated after its protected backup, as explicitly requested."
+    else
+      echo ".env: preserved byte-for-byte; installer defaults are supplied by systemd."
+    fi
+  else
+    echo ".env: fresh protected configuration created."
+  fi
   echo "Git:      ${LOCAL_CHANGES_STATUS}"
   echo "TLS:      ${TLS_INSTALL_STATUS}"
   echo "Reminder: hard-refresh your browser after updating."
   echo "============================================================"
 }
+
+backup_assetflow_installation() {
+  local timestamp database_exists backup_root assetflow_config_dir nginx_site_config nginx_site_link
+  APP_DATABASE_EXISTS=false
+  assetflow_config_dir="${ASSETFLOW_CONFIG_DIR:-/etc/assetflow}"
+  nginx_site_config="${NGINX_SITE_CONFIG:-/etc/nginx/sites-available/assetflow-https.conf}"
+  nginx_site_link="${NGINX_SITE_LINK:-/etc/nginx/sites-enabled/assetflow-https.conf}"
+  backup_root="${BACKUP_DIR:-/var/backups/assetflow}"
+  if [[ "$backup_root" != /* ]]; then
+    echo "BACKUP_DIR must be an absolute path." >&2
+    return 1
+  fi
+  install -d -o root -g root -m 0700 "$backup_root"
+  backup_root="$(realpath -m -- "$backup_root")"
+  if [[ "$backup_root" == "$APP_DIR" || "$backup_root" == "$APP_DIR/"* ]]; then
+    echo "BACKUP_DIR must be outside APP_DIR." >&2
+    return 1
+  fi
+  timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  UPGRADE_BACKUP_DIR="$(mktemp -d "${backup_root}/pre-upgrade-${timestamp}-$$-XXXXXXXX")"
+  chmod 0700 "$UPGRADE_BACKUP_DIR"
+  install -d -o root -g root -m 0700 "${UPGRADE_BACKUP_DIR}/config"
+
+  if [[ -f "$ENV_FILE" ]]; then
+    cp -a -- "$ENV_FILE" "${UPGRADE_BACKUP_DIR}/config/.env"
+  fi
+  if [[ -e "$SYSTEMD_UNIT" || -L "$SYSTEMD_UNIT" ]]; then
+    cp -a -- "$SYSTEMD_UNIT" "${UPGRADE_BACKUP_DIR}/config/assetflow.service"
+  fi
+  if [[ -e "$assetflow_config_dir" || -L "$assetflow_config_dir" ]]; then
+    cp -a -- "$assetflow_config_dir" "${UPGRADE_BACKUP_DIR}/config/etc-assetflow"
+  fi
+  if [[ -e "$nginx_site_config" || -L "$nginx_site_config" ]]; then
+    cp -a -- "$nginx_site_config" "${UPGRADE_BACKUP_DIR}/config/assetflow-https.conf"
+  fi
+  if [[ -e "$nginx_site_link" || -L "$nginx_site_link" ]]; then
+    cp -a -- "$nginx_site_link" "${UPGRADE_BACKUP_DIR}/config/assetflow-https-enabled.conf"
+  fi
+
+  database_exists="$(sudo -u postgres psql --no-psqlrc --tuples-only --no-align \
+    --set=ON_ERROR_STOP=1 --dbname=postgres \
+    --command="SELECT 1 FROM pg_catalog.pg_database WHERE datname = '${APP_DB_NAME}'" 2>/dev/null)" || {
+      echo "Could not check the existing PostgreSQL database; refusing to upgrade without a verified backup." >&2
+      return 1
+    }
+  if [[ "$database_exists" == "1" ]]; then
+    APP_DATABASE_EXISTS=true
+    echo "Creating PostgreSQL backup in ${UPGRADE_BACKUP_DIR}/database.dump"
+    if ! (set -o noclobber; sudo -u postgres pg_dump --no-password --format=custom \
+      --dbname="$APP_DB_NAME" > "${UPGRADE_BACKUP_DIR}/database.dump"); then
+      echo "PostgreSQL backup failed; refusing to update the installation." >&2
+      return 1
+    fi
+    [[ -s "${UPGRADE_BACKUP_DIR}/database.dump" ]] || {
+      echo "PostgreSQL backup is empty; refusing to update the installation." >&2
+      return 1
+    }
+    chmod 0600 "${UPGRADE_BACKUP_DIR}/database.dump"
+    UPGRADE_BACKUP_STATUS="${UPGRADE_BACKUP_DIR} (database dump and configuration)"
+  else
+    UPGRADE_BACKUP_STATUS="${UPGRADE_BACKUP_DIR} (configuration; no existing application database)"
+  fi
+  echo "Pre-upgrade backup completed: ${UPGRADE_BACKUP_DIR}"
+}
 # END installer update helpers.
 
 LOCAL_CHANGES_STATUS="Fresh checkout; no pre-existing local changes/uploads to stash."
+UPGRADE_BACKUP_STATUS="Not needed for a fresh installation."
 TLS_INSTALL_STATUS="Not configured by this run (HTTP mode); existing TLS files untouched."
+EXISTING_INSTALLATION=false
+APP_DATABASE_EXISTS=false
 if [[ -d "$APP_DIR/.git" ]]; then
+  EXISTING_INSTALLATION=true
   CURRENT_ORIGIN="$(git -C "$APP_DIR" remote get-url origin)"
   case "$CURRENT_ORIGIN" in
     https://github.com/Sulttanz/AssetFlow|https://github.com/Sulttanz/AssetFlow.git|git@github.com:Sulttanz/AssetFlow.git)
@@ -222,6 +341,54 @@ if [[ -d "$APP_DIR/.git" ]]; then
       ;;
   esac
 
+  if [[ -L "$ENV_FILE" ]]; then
+    echo "Refusing to back up or use a symlinked .env file." >&2
+    exit 1
+  fi
+  [[ -f "$ENV_FILE" ]] || {
+    echo "Existing installation has no .env file; refusing to generate credentials or redirect its database." >&2
+    exit 1
+  }
+  existing_db_name="$(read_env_value ASSETFLOW_DB_NAME)"
+  existing_db_user="$(read_env_value ASSETFLOW_DB_USER)"
+  existing_db_password="$(read_env_value ASSETFLOW_DB_PASSWORD)"
+  existing_database_url="$(read_env_value DATABASE_URL)"
+  if [[ -n "$existing_db_name" ]]; then
+    if [[ -n "$APP_DB_NAME" && "$APP_DB_NAME" != "$existing_db_name" ]]; then
+      echo "APP_DB_NAME differs from the existing .env; refusing to switch databases." >&2
+      exit 1
+    fi
+    APP_DB_NAME="$existing_db_name"
+  fi
+  if [[ -n "$existing_db_user" ]]; then
+    if [[ -n "$APP_DB_USER" && "$APP_DB_USER" != "$existing_db_user" ]]; then
+      echo "APP_DB_USER differs from the existing .env; refusing to switch database roles." >&2
+      exit 1
+    fi
+    APP_DB_USER="$existing_db_user"
+  fi
+  APP_DB_NAME="${APP_DB_NAME:-assetflow}"
+  APP_DB_USER="${APP_DB_USER:-assetflow_app}"
+  if [[ ! "$APP_DB_NAME" =~ ^[a-z][a-z0-9_]{0,62}$ || ! "$APP_DB_USER" =~ ^[a-z][a-z0-9_]{0,62}$ ]]; then
+    echo "Database and user names must be lowercase PostgreSQL identifiers." >&2
+    exit 1
+  fi
+  if [[ -z "$existing_database_url" ]]; then
+    echo "Existing .env has no DATABASE_URL; refusing to change database selection during upgrade." >&2
+    exit 1
+  fi
+  if [[ -z "$existing_db_password" ]]; then
+    echo "Existing .env has no ASSETFLOW_DB_PASSWORD; restore the original credentials before upgrading." >&2
+    exit 1
+  fi
+  assert_local_database_url "$existing_database_url" "$APP_DB_NAME" "$APP_DB_USER" "$existing_db_password"
+  backup_assetflow_installation
+  if ! PGPASSWORD="$existing_db_password" psql --no-psqlrc --no-password \
+    --host=127.0.0.1 --port=5432 --username="$APP_DB_USER" --dbname="$APP_DB_NAME" \
+    --set=ON_ERROR_STOP=1 --tuples-only --no-align --command="SELECT 1" >/dev/null; then
+    echo "The existing application credentials could not connect to the database; refusing to rebuild or restart." >&2
+    exit 1
+  fi
   update_assetflow_checkout
 elif [[ -e "$APP_DIR" && -n "$(find "$APP_DIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
   echo "$APP_DIR exists but is not an AssetFlow Git checkout; refusing to overwrite it." >&2
@@ -231,6 +398,26 @@ else
   git clone "$REPOSITORY_URL" "$APP_DIR"
 fi
 
+APP_UPLOAD_DIR="$(read_env_value UPLOAD_DIR)"
+if [[ "$EXISTING_INSTALLATION" != true || "$UPDATE_EXISTING_ENV" == true ]]; then
+  APP_UPLOAD_DIR="${UPLOAD_DIR:-${APP_UPLOAD_DIR:-/var/lib/assetflow/uploads}}"
+else
+  APP_UPLOAD_DIR="${APP_UPLOAD_DIR:-${UPLOAD_DIR:-/var/lib/assetflow/uploads}}"
+fi
+if [[ "$APP_UPLOAD_DIR" != /* || "$APP_UPLOAD_DIR" == *$'\n'* || "$APP_UPLOAD_DIR" == *$'\r'* ]]; then
+  echo "UPLOAD_DIR must be an absolute, single-line POSIX path." >&2
+  exit 1
+fi
+APP_UPLOAD_DIR_RESOLVED="$(realpath -m -- "$APP_UPLOAD_DIR")"
+for protected_path in "$APP_DIR/dist" "$APP_DIR/node_modules"; do
+  protected_path_resolved="$(realpath -m -- "$protected_path")"
+  if [[ "$APP_UPLOAD_DIR_RESOLVED" == "$protected_path_resolved" ||
+        "$APP_UPLOAD_DIR_RESOLVED" == "$protected_path_resolved/"* ]]; then
+    echo "UPLOAD_DIR must not be inside a build directory that is replaced during upgrades." >&2
+    exit 1
+  fi
+done
+
 # Keep the running process from using files while the deployment is rebuilt.
 systemctl stop assetflow.service >/dev/null 2>&1 || true
 
@@ -238,55 +425,113 @@ if [[ -L "$ENV_FILE" ]]; then
   echo "Refusing to use a symlinked .env file." >&2
   exit 1
 fi
+if [[ -L "$APP_DIR/server/uploads" ]]; then
+  echo "Refusing to change permissions through a symlinked server/uploads directory." >&2
+  exit 1
+fi
 chown root:assetflow "$APP_DIR"
 chmod 0750 "$APP_DIR"
-find "$APP_DIR" -mindepth 1 -maxdepth 1 ! -name '.env*' -exec chown -R root:assetflow {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -type d -exec chmod 0750 {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -type f -perm /111 -exec chmod 0750 {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -type f ! -perm /111 -exec chmod 0640 {} +
+find "$APP_DIR" -mindepth 1 -path "$ENV_FILE" -prune -o \
+  -path "$APP_DIR/server/uploads" -prune -o -path "$APP_UPLOAD_DIR" -prune -o \
+  -exec chown root:assetflow {} +
+find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
+  -path "$APP_UPLOAD_DIR" -prune -o \
+  -type d -exec chmod 0750 {} +
+find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
+  -path "$APP_UPLOAD_DIR" -prune -o \
+  -type f -perm /111 -exec chmod 0750 {} +
+find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
+  -path "$APP_UPLOAD_DIR" -prune -o \
+  -type f ! -perm /111 -exec chmod 0640 {} +
 if [[ -f "$ENV_FILE" ]]; then
   chown root:root "$ENV_FILE"
   chmod 0600 "$ENV_FILE"
 fi
 
-read_env_value() {
-  local key="$1"
-  if [[ -f "$ENV_FILE" ]]; then
-    node "$APP_DIR/scripts/onprem-env.mjs" read "$ENV_FILE" "$key"
-  fi
-}
-
 APP_DB_NAME="${APP_DB_NAME:-$(read_env_value ASSETFLOW_DB_NAME)}"
 APP_DB_NAME="${APP_DB_NAME:-assetflow}"
 APP_DB_USER="${APP_DB_USER:-$(read_env_value ASSETFLOW_DB_USER)}"
 APP_DB_USER="${APP_DB_USER:-assetflow_app}"
-APP_PORT="${APP_PORT:-$(read_env_value BIND_PORT)}"
-APP_PORT="${APP_PORT:-$(read_env_value PORT)}"
+ENV_BIND_PORT="$(read_env_value BIND_PORT)"
+ENV_PORT="$(read_env_value PORT)"
+if [[ "$EXISTING_INSTALLATION" == true && "$UPDATE_EXISTING_ENV" != true ]]; then
+  APP_PORT="${ENV_BIND_PORT:-${ENV_PORT:-${APP_PORT:-5000}}}"
+else
+  APP_PORT="${APP_PORT:-${ENV_BIND_PORT:-${ENV_PORT:-5000}}}"
+fi
 APP_PORT="${APP_PORT:-5000}"
-APP_TRUST_PROXY="${TRUST_PROXY:-$(read_env_value TRUST_PROXY)}"
+ENV_TRUST_PROXY="$(read_env_value TRUST_PROXY)"
+if [[ "$EXISTING_INSTALLATION" == true && "$UPDATE_EXISTING_ENV" != true ]]; then
+  APP_TRUST_PROXY="${ENV_TRUST_PROXY:-${TRUST_PROXY:-loopback}}"
+else
+  APP_TRUST_PROXY="${TRUST_PROXY:-${ENV_TRUST_PROXY:-loopback}}"
+fi
 APP_TRUST_PROXY="${APP_TRUST_PROXY:-loopback}"
-APP_COOKIE_SECURE="${COOKIE_SECURE:-$(read_env_value COOKIE_SECURE)}"
+ENV_COOKIE_SECURE="$(read_env_value COOKIE_SECURE)"
+if [[ "$EXISTING_INSTALLATION" == true && "$UPDATE_EXISTING_ENV" != true ]]; then
+  APP_COOKIE_SECURE="${ENV_COOKIE_SECURE:-${COOKIE_SECURE:-auto}}"
+else
+  APP_COOKIE_SECURE="${COOKIE_SECURE:-${ENV_COOKIE_SECURE:-auto}}"
+fi
 APP_COOKIE_SECURE="${APP_COOKIE_SECURE:-auto}"
 APP_COOKIE_SECURE="${APP_COOKIE_SECURE,,}"
-APP_SESSION_IDLE_TIMEOUT_MS="${SESSION_IDLE_TIMEOUT_MS:-$(read_env_value SESSION_IDLE_TIMEOUT_MS)}"
-APP_SESSION_IDLE_TIMEOUT_MS="${APP_SESSION_IDLE_TIMEOUT_MS:-28800000}"
-APP_UPLOAD_DIR="$(read_env_value UPLOAD_DIR)"
-APP_UPLOAD_DIR="${APP_UPLOAD_DIR:-${UPLOAD_DIR:-/var/lib/assetflow/uploads}}"
-if [[ "$APP_UPLOAD_DIR" != /* || "$APP_UPLOAD_DIR" == *$'\n'* || "$APP_UPLOAD_DIR" == *$'\r'* ]]; then
-  echo "UPLOAD_DIR must be an absolute, single-line POSIX path." >&2
-  exit 1
+ENV_SESSION_IDLE_TIMEOUT_MS="$(read_env_value SESSION_IDLE_TIMEOUT_MS)"
+if [[ "$EXISTING_INSTALLATION" == true && "$UPDATE_EXISTING_ENV" != true ]]; then
+  APP_SESSION_IDLE_TIMEOUT_MS="${ENV_SESSION_IDLE_TIMEOUT_MS:-${SESSION_IDLE_TIMEOUT_MS:-28800000}}"
+else
+  APP_SESSION_IDLE_TIMEOUT_MS="${SESSION_IDLE_TIMEOUT_MS:-${ENV_SESSION_IDLE_TIMEOUT_MS:-28800000}}"
 fi
+APP_SESSION_IDLE_TIMEOUT_MS="${APP_SESSION_IDLE_TIMEOUT_MS:-28800000}"
 UPLOAD_DIR_ENV="${APP_UPLOAD_DIR//\\/\\\\}"
 UPLOAD_DIR_ENV="${UPLOAD_DIR_ENV//\"/\\\"}"
+
+ENV_ENABLE_HTTPS="$(read_env_value ENABLE_HTTPS)"
+if [[ "$EXISTING_INSTALLATION" == true && "$UPDATE_EXISTING_ENV" != true ]]; then
+  ENABLE_HTTPS="${ENV_ENABLE_HTTPS:-${ENABLE_HTTPS:-false}}"
+else
+  ENABLE_HTTPS="${ENABLE_HTTPS:-${ENV_ENABLE_HTTPS:-false}}"
+fi
+TLS_PROXY_ACTIVE=false
+if [[ -L /etc/nginx/sites-enabled/assetflow-https.conf ]] &&
+  [[ "$(readlink -f -- /etc/nginx/sites-enabled/assetflow-https.conf)" == "/etc/nginx/sites-available/assetflow-https.conf" ]]; then
+  TLS_PROXY_ACTIVE=true
+fi
+if [[ "$EXISTING_INSTALLATION" == true && -z "$ENV_ENABLE_HTTPS" && "$TLS_PROXY_ACTIVE" == true ]]; then
+  ENABLE_HTTPS=true
+fi
+case "$ENABLE_HTTPS" in
+  true|false) ;;
+  *) echo "ENABLE_HTTPS must be true or false." >&2; exit 1 ;;
+esac
+if [[ "$EXISTING_INSTALLATION" == true && "$TLS_PROXY_ACTIVE" == true && "$ENABLE_HTTPS" != true ]]; then
+  echo "An enabled AssetFlow HTTPS proxy conflicts with ENABLE_HTTPS=false; resolve the TLS configuration explicitly before upgrading." >&2
+  exit 1
+fi
+ENV_TLS_SERVER_NAME="$(read_env_value TLS_SERVER_NAME)"
+if [[ "$EXISTING_INSTALLATION" == true && "$UPDATE_EXISTING_ENV" != true ]]; then
+  TLS_SERVER_NAME="${ENV_TLS_SERVER_NAME:-${TLS_SERVER_NAME:-}}"
+else
+  TLS_SERVER_NAME="${TLS_SERVER_NAME:-${ENV_TLS_SERVER_NAME:-}}"
+fi
 if [[ "$ENABLE_HTTPS" == "true" ]]; then
-  APP_HOST="${BIND_HOST:-${HOST:-127.0.0.1}}"
+  ENV_BIND_HOST="$(read_env_value BIND_HOST)"
+  ENV_HOST="$(read_env_value HOST)"
+  if [[ "$EXISTING_INSTALLATION" == true && "$UPDATE_EXISTING_ENV" != true ]]; then
+    APP_HOST="${ENV_BIND_HOST:-${ENV_HOST:-127.0.0.1}}"
+  else
+    APP_HOST="${BIND_HOST:-${HOST:-${ENV_BIND_HOST:-${ENV_HOST:-127.0.0.1}}}}"
+  fi
   if [[ "$APP_HOST" != "127.0.0.1" && "$APP_HOST" != "0.0.0.0" ]]; then
     echo "The host-native HTTPS proxy requires HOST=127.0.0.1 or HOST=0.0.0.0." >&2; exit 1
   fi
 else
-  APP_HOST="${BIND_HOST:-${HOST:-$(read_env_value BIND_HOST)}}"
-  APP_HOST="${APP_HOST:-$(read_env_value HOST)}"
-  APP_HOST="${APP_HOST:-0.0.0.0}"
+  ENV_BIND_HOST="$(read_env_value BIND_HOST)"
+  ENV_HOST="$(read_env_value HOST)"
+  if [[ "$EXISTING_INSTALLATION" == true && "$UPDATE_EXISTING_ENV" != true ]]; then
+    APP_HOST="${ENV_BIND_HOST:-${ENV_HOST:-${BIND_HOST:-${HOST:-0.0.0.0}}}}"
+  else
+    APP_HOST="${BIND_HOST:-${HOST:-${ENV_BIND_HOST:-${ENV_HOST:-0.0.0.0}}}}"
+  fi
 fi
 if [[ ! "$APP_TRUST_PROXY" =~ ^[a-zA-Z0-9.,:/[:space:]-]+$ || "$APP_TRUST_PROXY" == *$'\n'* || "$APP_TRUST_PROXY" == *$'\r'* ]]; then
   echo "TRUST_PROXY must be a boolean, hop count, or comma-separated IP/CIDR list." >&2; exit 1
@@ -302,6 +547,19 @@ fi
 if [[ ! "$APP_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]; then
   echo "HOST must be a valid single hostname/IP binding." >&2; exit 1
 fi
+PRIMARY_IPV4="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{ for (i=1; i<=NF; i++) if ($i == "src") { print $(i+1); exit } }' || true)"
+PRIMARY_IPV4="${PRIMARY_IPV4:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
+PRIMARY_IPV4="${PRIMARY_IPV4:-127.0.0.1}"
+if [[ "$ENABLE_HTTPS" == "true" && -z "$TLS_SERVER_NAME" && -f /etc/nginx/sites-available/assetflow-https.conf ]]; then
+  if grep -q '^# AssetFlow managed HTTPS proxy$' /etc/nginx/sites-available/assetflow-https.conf; then
+    TLS_SERVER_NAME="$(awk '$1 == "server_name" { gsub(/;/, "", $2); print $2; exit }' /etc/nginx/sites-available/assetflow-https.conf)"
+  fi
+fi
+TLS_SERVER_NAME="${TLS_SERVER_NAME:-$PRIMARY_IPV4}"
+if [[ "$ENABLE_HTTPS" == "true" && ! "$TLS_SERVER_NAME" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ ]]; then
+  echo "TLS_SERVER_NAME must be a hostname or IPv4 address." >&2
+  exit 1
+fi
 HEALTH_URL="http://127.0.0.1:${APP_PORT}/api/health"
 
 DB_PASSWORD="$(read_env_value ASSETFLOW_DB_PASSWORD)"
@@ -316,6 +574,10 @@ if [[ -z "$DB_PASSWORD" ]]; then
 fi
 SESSION_SECRET="$(read_env_value SESSION_SECRET)"
 if [[ -z "$SESSION_SECRET" ]]; then
+  if [[ "$EXISTING_INSTALLATION" == true ]]; then
+    echo "Existing .env has no SESSION_SECRET; refusing to rotate or replace the active session secret." >&2
+    exit 1
+  fi
   SESSION_SECRET="$(openssl rand -hex 48)"
 elif [[ "${#SESSION_SECRET}" -lt 32 ]]; then
   echo "Existing SESSION_SECRET is too short; correct it explicitly instead of silently rotating sessions." >&2
@@ -353,30 +615,36 @@ DO \$assetflow_role\$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${APP_DB_USER}') THEN
     EXECUTE format('CREATE ROLE ${APP_DB_USER} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD %L', '${DB_PASSWORD}');
-  ELSE
-    EXECUTE format('ALTER ROLE ${APP_DB_USER} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD %L', '${DB_PASSWORD}');
   END IF;
 END;
 \$assetflow_role\$;
 SELECT format('CREATE DATABASE ${APP_DB_NAME} OWNER ${APP_DB_USER}')
 WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = '${APP_DB_NAME}')\\gexec
-ALTER DATABASE ${APP_DB_NAME} OWNER TO ${APP_DB_USER};
-GRANT ALL PRIVILEGES ON DATABASE ${APP_DB_NAME} TO ${APP_DB_USER};
 SQL
 
-sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --dbname="$APP_DB_NAME" <<SQL
+if [[ "$APP_DATABASE_EXISTS" != true ]]; then
+  sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 <<SQL
+ALTER DATABASE ${APP_DB_NAME} OWNER TO ${APP_DB_USER};
+SQL
+  sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --dbname="$APP_DB_NAME" <<SQL
 ALTER SCHEMA public OWNER TO ${APP_DB_USER};
 GRANT ALL ON SCHEMA public TO ${APP_DB_USER};
 SQL
+fi
 
 ENV_TEMP="$(mktemp "${APP_DIR}/.env.XXXXXX")"
 trap 'rm -f "${ENV_TEMP:-}" "${BOOTSTRAP_FILE:-}"' EXIT
 chmod 0600 "$ENV_TEMP"
-if [[ -f "$ENV_FILE" ]]; then
-  # Preserve optional operator settings while replacing installer-managed values.
-  node "$APP_DIR/scripts/onprem-env.mjs" unmanaged "$ENV_FILE" > "$ENV_TEMP"
-fi
-cat >> "$ENV_TEMP" <<EOF
+if [[ -f "$ENV_FILE" && "$EXISTING_INSTALLATION" == true && "$UPDATE_EXISTING_ENV" != true ]]; then
+  rm -f "$ENV_TEMP"
+  ENV_TEMP=""
+  echo "Preserving existing .env bytes; set UPDATE_EXISTING_ENV=true to update installer-managed values."
+else
+  if [[ -f "$ENV_FILE" ]]; then
+    # Existing values are only replaced when the operator explicitly opts in.
+    node "$APP_DIR/scripts/onprem-env.mjs" unmanaged "$ENV_FILE" > "$ENV_TEMP"
+  fi
+  cat >> "$ENV_TEMP" <<EOF
 ASSETFLOW_DB_NAME=${APP_DB_NAME}
 ASSETFLOW_DB_USER=${APP_DB_USER}
 ASSETFLOW_DB_PASSWORD=${DB_PASSWORD}
@@ -389,10 +657,13 @@ HOST=${APP_HOST}
 TRUST_PROXY="${APP_TRUST_PROXY}"
 COOKIE_SECURE=${APP_COOKIE_SECURE}
 SESSION_IDLE_TIMEOUT_MS=${APP_SESSION_IDLE_TIMEOUT_MS}
+ENABLE_HTTPS=${ENABLE_HTTPS}
+TLS_SERVER_NAME=${TLS_SERVER_NAME}
 EOF
-chown root:root "$ENV_TEMP"
-chmod 0600 "$ENV_TEMP"
-mv -f "$ENV_TEMP" "$ENV_FILE"
+  chown root:root "$ENV_TEMP"
+  chmod 0600 "$ENV_TEMP"
+  mv -f "$ENV_TEMP" "$ENV_FILE"
+fi
 
 echo "Installing dependencies and building the production application..."
 rm -rf -- "$APP_DIR/node_modules" "$APP_DIR/dist"
@@ -414,10 +685,15 @@ runuser -u assetflow -- bash -c \
 
 # Make application code and dependencies read-only to the service account. Only
 # the explicit upload directories and its private home remain writable at runtime.
-find "$APP_DIR" -mindepth 1 -maxdepth 1 ! -name '.env*' -exec chown -R root:assetflow {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -type d -exec chmod 0750 {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -type f -perm /111 -exec chmod 0750 {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -type f ! -perm /111 -exec chmod 0640 {} +
+find "$APP_DIR" -mindepth 1 -path "$ENV_FILE" -prune -o \
+  -path "$APP_DIR/server/uploads" -prune -o -path "$APP_UPLOAD_DIR" -prune -o \
+  -exec chown root:assetflow {} +
+find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
+  -path "$APP_UPLOAD_DIR" -prune -o -type d -exec chmod 0750 {} +
+find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
+  -path "$APP_UPLOAD_DIR" -prune -o -type f -perm /111 -exec chmod 0750 {} +
+find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
+  -path "$APP_UPLOAD_DIR" -prune -o -type f ! -perm /111 -exec chmod 0640 {} +
 chown root:root "$ENV_FILE"
 chmod 0600 "$ENV_FILE"
 install -d -o assetflow -g assetflow -m 0750 \
@@ -426,9 +702,24 @@ install -d -o assetflow -g assetflow -m 0750 \
   "$APP_DIR/server/uploads" \
   "$APP_DIR/server/uploads/project-documents" \
   "$APP_DIR/server/uploads/backup-evidence"
-chown -R assetflow:assetflow "$APP_DIR/server/uploads"
+if [[ ! -d "$APP_UPLOAD_DIR" ]]; then
+  install -d -o assetflow -g assetflow -m 0750 "$APP_UPLOAD_DIR"
+fi
+if ! runuser -u assetflow -- test -r "$APP_UPLOAD_DIR" -a -w "$APP_UPLOAD_DIR"; then
+  echo "UPLOAD_DIR is not readable and writable by the assetflow service account; adjust its permissions without moving or deleting existing files." >&2
+  exit 1
+fi
 
 NODE_BIN="$(command -v node)"
+systemd_escape() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//%/%%}"
+  printf '%s' "$value"
+}
+APP_UPLOAD_DIR_SYSTEMD="$(systemd_escape "$APP_UPLOAD_DIR")"
+APP_TRUST_PROXY_SYSTEMD="$(systemd_escape "$APP_TRUST_PROXY")"
 cat > "$SYSTEMD_UNIT" <<EOF
 [Unit]
 Description=AssetFlow IT Asset and Service Management
@@ -441,6 +732,15 @@ Type=simple
 User=assetflow
 Group=assetflow
 WorkingDirectory=${APP_DIR}
+Environment=NODE_ENV=production
+Environment=PORT=${APP_PORT}
+Environment=HOST=${APP_HOST}
+Environment="UPLOAD_DIR=${APP_UPLOAD_DIR_SYSTEMD}"
+Environment="TRUST_PROXY=${APP_TRUST_PROXY_SYSTEMD}"
+Environment=COOKIE_SECURE=${APP_COOKIE_SECURE}
+Environment=SESSION_IDLE_TIMEOUT_MS=${APP_SESSION_IDLE_TIMEOUT_MS}
+Environment=ENABLE_HTTPS=${ENABLE_HTTPS}
+Environment="TLS_SERVER_NAME=${TLS_SERVER_NAME}"
 EnvironmentFile=${ENV_FILE}
 ExecStart=${NODE_BIN} ${APP_DIR}/dist/index.js
 Restart=on-failure
@@ -478,9 +778,6 @@ if [[ "$healthy" != "true" ]]; then
   exit 1
 fi
 
-PRIMARY_IPV4="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{ for (i=1; i<=NF; i++) if ($i == "src") { print $(i+1); exit } }' || true)"
-PRIMARY_IPV4="${PRIMARY_IPV4:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
-PRIMARY_IPV4="${PRIMARY_IPV4:-127.0.0.1}"
 OPEN_URL="http://${PRIMARY_IPV4}:${APP_PORT}"
 if [[ "$ENABLE_HTTPS" == "true" ]]; then
   TLS_SERVER_NAME="${TLS_SERVER_NAME:-$PRIMARY_IPV4}"
@@ -496,6 +793,8 @@ if [[ "$ENABLE_HTTPS" == "true" ]]; then
   TLS_SERVER_NAME="$TLS_SERVER_NAME" APP_PORT="$APP_PORT" \
     TLS_CERT_FILE="${TLS_CERT_FILE:-}" TLS_KEY_FILE="${TLS_KEY_FILE:-}" \
     TLS_REGENERATE="${TLS_REGENERATE:-false}" \
+    ALLOW_TLS_REPLACEMENT="$ALLOW_TLS_REPLACEMENT" \
+    ALLOW_TLS_CONFIG_UPDATE="$ALLOW_TLS_CONFIG_UPDATE" \
     bash "$APP_DIR/scripts/onprem-https.sh"
   OPEN_URL="https://${TLS_SERVER_NAME}"
 fi

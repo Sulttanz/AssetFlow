@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -51,6 +51,92 @@ function update(app: string) {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe("on-prem installer automatic preservation", { timeout: 20000 }, () => {
+  it("backs up the existing database, environment, service, TLS files, and uploads before upgrade", () => {
+    const root = mkdtempSync(join(tmpdir(), "assetflow-installer-backup-"));
+    roots.push(root);
+    const app = join(root, "app");
+    const backupRoot = join(root, "backups");
+    const configRoot = join(root, "etc-assetflow");
+    const nginxConfig = join(root, "nginx", "assetflow.conf");
+    const nginxLink = join(root, "nginx-enabled", "assetflow.conf");
+    const systemdUnit = join(root, "systemd", "assetflow.service");
+    mkdirSync(join(app, "server/uploads"), { recursive: true });
+    mkdirSync(configRoot);
+    mkdirSync(join(root, "nginx"));
+    mkdirSync(join(root, "nginx-enabled"));
+    mkdirSync(join(root, "systemd"));
+    writeFileSync(join(app, ".env"), "DATABASE_URL=postgresql://preserved\n");
+    writeFileSync(join(app, "server/uploads/receipt.txt"), "local upload\n");
+    writeFileSync(join(configRoot, "server.key"), "private test key\n");
+    writeFileSync(nginxConfig, "managed TLS config\n");
+    writeFileSync(systemdUnit, "service config\n");
+    symlinkSync(nginxConfig, nginxLink);
+
+    const result = spawnSync("bash", ["-euo", "pipefail", "-c", `
+      ${helpers}
+      APP_DIR="$TEST_APP"
+      ENV_FILE="$APP_DIR/.env"
+      APP_DB_NAME=assetflow
+      SYSTEMD_UNIT="$TEST_SYSTEMD"
+      BACKUP_DIR="$TEST_BACKUPS"
+      ASSETFLOW_CONFIG_DIR="$TEST_ASSETFLOW_CONFIG"
+      NGINX_SITE_CONFIG="$TEST_NGINX_CONFIG"
+      NGINX_SITE_LINK="$TEST_NGINX_LINK"
+      sudo() {
+        if [[ "$*" == *pg_dump* ]]; then printf 'custom-format-database-dump'
+        elif [[ "$*" == *psql* ]]; then printf '1'
+        else return 1; fi
+      }
+      backup_assetflow_installation
+      printf 'BACKUP:%s\\n' "$UPGRADE_BACKUP_DIR"
+    `], {
+      encoding: "utf8",
+      env: {
+        ...env, TEST_APP: app, TEST_BACKUPS: backupRoot,
+        TEST_ASSETFLOW_CONFIG: configRoot, TEST_NGINX_CONFIG: nginxConfig,
+        TEST_NGINX_LINK: nginxLink, TEST_SYSTEMD: systemdUnit,
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const backup = result.stdout.match(/BACKUP:(.+)/)?.[1]?.trim();
+    expect(backup).toBeTruthy();
+    expect(statSync(backup!).mode & 0o777).toBe(0o700);
+    expect(readFileSync(join(backup!, "database.dump"), "utf8")).toBe("custom-format-database-dump");
+    expect(readFileSync(join(backup!, "config/.env"), "utf8")).toBe("DATABASE_URL=postgresql://preserved\n");
+    expect(readFileSync(join(backup!, "config/assetflow.service"), "utf8")).toBe("service config\n");
+    expect(readFileSync(join(backup!, "config/etc-assetflow/server.key"), "utf8")).toBe("private test key\n");
+    expect(readFileSync(join(backup!, "config/assetflow-https.conf"), "utf8")).toBe("managed TLS config\n");
+    expect(readlinkSync(join(backup!, "config/assetflow-https-enabled.conf"))).toBe(nginxConfig);
+    expect(readFileSync(join(app, "server/uploads/receipt.txt"), "utf8")).toBe("local upload\n");
+  });
+
+  it("refuses to update when a reachable database cannot be backed up", () => {
+    const root = mkdtempSync(join(tmpdir(), "assetflow-installer-backup-failure-"));
+    roots.push(root);
+    const app = join(root, "app");
+    mkdirSync(app);
+    writeFileSync(join(app, ".env"), "DATABASE_URL=postgresql://preserved\n");
+    const result = spawnSync("bash", ["-euo", "pipefail", "-c", `
+      ${helpers}
+      APP_DIR="$TEST_APP"
+      ENV_FILE="$APP_DIR/.env"
+      APP_DB_NAME=assetflow
+      BACKUP_DIR="$TEST_BACKUPS"
+      sudo() {
+        if [[ "$*" == *pg_dump* ]]; then return 1
+        elif [[ "$*" == *psql* ]]; then printf '1'
+        else return 1; fi
+      }
+      backup_assetflow_installation
+    `], {
+      encoding: "utf8",
+      env: { ...env, TEST_APP: app, TEST_BACKUPS: join(root, "backups") },
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("PostgreSQL backup failed");
+    expect(readFileSync(join(app, ".env"), "utf8")).toBe("DATABASE_URL=postgresql://preserved\n");
+  });
+
   it("updates a clean checkout without creating a stash", () => {
     const { app, upstream } = fixture();
     publish(upstream);

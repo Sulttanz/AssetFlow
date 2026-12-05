@@ -61,8 +61,10 @@ NODE
 )
 
 cd "$RELEASE_DIR"
-echo "Installing locked production dependencies..."
-npm ci --omit=dev
+echo "Installing the locked build/runtime dependency tree..."
+# The current bundled server still imports Vite configuration at runtime.
+# Keep devDependencies until that import graph is split and cold-start tested.
+npm ci --include=dev
 
 case "$SERVICE_MANAGER" in
   systemd)

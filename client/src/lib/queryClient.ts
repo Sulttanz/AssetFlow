@@ -115,11 +115,14 @@ export function subscribeToSessionRevocation(
   };
 }
 
-function clearPrivateDataForRevokedSession(url: string, status: number) {
+function clearPrivateDataForRevokedSession(url: string, status: number, expectedUserId?: string) {
   const path = url.split(/[?#]/, 1)[0];
   if (status !== 401 || nonSessionUnauthorizedPaths.has(path)) return;
   const currentUser = queryClient.getQueryData<{ id?: string }>(["/api/user"]);
-  if (!currentUser) return;
+  if (
+    !currentUser ||
+    (expectedUserId !== undefined && currentUser.id !== expectedUserId)
+  ) return;
   if (clearPrivateQueryState(queryClient) && typeof currentUser.id === "string") {
     notifyOtherTabsOfSessionRevocation(currentUser.id);
   }
@@ -158,23 +161,38 @@ export async function apiRequest(
 }
 
 type UnauthorizedBehavior = "returnNull" | "throw";
-export const getQueryFn: <T>(options: {
+export const getQueryFn = <T>(options: {
   on401: UnauthorizedBehavior;
-}) => QueryFunction<T> =
-  ({ on401: unauthorizedBehavior }) =>
-  async ({ queryKey }) => {
-    const res = await fetch(queryKey.join("/") as string, {
+  // Session rechecks may finish after logout/account replacement. Check identity
+  // before handling status and again after async body parsing, before caching.
+  expectedUserId?: string;
+}): QueryFunction<T> => {
+  const { on401: unauthorizedBehavior, expectedUserId } = options;
+  return async ({ queryKey }) => {
+    const url = queryKey.join("/") as string;
+    const res = await fetch(url, {
       credentials: "include",
     });
 
-    clearPrivateDataForRevokedSession(queryKey.join("/") as string, res.status);
+    const cachedUser = queryClient.getQueryData<{ id?: string } | null>(["/api/user"]);
+    if (expectedUserId !== undefined && cachedUser?.id !== expectedUserId) {
+      return (cachedUser ?? null) as T;
+    }
+
+    clearPrivateDataForRevokedSession(url, res.status, expectedUserId);
     if (unauthorizedBehavior === "returnNull" && res.status === 401) {
-      return null;
+      return null as T;
     }
 
     await throwIfResNotOk(res);
-    return await res.json();
+    const data = await res.json();
+    if (expectedUserId !== undefined) {
+      const currentUser = queryClient.getQueryData<{ id?: string } | null>(["/api/user"]);
+      if (currentUser?.id !== expectedUserId) return (currentUser ?? null) as T;
+    }
+    return data as T;
   };
+};
 
 export const queryClient = new QueryClient({
   defaultOptions: {

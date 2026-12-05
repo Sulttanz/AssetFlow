@@ -2,7 +2,7 @@
 
 This runbook upgrades a staged, built release on a Linux host. The application applies its
 allowlisted, additive SQL migrations during startup, before it accepts application traffic.
-The upgrade script takes a PostgreSQL backup, installs the release's locked production
+The upgrade script takes a PostgreSQL backup, installs the release's locked build/runtime
 dependencies, restarts the selected process manager, and waits for the database-backed
 `GET /api/health` readiness check.
 
@@ -23,11 +23,29 @@ curl --fail --silent --show-error --location \
   https://raw.githubusercontent.com/Sulttanz/AssetFlow/main/scripts/onprem-install.sh | sudo bash
 ```
 
-The installer is idempotent for an existing checkout and database: it refuses to overwrite
-an unrelated directory, automatically stashes local Git changes before updating `origin/main`, keeps the database and session
-secrets already in `/opt/assetflow/.env`, and preserves existing users and passwords. It
-creates a dedicated PostgreSQL role/database, installs dependencies, builds the app,
-configures and starts `assetflow.service` **once**, and waits for `/api/health`.
+For an existing `/opt/assetflow` installation, the same command first creates a private,
+timestamped backup under `/var/backups/assetflow/`. It includes a PostgreSQL custom-format
+dump when the local application database exists, plus `.env`, the systemd unit, TLS
+certificates/configuration, and the managed Nginx site/link. If the database exists but
+cannot be backed up, the installer stops before changing the checkout or service. It refuses
+to overwrite an unrelated directory or switch the existing database/role, automatically
+stashes local Git changes before updating `origin/main`, and does not reset existing role
+passwords or database ownership.
+
+Existing `.env` files are preserved byte-for-byte by default. The installer reads settings
+without executing the file; it supplies safe defaults through systemd for missing non-secret
+runtime settings. To intentionally rewrite installer-managed settings after the backup, use
+`UPDATE_EXISTING_ENV=true`. Existing environment values remain the default; use the flag
+only when you intend the supplied installer settings to replace them. A missing existing
+`SESSION_SECRET`, missing database credentials, or non-local/mismatched `DATABASE_URL`
+causes the upgrade to stop rather than generating new credentials or redirecting the app.
+Fresh installs create a new protected `.env`.
+
+The installer preserves existing users, passwords, database records, and local upload file
+contents. It excludes `/opt/assetflow/server/uploads` and the configured `UPLOAD_DIR` from
+recursive ownership/permission changes, and refuses upload paths inside `dist/` or
+`node_modules/`, which are rebuilt. It builds the app, configures and starts
+`assetflow.service` **once**, and waits for `/api/health`.
 
 The installer runs `npm run build:onprem` as the unprivileged `assetflow` build user.
 That command uses `npm ci --include=dev` before `npm run build`, so Vite, esbuild,
@@ -35,7 +53,7 @@ TypeScript tooling, and the `tsx` baseline generator remain available even when 
 calling environment exports `NODE_ENV=production` or omits development dependencies by
 default. These tools stay in `devDependencies`; the production security gate remains
 `npm audit --omit=dev --audit-level=high`, and systemd still runs with `NODE_ENV=production`.
-The existing post-build read-only code permissions and root-only `.env` are unchanged.
+Application code remains read-only to the service account and `.env` stays root-only.
 
 The build generates `dist/onprem-bootstrap.sql` from the complete Drizzle schema. On the
 first startup, under the same advisory lock as the migration runner, the app checks the
@@ -75,12 +93,15 @@ Database and session secrets are generated on first install and stored in
 and injects its values into the non-root `assetflow` process. The application directory is
 not writable by the service account after the build, so the process cannot replace the
 root-only `.env`; only its upload directories and private home are writable. Keep any
-operator-added environment variables in `.env`; the installer preserves unmanaged entries
-on reruns. Prefer one raw `KEY=value` assignment per line with no `export`, expansion, or
+operator-added environment variables in `.env`; the installer leaves the file untouched on
+normal upgrades and preserves unmanaged entries when `UPDATE_EXISTING_ENV=true`. Prefer one
+raw `KEY=value` assignment per line with no `export`, expansion, or
 multiline values. The installer can also read whitespace around assignments, `export`
 prefixes, single/double quoted single-line values, and trailing comments (after whitespace).
 It never executes or sources this file. Installer-managed values are rewritten in a
-consistent systemd-compatible format; session secrets are quoted safely. Malformed
+consistent systemd-compatible format only when `UPDATE_EXISTING_ENV=true`; otherwise missing
+non-secret defaults are supplied in the systemd unit and the original file bytes are kept.
+Malformed
 credentials fail with a diagnostic instead of being silently replaced. Existing role
 credentials cannot be regenerated if their managed password has been lost: restore the
 root-only environment file before retrying.
@@ -115,13 +136,30 @@ created stash remains available at the printed reference.
 After successful health checks and administrator setup, every run prints the
 target URL/host, health status, service-status command, protected `.env` path,
 database name/user/host/port (never the database password), local-change restore
-status, TLS reuse/generation status, and a browser hard-refresh reminder.
+status, TLS reuse/generation status, backup location, and a browser hard-refresh reminder.
 Fresh administrator setup prints the new one-time password and a save-now reminder.
 Existing installations explicitly report that the administrator password and
-existing database credentials were reused unchanged. Existing `.env` secrets and
-unmanaged settings are preserved; installer-managed runtime values are still
-normalized as described above, so this does not promise byte-for-byte `.env` identity
-or prevent intentional configuration changes.
+existing database credentials were reused unchanged. Existing `.env` files remain
+byte-for-byte unchanged by default. `UPDATE_EXISTING_ENV=true` is the explicit opt-in
+for updating installer-managed values after a backup.
+
+### Upgrading an existing `/opt/assetflow` host
+
+1. Confirm `/var/backups/assetflow` is on persistent storage, outside `/opt/assetflow`,
+   and has room for a full database dump plus configuration files.
+2. Run `sudo bash /opt/assetflow/scripts/onprem-install.sh` (or the trusted current
+   installer source). The installer verifies the current local database settings, creates
+   the timestamped backup, updates the checkout, rebuilds, starts the systemd service, and
+   waits for `/api/health`.
+3. Keep the backup until the application and existing uploaded files are verified. The app
+   applies only pending, checksum-verified, additive SQL migrations from
+   `migrations/onprem/` during startup; it never runs schema push during an upgrade.
+
+To intentionally change installer-managed `.env` values, use
+`UPDATE_EXISTING_ENV=true`. Existing database names, roles, passwords, and database URLs
+cannot be redirected by installer arguments. HTTPS certificate replacement requires
+`ALLOW_TLS_REPLACEMENT=true`; replacing the managed Nginx site requires
+`ALLOW_TLS_CONFIG_UPDATE=true`.
 
 `APP_DIR` defaults to `/opt/assetflow`. Custom paths must be a dedicated directory below
 `/opt/` or `/srv/`; the installer canonicalizes and validates the path before ownership or
@@ -208,7 +246,11 @@ The TLS directory is root-only (`0700`), the private key is `root:root` mode `06
 and existing valid certificates are reused on reruns. Supplied certificates are checked
 for expiry, SAN/name match, and key match before activation. It refuses to overwrite an
 unmanaged site with the same filename. `nginx -t` runs before reload/start; validation
-failure restores the previous AssetFlow site and certificate/key files.
+failure restores the previous AssetFlow site and certificate/key files. On reruns,
+existing certificate bytes/metadata and an unchanged managed site are left alone.
+Replacing an existing certificate pair requires `ALLOW_TLS_REPLACEMENT=true`;
+changing/re-enabling the managed site requires `ALLOW_TLS_CONFIG_UPDATE=true`. Both
+paths create private timestamped backups before modifying existing files.
 
 The final certificate is `/etc/assetflow/tls/server.crt` (`root:root`, `0644`) and the
 private key is `/etc/assetflow/tls/server.key` (`root:root`, `0600`). A normal rerun
@@ -219,11 +261,12 @@ silently replaced. Provide both custom paths together if using an operator certi
 To **deliberately replace** the existing pair with a newly generated self-signed pair:
 
 ```sh
-sudo env TLS_SERVER_NAME=192.168.6.1 TLS_REGENERATE=true \
+sudo env TLS_SERVER_NAME=192.168.6.1 TLS_REGENERATE=true ALLOW_TLS_REPLACEMENT=true \
   bash /opt/assetflow/scripts/onprem-https.sh
 ```
 
-The full installer also accepts `ENABLE_HTTPS=true TLS_REGENERATE=true`. Do not combine
+The full installer also accepts `ENABLE_HTTPS=true TLS_REGENERATE=true ALLOW_TLS_REPLACEMENT=true`.
+Do not combine
 regeneration with custom certificate paths. Regeneration changes the key and certificate
 fingerprint, so clients that trust/pin the old self-signed certificate must trust the new
 one through the approved process. Nginx validation runs before enabling/start/reload.
@@ -344,7 +387,8 @@ certificate/name is trusted; bypassing certificate warnings is not a production 
    - creates a custom-format `pg_dump` backup with owner-only file permissions in an
      exclusively created timestamp/PID/random directory before changing dependencies or
      restarting. Existing backups are never overwritten;
-   - runs `npm ci --omit=dev` from the staged release;
+    - runs `npm ci --include=dev` from the staged release because the current bundle still
+      imports build-tool configuration at runtime;
    - restarts the chosen systemd, PM2, or Docker process;
    - waits up to 60 seconds for `/api/health` to confirm the application connected to
      PostgreSQL and completed startup migrations.

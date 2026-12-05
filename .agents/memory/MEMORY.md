@@ -60,6 +60,7 @@
 - [Report export test boundaries](report-export-test-boundaries.md) — test client export payloads and PDF table inputs deterministically; verify XLSX serialization at the server workbook layer.
 - [Global controls and test selectors](global-control-test-selectors.md) — header controls can change role-based test ordering; target filters by name or region rather than position.
 - [Authentication error semantics](authentication-error-semantics.md) — a 401 triggers cross-tab session revocation; return validation errors for bad input without signing users out.
+- [Authentication response ownership](auth-response-ownership.md) — older session checks must not override logout or account replacement, including during delayed body parsing.
 - [Route import recovery](route-import-recovery.md) — contain page-download failures locally; keep retries bounded and full reloads user-controlled to protect unsaved forms.
 - [Protected reference data](protected-reference-data.md) — protect built-ins without overwriting customer settings; preserve text identities and distinct legacy condition values.
 - [Session lifetime policy](session-lifetime-policy.md) — one active login per account; shared configurable eight-hour idle default and authoritative store expiry.

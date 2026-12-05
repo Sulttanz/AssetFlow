@@ -142,8 +142,12 @@ describe("on-prem deployment safeguards", () => {
     const helper = await readFile("scripts/onprem-https.sh", "utf8");
     const installer = await readFile("scripts/onprem-install.sh", "utf8");
     expect(spawnSync("bash", ["-n", "scripts/onprem-https.sh"]).status).toBe(0);
-    expect(installer).toContain('ENABLE_HTTPS="${ENABLE_HTTPS:-false}"');
-    expect(installer).toContain('APP_HOST="${BIND_HOST:-${HOST:-127.0.0.1}}"');
+    expect(installer).toContain('ENABLE_HTTPS="${ENABLE_HTTPS:-}"');
+    expect(installer).toContain("UPDATE_EXISTING_ENV");
+    expect(installer).toContain("backup_assetflow_installation");
+    expect(installer).toContain('APP_DATABASE_EXISTS=false');
+    expect(installer).toContain('systemd_escape "$APP_UPLOAD_DIR"');
+    expect(installer).toContain('APP_HOST="${BIND_HOST:-${HOST:-${ENV_BIND_HOST:-${ENV_HOST:-127.0.0.1}}}}"');
     expect(installer).toContain('APP_PORT="${BIND_PORT:-${PORT:-}}"');
     expect(installer).toContain("scripts/onprem-https.sh");
     const certificateHelper = await readFile("scripts/onprem-tls.sh", "utf8");
@@ -159,6 +163,30 @@ describe("on-prem deployment safeguards", () => {
     expect(helper.indexOf("if ! nginx -t;")).toBeLessThan(helper.indexOf("systemctl reload nginx"));
     expect(helper).toContain('if [[ "$TLS_PAIR_REUSED" != true ]]; then');
     expect(helper).toContain("prior AssetFlow TLS configuration restored");
+  });
+
+  it("backs up before Git/service changes, preserves existing secrets, and protects upload files", async () => {
+    const installer = await readFile("scripts/onprem-install.sh", "utf8");
+    const backup = installer.indexOf("backup_assetflow_installation\n  if ! PGPASSWORD=");
+    expect(backup).toBeGreaterThan(-1);
+    expect(backup).toBeLessThan(installer.indexOf("update_assetflow_checkout\n"));
+    expect(backup).toBeLessThan(installer.indexOf('systemctl stop assetflow.service'));
+    expect(installer).toContain('cp -a -- "$ENV_FILE" "${UPGRADE_BACKUP_DIR}/config/.env"');
+    expect(installer).toContain('sudo -u postgres pg_dump --no-password --format=custom');
+    expect(installer).toContain('Preserving existing .env bytes');
+    expect(installer).toContain('UPDATE_EXISTING_ENV=true');
+    expect(installer).toContain('assert_local_database_url "$existing_database_url"');
+    expect(installer).not.toContain("ALTER ROLE ${APP_DB_USER} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD");
+    expect(installer).toContain('-path "$APP_DIR/server/uploads" -prune');
+    expect(installer).not.toContain('chown -R assetflow:assetflow "$APP_DIR/server/uploads"');
+    expect(installer).toContain('ALLOW_TLS_REPLACEMENT="$ALLOW_TLS_REPLACEMENT"');
+    expect(installer).toContain('ALLOW_TLS_CONFIG_UPDATE="$ALLOW_TLS_CONFIG_UPDATE"');
+  });
+
+  it("does not prune build dependencies from a staged on-prem upgrade", async () => {
+    const upgrade = await readFile("scripts/onprem-upgrade.sh", "utf8");
+    expect(upgrade).toContain("npm ci --include=dev");
+    expect(upgrade).not.toContain("npm ci --omit=dev");
   });
 
   it("documents native PostgreSQL CAB listener keepalive and bind aliases", async () => {

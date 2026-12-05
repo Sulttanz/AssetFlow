@@ -73,7 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       checkingSession = true;
       void queryClient.fetchQuery<AuthenticatedUser | null>({
         queryKey: ["/api/user"],
-        queryFn: getQueryFn({ on401: "returnNull" }),
+        queryFn: getQueryFn({ on401: "returnNull", expectedUserId: user.id }),
         staleTime: 0,
       }).then((currentUser) => {
         const shouldRefreshProtectedData = refreshProtectedDataAfterCheck;
@@ -336,12 +336,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const res = await apiRequest("POST", "/api/login", credentials);
       return await res.json() as AuthenticatedUser;
     },
-    onSuccess: (signedInUser) => {
-      // A successful login replaces this account's previous session; notify
-      // only tabs that still hold this user's cached private state.
-      notifyOtherTabsOfSessionRevocation(signedInUser.id);
-      // Don't cache the login response - let AuthProvider fetch complete user data with permissions
-      queryClient.invalidateQueries({ queryKey: ["/api/user"] });
+    onSuccess: async (signedInUser) => {
+      const previousUser = queryClient.getQueryData<{ id?: string }>(["/api/user"]);
+      const isAccountSwitch = typeof previousUser?.id === "string" && previousUser.id !== signedInUser.id;
+      // The new server session supersedes any check made before login.
+      await queryClient.cancelQueries({ queryKey: ["/api/user"], exact: true });
+      if (isAccountSwitch) {
+        // Stop work started for the previous account before replacing its cache.
+        await queryClient.cancelQueries();
+        queryClient.setQueryData(["/api/user"], null);
+        queryClient.removeQueries({
+          predicate: (query) => query.queryKey[0] !== "/api/user",
+        });
+        notifyOtherTabsOfSessionRevocation(previousUser.id!);
+      } else {
+        // A successful login replaces this account's previous session; notify
+        // only tabs that still hold this user's cached private state.
+        notifyOtherTabsOfSessionRevocation(signedInUser.id);
+      }
+      // Fetch full permissions without reusing the previous account's guarded
+      // recheck function (the login response alone is not a complete user).
+      void queryClient.fetchQuery({
+        queryKey: ["/api/user"],
+        queryFn: getQueryFn({ on401: "returnNull" }),
+        staleTime: 0,
+      }).catch(() => undefined);
       toast({
         title: "Login successful",
         description: "Welcome back!",
@@ -388,7 +407,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         notifyOtherTabsOfSessionRevocation(currentUser.id);
       }
       queryClient.setQueryData(["/api/user"], null);
-      queryClient.clear(); // Clear all cached data on logout
+      queryClient.removeQueries({
+        predicate: (query) => query.queryKey[0] !== "/api/user",
+      });
+      queryClient.getMutationCache().clear();
       toast({
         title: "Logged out successfully",
         description: "You have been signed out.",

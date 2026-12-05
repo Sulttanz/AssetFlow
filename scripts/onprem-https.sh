@@ -8,10 +8,19 @@ umask 077
 : "${TLS_SERVER_NAME:?Set TLS_SERVER_NAME to the server IPv4 address or DNS hostname}"
 APP_PORT="${APP_PORT:-5000}"
 TLS_REGENERATE="${TLS_REGENERATE:-false}"
+ALLOW_TLS_REPLACEMENT="${ALLOW_TLS_REPLACEMENT:-false}"
+ALLOW_TLS_CONFIG_UPDATE="${ALLOW_TLS_CONFIG_UPDATE:-false}"
 case "$TLS_REGENERATE" in
   true|false) ;;
   *) echo "TLS_REGENERATE must be true or false." >&2; exit 1 ;;
 esac
+for flag_name in ALLOW_TLS_REPLACEMENT ALLOW_TLS_CONFIG_UPDATE; do
+  flag_value="${!flag_name}"
+  case "$flag_value" in
+    true|false) ;;
+    *) echo "${flag_name} must be true or false." >&2; exit 1 ;;
+  esac
+done
 if [[ "$TLS_REGENERATE" == true && ( -n "${TLS_CERT_FILE:-}" || -n "${TLS_KEY_FILE:-}" ) ]]; then
   echo "Do not combine TLS_REGENERATE=true with supplied certificate paths." >&2; exit 1
 fi
@@ -45,6 +54,14 @@ KEY="$TLS_DIR/server.key"
 
 # The full installer forwards optional certificate paths/regeneration explicitly.
 # Omitted paths mean generate a new pair only if no existing pair is present.
+TLS_REPLACEMENT_REQUESTED=false
+if [[ -n "${TLS_CERT_FILE:-}" || "$TLS_REGENERATE" == true ]]; then
+  TLS_REPLACEMENT_REQUESTED=true
+fi
+if [[ "$TLS_REPLACEMENT_REQUESTED" == true && ( -e "$CERT" || -e "$KEY" ) && "$ALLOW_TLS_REPLACEMENT" != true ]]; then
+  echo "Existing TLS files are protected. Set ALLOW_TLS_REPLACEMENT=true to replace them." >&2
+  exit 1
+fi
 source "$(dirname -- "${BASH_SOURCE[0]}")/onprem-tls.sh"
 prepare_assetflow_tls
 
@@ -58,9 +75,6 @@ if [[ -e "$LINK" || -L "$LINK" ]]; then
     echo "Refusing to replace an existing unrelated Nginx site link." >&2; exit 1;
   }
 fi
-[[ ! -e "$CONFIG" ]] || cp -- "$CONFIG" "$WORK_DIR/previous.conf"
-[[ ! -e "$CERT" ]] || cp -- "$CERT" "$WORK_DIR/previous.crt"
-[[ ! -e "$KEY" ]] || cp -- "$KEY" "$WORK_DIR/previous.key"
 HAD_LINK=false
 [[ ! -L "$LINK" ]] || HAD_LINK=true
 
@@ -95,17 +109,51 @@ server {
     }
 }
 EOF
+
+CONFIG_UPDATE_NEEDED=false
+if [[ -e "$CONFIG" ]] && ! cmp -s -- "$WORK_DIR/site.conf" "$CONFIG"; then
+  CONFIG_UPDATE_NEEDED=true
+fi
+if [[ -e "$CONFIG" && "$HAD_LINK" != true ]]; then
+  CONFIG_UPDATE_NEEDED=true
+fi
+if [[ "$CONFIG_UPDATE_NEEDED" == true && "$ALLOW_TLS_CONFIG_UPDATE" != true ]]; then
+  echo "Existing AssetFlow TLS configuration differs; set ALLOW_TLS_CONFIG_UPDATE=true to replace/enable it." >&2
+  exit 1
+fi
+
+if [[ "$CONFIG_UPDATE_NEEDED" == true || "$TLS_REPLACEMENT_REQUESTED" == true ]]; then
+  BACKUP_ROOT="${BACKUP_DIR:-/var/backups/assetflow}"
+  install -d -o root -g root -m 0700 "$BACKUP_ROOT"
+  BACKUP_ROOT="$(realpath -m -- "$BACKUP_ROOT")"
+  TLS_BACKUP="$(mktemp -d "${BACKUP_ROOT}/tls-pre-upgrade-$(date -u +%Y%m%dT%H%M%SZ)-$$-XXXXXXXX")"
+  chmod 0700 "$TLS_BACKUP"
+  [[ ! -e "$CONFIG" ]] || cp -a -- "$CONFIG" "$TLS_BACKUP/site.conf"
+  [[ ! -e "$CERT" ]] || cp -a -- "$CERT" "$TLS_BACKUP/server.crt"
+  [[ ! -e "$KEY" ]] || cp -a -- "$KEY" "$TLS_BACKUP/server.key"
+  [[ ! -L "$LINK" ]] || cp -a -- "$LINK" "$TLS_BACKUP/site-enabled-link"
+  echo "TLS configuration backup created: $TLS_BACKUP"
+fi
+
+[[ ! -e "$CONFIG" ]] || cp -- "$CONFIG" "$WORK_DIR/previous.conf"
+if [[ "$TLS_PAIR_REUSED" != true ]]; then
+  [[ ! -e "$CERT" ]] || cp -- "$CERT" "$WORK_DIR/previous.crt"
+  [[ ! -e "$KEY" ]] || cp -- "$KEY" "$WORK_DIR/previous.key"
+fi
+
 if [[ "$TLS_PAIR_REUSED" != true ]]; then
   install -o root -g root -m 0644 "$WORK_DIR/server.crt" "$CERT"
   install -o root -g root -m 0600 "$WORK_DIR/server.key" "$KEY"
 else
-  # Preserve existing bytes, inode and mtime on reruns; repair permissions only.
-  chown root:root "$CERT" "$KEY"
-  chmod 0644 "$CERT"
-  chmod 0600 "$KEY"
+  # Preserve existing certificate/key bytes and filesystem metadata on reruns.
+  :
 fi
-install -o root -g root -m 0644 "$WORK_DIR/site.conf" "$CONFIG"
-ln -sfn -- "$CONFIG" "$LINK"
+if [[ ! -e "$CONFIG" || "$CONFIG_UPDATE_NEEDED" == true ]]; then
+  install -o root -g root -m 0644 "$WORK_DIR/site.conf" "$CONFIG"
+fi
+if [[ "$HAD_LINK" != true ]]; then
+  ln -s -- "$CONFIG" "$LINK"
+fi
 if ! nginx -t; then
   restore_entries=("previous.conf:$CONFIG")
   if [[ "$TLS_PAIR_REUSED" != true ]]; then
