@@ -247,6 +247,27 @@ async function waitForHealthStatus(port, expectedStatus, expectedBody, timeoutMs
   throw startupFailure(`Production server did not report ${expectedBody} for ${description} on assigned PORT=${port} within ${timeoutMs / 1_000} seconds (${lastStatus}).`);
 }
 
+async function assertPoolTestEndpointsUnavailable(port) {
+  const endpoints = [
+    { method: "POST", path: "/api/health/test/pool-saturation" },
+    { method: "DELETE", path: "/api/health/test/pool-saturation" },
+    { method: "GET", path: "/api/health/test/probe-state" },
+  ];
+
+  for (const { method, path } of endpoints) {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method,
+      signal: AbortSignal.timeout(5_000),
+    });
+    const contentType = response.headers.get("content-type") ?? "";
+    assert.ok(
+      response.status === 404 || contentType.includes("text/html"),
+      `Production server without READINESS_POOL_SATURATION_TEST=1 exposed ${method} ${path} (HTTP ${response.status}, ${contentType || "no content type"}).`,
+    );
+  }
+  console.log("Pool saturation test endpoints are unavailable without the opt-in test flag.");
+}
+
 async function assertUnavailableConcurrentlyWithin(port, timeoutMs) {
   const checks = await Promise.all(Array.from({ length: CONCURRENT_HEALTH_CHECK_COUNT }, async (_, index) => {
     const startedAt = Date.now();
@@ -426,6 +447,15 @@ try {
     PORT: String(assignedPort),
     UPLOAD_DIR: uploadsDirectory,
   };
+  startApp({
+    ...commonAppEnvironment,
+    DATABASE_URL: databaseUrl.toString(),
+    DB_DRIVER: "pg",
+  });
+  await waitForHealthStatus(assignedPort, 200, "ok", 90_000, "startup without pool test flag", true);
+  await assertPoolTestEndpointsUnavailable(assignedPort);
+  await stopApp();
+
   startApp({
     ...commonAppEnvironment,
     DATABASE_URL: databaseUrl.toString(),
