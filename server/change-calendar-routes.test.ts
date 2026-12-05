@@ -3,18 +3,22 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import express from "express";
 import type { Server } from "node:http";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { changeBlackouts, changes } from "@shared/schema";
+import { changeBlackouts, changes, systemNotifications } from "@shared/schema";
 
 const state = vi.hoisted(() => ({
   permissions: new Map<string, string[]>(),
   plannedChanges: [] as Record<string, unknown>[],
   blackouts: [] as Record<string, any>[],
+  managerRecipients: [] as string[],
+  notifications: [] as Record<string, unknown>[],
   selectReads: [] as { table: unknown; sql?: string; params?: unknown[] }[],
   db: {
     select: vi.fn(),
+    selectDistinct: vi.fn(),
     insert: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
+    transaction: vi.fn(),
   },
   storage: {
     getPermissions: vi.fn(),
@@ -22,6 +26,12 @@ const state = vi.hoisted(() => ({
     getUserRoles: vi.fn(),
     getUserPermissions: vi.fn(),
     getModuleSetting: vi.fn(),
+    getAssets: vi.fn(),
+    getMaintenanceSchedules: vi.fn(),
+    getBudgets: vi.fn(),
+    getTickets: vi.fn(),
+    getPendingCabAlertChanges: vi.fn(),
+    getDisabledCabAlertChanges: vi.fn(),
   },
 }));
 
@@ -69,6 +79,12 @@ describe("change calendar routes", () => {
     state.storage.getRolesWithDetails.mockResolvedValue([]);
     state.storage.getUserRoles.mockResolvedValue([]);
     state.storage.getModuleSetting.mockImplementation(async (moduleKey: string) => ({ moduleKey, enabled: true }));
+    state.storage.getAssets.mockResolvedValue([]);
+    state.storage.getMaintenanceSchedules.mockResolvedValue([]);
+    state.storage.getBudgets.mockResolvedValue([]);
+    state.storage.getTickets.mockResolvedValue([]);
+    state.storage.getPendingCabAlertChanges.mockResolvedValue([]);
+    state.storage.getDisabledCabAlertChanges.mockResolvedValue([]);
     const app = express();
     app.use(express.json());
     server = await registerRoutes(app);
@@ -87,9 +103,17 @@ describe("change calendar routes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     state.permissions = new Map([["manager", ["change_manage"]], ["member", []]]);
+    state.managerRecipients = ["manager"];
+    state.notifications = [];
     state.storage.getUserPermissions.mockImplementation(async (id: string) => state.permissions.get(id) ?? []);
     state.storage.getUserRoles.mockResolvedValue([]);
     state.storage.getModuleSetting.mockImplementation(async (moduleKey: string) => ({ moduleKey, enabled: true }));
+    state.storage.getAssets.mockResolvedValue([]);
+    state.storage.getMaintenanceSchedules.mockResolvedValue([]);
+    state.storage.getBudgets.mockResolvedValue([]);
+    state.storage.getTickets.mockResolvedValue([]);
+    state.storage.getPendingCabAlertChanges.mockResolvedValue([]);
+    state.storage.getDisabledCabAlertChanges.mockResolvedValue([]);
     state.plannedChanges = [{
       id: "change-1",
       changeNumber: "CHG-2026-001",
@@ -109,6 +133,7 @@ describe("change calendar routes", () => {
       createdAt: new Date("2026-10-01T00:00:00.000Z"),
     }];
     state.selectReads = [];
+    state.db.transaction.mockImplementation((callback: (transaction: typeof state.db) => Promise<unknown>) => callback(state.db));
 
     state.db.select.mockImplementation(() => {
       let table: unknown;
@@ -116,31 +141,73 @@ describe("change calendar routes", () => {
       const query: any = {
         from(source: unknown) {
           table = source;
-          rows = source === changes ? state.plannedChanges : source === changeBlackouts ? state.blackouts : [];
+          rows = source === changes
+            ? state.plannedChanges
+            : source === changeBlackouts
+              ? state.blackouts
+              : source === systemNotifications
+                ? state.notifications
+                : [];
           return query;
         },
         where(condition: Parameters<typeof dialect.sqlToQuery>[0]) {
           const compiled = dialect.sqlToQuery(condition);
           state.selectReads.push({ table, sql: compiled.sql, params: compiled.params });
+          if (table === changeBlackouts && compiled.params.length === 1) {
+            rows = rows.filter(row => String(row.id) === String(compiled.params[0]));
+          }
+          if (table === changes && compiled.params.includes("approved") && compiled.params.includes("in_progress") && !compiled.params.includes("submitted")) {
+            rows = rows.filter(row => row.status === "approved" || row.status === "in_progress");
+          }
+          if (table === systemNotifications) {
+            const types = ["service_contract", "incident_sla", "account_security", "change_blackout"];
+            const notificationType = compiled.params.find(value => typeof value === "string" && types.includes(value));
+            const userId = compiled.params[0];
+            rows = rows.filter(row =>
+              row.userId === userId &&
+              row.type === notificationType &&
+              row.isRead === false,
+            );
+          }
           return query;
         },
         orderBy() { return query; },
+        limit() { return query; },
         then(resolve: (value: Record<string, unknown>[]) => unknown, reject?: (reason: unknown) => unknown) {
           return Promise.resolve(rows).then(resolve, reject);
         },
       };
       return query;
     });
-    state.db.insert.mockImplementation(() => {
+    state.db.selectDistinct.mockImplementation(() => {
+      const query: any = {
+        from() { return query; },
+        innerJoin() { return query; },
+        where() { return query; },
+        then(resolve: (value: { userId: string }[]) => unknown, reject?: (reason: unknown) => unknown) {
+          return Promise.resolve(state.managerRecipients.map(userId => ({ userId }))).then(resolve, reject);
+        },
+      };
+      return query;
+    });
+    state.db.insert.mockImplementation((table: unknown) => {
       let values: Record<string, unknown> = {};
-      return {
-        values(input: Record<string, unknown>) { values = input; return this; },
+      const query: any = {
+        values(input: Record<string, unknown> | Record<string, unknown>[]) { values = input as any; return query; },
         returning: async () => {
+          if (values && Array.isArray(values)) {
+            if (table === systemNotifications) state.notifications.push(...values);
+            return values;
+          }
           const row = { id: "blackout-created", createdAt: new Date(), updatedAt: new Date(), ...values };
           state.blackouts.push(row);
           return [row];
         },
+        onConflictDoNothing: async () => {
+          if (table === systemNotifications && Array.isArray(values)) state.notifications.push(...values);
+        },
       };
+      return query;
     });
     state.db.update.mockImplementation(() => {
       let values: Record<string, unknown> = {};
@@ -287,6 +354,129 @@ describe("change calendar routes", () => {
 
     expect(response.status).toBe(400);
     expect(state.db.select).not.toHaveBeenCalled();
+  });
+
+  it("notifies active change managers when a new blackout covers approved or in-progress work", async () => {
+    state.managerRecipients = ["manager", "admin", "manager"];
+    state.plannedChanges = [
+      {
+        id: "approved-change", changeNumber: "CHG-APPROVED", title: "Database release",
+        status: "approved", risk: "high",
+        scheduledStart: new Date("2026-12-20T08:00:00.000Z"),
+        scheduledEnd: new Date("2026-12-20T09:00:00.000Z"),
+      },
+      {
+        id: "active-change", changeNumber: "CHG-ACTIVE", title: "Network migration",
+        status: "in_progress", risk: "medium",
+        scheduledStart: new Date("2026-12-21T08:00:00.000Z"),
+        scheduledEnd: new Date("2026-12-21T09:00:00.000Z"),
+      },
+      {
+        id: "submitted-change", changeNumber: "CHG-SUBMITTED", title: "Proposed change",
+        status: "submitted", risk: "high",
+        scheduledStart: new Date("2026-12-20T08:00:00.000Z"),
+        scheduledEnd: new Date("2026-12-20T09:00:00.000Z"),
+      },
+    ];
+
+    const response = await request("POST", "/api/change-blackouts", {
+      title: "Release freeze",
+      reason: "Quarter-end close",
+      startDate: "2026-12-20",
+      endDate: "2026-12-22",
+    });
+
+    expect(response.status).toBe(201);
+    expect(state.notifications).toHaveLength(4);
+    expect(new Set(state.notifications.map(row => row.userId))).toEqual(new Set(["manager", "admin"]));
+    expect(new Set(state.notifications.map(row => row.relatedId))).toEqual(new Set(["approved-change", "active-change"]));
+    expect(state.notifications.every(row => row.type === "change_blackout")).toBe(true);
+    expect(state.notifications.some(row => String(row.message).includes("20-12-2026–20-12-2026; blackout 20-12-2026–22-12-2026"))).toBe(true);
+    expect(state.notifications.some(row => row.relatedId === "submitted-change")).toBe(false);
+  });
+
+  it("alerts only newly covered changes when an existing blackout expands", async () => {
+    state.blackouts = [{
+      id: "blackout-1",
+      title: "Existing freeze",
+      reason: null,
+      startDate: "2026-11-12",
+      endDate: "2026-11-14",
+    }];
+    state.plannedChanges = [
+      {
+        id: "already-covered", changeNumber: "CHG-OLD", title: "Already protected",
+        status: "approved", risk: "low",
+        scheduledStart: new Date("2026-11-13T08:00:00.000Z"),
+        scheduledEnd: new Date("2026-11-13T09:00:00.000Z"),
+      },
+      {
+        id: "newly-covered", changeNumber: "CHG-NEW", title: "Newly affected",
+        status: "in_progress", risk: "critical",
+        scheduledStart: new Date("2026-11-15T08:00:00.000Z"),
+        scheduledEnd: new Date("2026-11-15T09:00:00.000Z"),
+      },
+      {
+        id: "submitted-change", changeNumber: "CHG-SUBMITTED", title: "Still proposed",
+        status: "submitted", risk: "high",
+        scheduledStart: new Date("2026-11-15T08:00:00.000Z"),
+        scheduledEnd: new Date("2026-11-15T09:00:00.000Z"),
+      },
+    ];
+    const expandedPeriod = {
+      title: "Extended freeze",
+      reason: "Release control",
+      startDate: "2026-11-12",
+      endDate: "2026-11-16",
+    };
+
+    const response = await request("PUT", "/api/change-blackouts/blackout-1", expandedPeriod);
+
+    expect(response.status).toBe(200);
+    expect(state.notifications).toHaveLength(1);
+    expect(state.notifications[0]).toMatchObject({
+      userId: "manager",
+      type: "change_blackout",
+      severity: "high",
+      relatedId: "newly-covered",
+    });
+    expect(state.notifications[0].message).toContain("CHG-NEW — Newly affected");
+    expect(state.notifications[0].message).toContain("Extended freeze");
+
+    await request("PUT", "/api/change-blackouts/blackout-1", expandedPeriod);
+    expect(state.notifications).toHaveLength(1);
+  });
+
+  it("returns stored blackout notifications through the manager alerts feed", async () => {
+    state.storage.getModuleSetting.mockImplementation(async (moduleKey: string) => ({
+      moduleKey,
+      enabled: moduleKey === "itsm",
+    }));
+    state.notifications = [{
+      id: "notification-1",
+      userId: "manager",
+      type: "change_blackout",
+      severity: "high",
+      title: "Blackout affects CHG-2026-014",
+      message: "CHG-2026-014 — Database release is affected by \"Quarter-end freeze\" (20-12-2026–20-12-2026).",
+      link: "/changes?approval=change-14",
+      relatedType: "change",
+      relatedId: "change-14",
+      dedupeKey: "change-blackout:blackout-14:2026-12-20:2026-12-22:change-14",
+      isRead: false,
+      createdAt: new Date("2026-12-10T00:00:00.000Z"),
+    }];
+
+    const response = await request("GET", "/api/alerts");
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toContainEqual(expect.objectContaining({
+      type: "change_blackout",
+      severity: "high",
+      changeId: "change-14",
+      message: expect.stringContaining("Quarter-end freeze"),
+      link: "/changes?approval=change-14",
+    }));
   });
 
   it("allows managers to create, edit, and remove blackout periods", async () => {

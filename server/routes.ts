@@ -6,7 +6,7 @@ import { ensureBuiltinDropdowns } from "./builtin-dropdowns";
 import { dropdownIdentity, normalizeLookupKey } from "@shared/dropdown-utils";
 import type { DropdownOption } from "@shared/schema";
 import { getRoleDisplayName, getStandardRoleKey, STANDARD_ROLE_DEFINITIONS } from "@shared/role-catalog";
-import { formatExportValue, toDateInputValue, toSpreadsheetDateInput } from "@shared/date-format";
+import { formatDateDisplay, formatExportValue, toDateInputValue, toSpreadsheetDateInput } from "@shared/date-format";
 import { getBlackoutOverlapDates } from "@shared/change-blackout";
 import { CHANGE_REPORT_EXPORT_MAX_ROWS } from "@shared/change-report";
 import { createServer, type Server } from "http";
@@ -7135,7 +7135,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         itsmEnabled ? storage.getPendingCabAlertChanges(currentUserId) : [],
         canManageChanges ? storage.getDisabledCabAlertChanges() : [],
       ]);
-      const [renewalNotifications, incidentSlaNotifications, accountSecurityNotifications, riskReviewAlerts] = await Promise.all([
+      const [renewalNotifications, incidentSlaNotifications, accountSecurityNotifications, changeBlackoutNotifications, riskReviewAlerts] = await Promise.all([
         assetEnabled
           ? db.select().from(systemNotifications).where(and(
             eq(systemNotifications.userId, currentUserId),
@@ -7155,6 +7155,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
           eq(systemNotifications.type, "account_security"),
           eq(systemNotifications.isRead, false),
         )).orderBy(desc(systemNotifications.createdAt)).limit(25),
+        itsmEnabled
+          ? db.select().from(systemNotifications).where(and(
+            eq(systemNotifications.userId, currentUserId),
+            eq(systemNotifications.type, "change_blackout"),
+            eq(systemNotifications.isRead, false),
+          )).orderBy(desc(systemNotifications.createdAt)).limit(25)
+          : [],
         projectsEnabled ? getProjectRiskReviewAlerts(currentUserId, today) : [],
       ]);
 
@@ -7381,6 +7388,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
           message: notification.message,
           notificationId: notification.id,
           link: notification.link ?? "/users",
+        });
+      }
+
+      for (const notification of changeBlackoutNotifications) {
+        alerts.push({
+          type: "change_blackout",
+          severity: notification.severity,
+          title: notification.title,
+          message: notification.message,
+          changeId: notification.relatedId ?? undefined,
+          notificationId: notification.id,
+          link: notification.link ?? "/changes/tracker",
         });
       }
 
@@ -12565,6 +12584,75 @@ export async function registerRoutes(app: Express): Promise<Server> {
     message: "End date must be on or after start date",
     path: ["endDate"],
   });
+  async function notifyManagersOfNewBlackoutOverlaps(
+    transaction: any,
+    blackout: { id: string; title: string; startDate: string; endDate: string },
+    previouslyCoveredPeriod?: { startDate: string; endDate: string },
+  ) {
+    const startBoundary = new Date(`${blackout.startDate}T00:00:00.000Z`);
+    const endBoundaryExclusive = new Date(new Date(`${blackout.endDate}T00:00:00.000Z`).getTime() + 86_400_000);
+    const candidates = await transaction.select({
+      id: changes.id,
+      changeNumber: changes.changeNumber,
+      title: changes.title,
+      risk: changes.risk,
+      scheduledStart: changes.scheduledStart,
+      scheduledEnd: changes.scheduledEnd,
+    }).from(changes).where(and(
+      inArray(changes.status, ["approved", "in_progress"]),
+      isNotNull(changes.scheduledStart),
+      isNotNull(changes.scheduledEnd),
+      lt(changes.scheduledStart, endBoundaryExclusive),
+      gte(changes.scheduledEnd, startBoundary),
+    ));
+    const newlyCovered = candidates.flatMap((change: {
+      id: string;
+      changeNumber: string;
+      title: string;
+      risk: string | null;
+      scheduledStart: Date | string | null;
+      scheduledEnd: Date | string | null;
+    }) => {
+      const overlap = getBlackoutOverlapDates(change.scheduledStart, change.scheduledEnd, blackout);
+      const existingOverlap = previouslyCoveredPeriod
+        ? getBlackoutOverlapDates(change.scheduledStart, change.scheduledEnd, previouslyCoveredPeriod)
+        : null;
+      return overlap && !existingOverlap ? [{ ...change, ...overlap }] : [];
+    });
+    if (!newlyCovered.length) return [];
+
+    const recipients = await transaction.selectDistinct({ userId: userRoles.userId })
+      .from(userRoles)
+      .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoles.roleId))
+      .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+      .innerJoin(users, eq(users.id, userRoles.userId))
+      .where(and(
+        inArray(permissions.name, ["change_manage", "system_admin"]),
+        eq(users.isActive, true),
+      ));
+    const managerIds = Array.from(new Set(recipients.map((recipient: { userId: string }) => recipient.userId)));
+    if (managerIds.length) {
+      await transaction.insert(systemNotifications).values(newlyCovered.flatMap((change: {
+        id: string;
+        changeNumber: string;
+        title: string;
+        risk: string | null;
+        overlapStartDate: string;
+        overlapEndDate: string;
+      }) => managerIds.map(userId => ({
+        userId,
+        type: "change_blackout",
+        severity: change.risk === "critical" || change.risk === "high" ? "high" : "medium",
+        title: `Blackout affects ${change.changeNumber}`,
+        message: `${change.changeNumber} — ${change.title} is affected by "${blackout.title}" (${formatDateDisplay(change.overlapStartDate)}–${formatDateDisplay(change.overlapEndDate)}; blackout ${formatDateDisplay(blackout.startDate)}–${formatDateDisplay(blackout.endDate)}).`,
+        link: `/changes?approval=${encodeURIComponent(change.id)}`,
+        relatedType: "change",
+        relatedId: change.id,
+        dedupeKey: `change-blackout:${blackout.id}:${blackout.startDate}:${blackout.endDate}:${change.id}`,
+      })))).onConflictDoNothing();
+    }
+    return newlyCovered;
+  }
   async function getChangeBlackoutConflicts(change: {
     scheduledStart?: Date | string | null;
     scheduledEnd?: Date | string | null;
@@ -12670,11 +12758,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const parsed = blackoutPayloadSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.issues[0]?.message ?? "Invalid blackout period" });
     try {
-      const [created] = await db.insert(changeBlackouts).values({
-        ...parsed.data,
-        reason: parsed.data.reason || null,
-        createdById: (req.user as any).id,
-      }).returning();
+      const created = await db.transaction(async transaction => {
+        const [row] = await transaction.insert(changeBlackouts).values({
+          ...parsed.data,
+          reason: parsed.data.reason || null,
+          createdById: (req.user as any).id,
+        }).returning();
+        if (row) await notifyManagersOfNewBlackoutOverlaps(transaction, row);
+        return row;
+      });
       res.status(201).json(created);
     } catch (error) {
       respondWithApiError(res, error, "Failed to create blackout period");
@@ -12685,11 +12777,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const parsed = blackoutPayloadSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.issues[0]?.message ?? "Invalid blackout period" });
     try {
-      const [updated] = await db.update(changeBlackouts).set({
-        ...parsed.data,
-        reason: parsed.data.reason || null,
-        updatedAt: new Date(),
-      }).where(eq(changeBlackouts.id, req.params.id)).returning();
+      const updated = await db.transaction(async transaction => {
+        const [previous] = await transaction.select({
+          id: changeBlackouts.id,
+          title: changeBlackouts.title,
+          startDate: changeBlackouts.startDate,
+          endDate: changeBlackouts.endDate,
+        }).from(changeBlackouts).where(eq(changeBlackouts.id, req.params.id)).limit(1);
+        if (!previous) return null;
+        const [row] = await transaction.update(changeBlackouts).set({
+          ...parsed.data,
+          reason: parsed.data.reason || null,
+          updatedAt: new Date(),
+        }).where(eq(changeBlackouts.id, req.params.id)).returning();
+        if (row) await notifyManagersOfNewBlackoutOverlaps(transaction, row, previous);
+        return row;
+      });
       if (!updated) return res.status(404).json({ message: "Blackout period not found" });
       res.json(updated);
     } catch (error) {

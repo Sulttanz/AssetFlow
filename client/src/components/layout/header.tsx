@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Search, Plus, Bell, Shield, Wrench, DollarSign, Monitor, AlertTriangle, UserCheck, FileSignature } from "lucide-react";
+import { Search, Plus, Bell, Shield, Wrench, DollarSign, Monitor, AlertTriangle, UserCheck, FileSignature, CalendarDays } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -15,7 +15,7 @@ import { useModules } from "@/hooks/use-modules";
 import { useLanguage } from "@/hooks/use-language";
 
 interface Alert {
-  type: "warranty" | "maintenance" | "budget" | "license" | "ticket" | "cab" | "service_contract" | "incident_sla" | "project_risk_review";
+  type: "warranty" | "maintenance" | "budget" | "license" | "ticket" | "cab" | "service_contract" | "incident_sla" | "project_risk_review" | "change_blackout";
   message: string;
   severity: "critical" | "warning" | "info" | "high" | "medium" | "low";
   assetId?: number;
@@ -49,6 +49,7 @@ const alertIcons: Record<string, React.ComponentType<{ className?: string }>> = 
   service_contract: FileSignature,
   incident_sla: AlertTriangle,
   project_risk_review: Shield,
+  change_blackout: CalendarDays,
 };
 
 const severityColors: Record<string, string> = {
@@ -70,6 +71,7 @@ const alertNav: Record<string, string> = {
   service_contract: "/service-contracts",
   incident_sla: "/incidents/tracker",
   project_risk_review: "/projects",
+  change_blackout: "/changes/tracker",
 };
 
 export default function Header({
@@ -100,7 +102,7 @@ export default function Header({
   });
   const alerts = allAlerts.filter(alert =>
     alert.type === "project_risk_review" ? projectsEnabled :
-      ["ticket", "cab", "incident_sla"].includes(alert.type) ? itsmEnabled : assetEnabled);
+      ["ticket", "cab", "incident_sla", "change_blackout"].includes(alert.type) ? itsmEnabled : assetEnabled);
 
   const criticalCount = alerts.filter((a) => a.severity === "critical" || a.severity === "high").length;
   const badgeCount = alerts.length;
@@ -187,7 +189,7 @@ export default function Header({
                         <div className="px-4 py-2 bg-muted/50">
                           <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground flex items-center gap-1">
                             <Icon className="h-3 w-3" />
-                            {t(type === "project_risk_review" ? "Project Risk Reviews" : type === "warranty" ? "Warranty Expiring" : type === "maintenance" ? "Overdue Maintenance" : type === "budget" ? "Budget Alerts" : type === "ticket" ? "Ticket SLA Alerts" : type === "incident_sla" ? "Incident SLA Escalations" : type === "cab" ? "CAB Votes" : type === "service_contract" ? "Support Contract Renewals" : "License Alerts")}
+                            {t(type === "project_risk_review" ? "Project Risk Reviews" : type === "warranty" ? "Warranty Expiring" : type === "maintenance" ? "Overdue Maintenance" : type === "budget" ? "Budget Alerts" : type === "ticket" ? "Ticket SLA Alerts" : type === "incident_sla" ? "Incident SLA Escalations" : type === "cab" ? "CAB Votes" : type === "change_blackout" ? "Change Blackout Alerts" : type === "service_contract" ? "Support Contract Renewals" : "License Alerts")}
                           </span>
                         </div>
                         {items.map((alert, idx) => (

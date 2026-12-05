@@ -149,6 +149,7 @@ const serverInfrastructureArabic: Record<string, string> = {
 const arabic: Record<string, string> = {
   ...dashboardArabic,
   ...serverInfrastructureArabic,
+  "Change Blackout Alerts": "تنبيهات فترات حظر التغييرات",
   "Search locations": "البحث في المواقع",
   "Search departments": "البحث في الأقسام",
   "Search name, code, address, city, or manager...": "ابحث بالاسم أو الرمز أو العنوان أو المدينة أو المدير...",

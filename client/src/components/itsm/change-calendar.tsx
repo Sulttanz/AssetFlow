@@ -220,7 +220,10 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
       return response.json() as Promise<Blackout>;
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["/api/changes/calendar"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/changes/calendar"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/alerts"] }),
+      ]);
       setDialogOpen(false);
       setActionError("");
     },

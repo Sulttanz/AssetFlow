@@ -50,6 +50,26 @@ describe("project risk reminders", () => {
   });
 });
 
+describe("change blackout alerts", () => {
+  it("shows the affected change and opens its record from the ITSM notification group", () => {
+    const alert = {
+      type: "change_blackout",
+      severity: "high",
+      message: "CHG-2026-014 — Database release is affected by \"Quarter-end freeze\" (20-12-2026–20-12-2026).",
+      link: "/changes?approval=change-14",
+    };
+    mocks.moduleEnabled.mockImplementation(key => key === "itsm");
+    mocks.query.mockReturnValue({ data: [alert] });
+
+    render(<Header title="Change Tracker" />);
+    fireEvent.click(screen.getByRole("button", { name: "Notifications, 1 alerts" }));
+
+    expect(screen.getByText("Change Blackout Alerts")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: alert.message }));
+    expect(mocks.navigate).toHaveBeenCalledWith(alert.link);
+  });
+});
+
 describe("compact dashboard header", () => {
   it("places title, subtitle, timeframe controls and notification in one compact responsive panel", () => {
     render(
