@@ -34,20 +34,41 @@ const fixtures = vi.hoisted(() => ({
       serialNumber: null, firmwareVersion: null, zoneId: "zone-edge",
       zoneName: "Edge network", status: "active", notes: null,
     },
+    {
+      id: "server-1", name: "App Server", deviceType: "server", hostname: "app-01",
+      managementIp: "10.0.0.4", manufacturer: "NetCo", model: "S-1",
+      serialNumber: null, firmwareVersion: null, zoneId: "zone-edge",
+      zoneName: "Edge network", status: "active", notes: null,
+    },
   ],
-  links: [{
-    id: "link-1",
-    sourceDeviceId: "router-1",
-    targetDeviceId: "switch-1",
-    linkType: "uplink",
-    sourceInterface: "ge-0/0/1",
-    targetInterface: "port-1",
-    notes: null,
-    sourceName: "Edge Router",
-    sourceHostname: "edge-01",
-    targetName: "Core Switch",
-    targetHostname: "core-01",
-  }],
+  links: [
+    {
+      id: "link-1",
+      sourceDeviceId: "router-1",
+      targetDeviceId: "switch-1",
+      linkType: "uplink",
+      sourceInterface: "ge-0/0/1",
+      targetInterface: "port-1",
+      notes: null,
+      sourceName: "Edge Router",
+      sourceHostname: "edge-01",
+      targetName: "Core Switch",
+      targetHostname: "core-01",
+    },
+    {
+      id: "link-2",
+      sourceDeviceId: "router-1",
+      targetDeviceId: "server-1",
+      linkType: "connection",
+      sourceInterface: "ge-0/0/2",
+      targetInterface: "eth0",
+      notes: null,
+      sourceName: "Edge Router",
+      sourceHostname: "edge-01",
+      targetName: "App Server",
+      targetHostname: "app-01",
+    },
+  ],
   rules: [],
   options: { zones: [], devices: [], owners: [] },
 }));
@@ -109,7 +130,8 @@ describe("network topology inventory", () => {
     const routerRow = screen.getByRole("row", { name: /Edge Router/ });
     expect(within(accessPointRow).getByText("No links documented")).toBeTruthy();
     expect(within(routerRow).getByText("Links documented")).toBeTruthy();
-    expect(screen.getByText(/a missing link does not prove physical disconnection/)).toBeTruthy();
+    expect(screen.getByText(/not traffic/)).toBeTruthy();
+    expect(screen.getByText(/zero recorded links does not prove physical disconnection/)).toBeTruthy();
     expect(screen.getByText("No links documented: 1")).toBeTruthy();
   });
 
@@ -133,6 +155,32 @@ describe("network topology inventory", () => {
     await user.type(search, "lobby");
     expect(screen.getByText("No links documented: 1")).toBeTruthy();
     expect(screen.getByRole("row", { name: /Lobby Access Point/ })).toBeTruthy();
+  });
+
+  it("shows registered connection counts and sorts the device inventory both ways", async () => {
+    const user = userEvent.setup();
+    render(<NetworkTopologyPage />);
+
+    const routerRow = screen.getByRole("row", { name: /Edge Router/ });
+    const serverRow = screen.getByRole("row", { name: /App Server/ });
+    const noLinksRow = screen.getByRole("row", { name: /Lobby Access Point/ });
+    expect(within(routerRow).getByRole("group", { name: "2 registered connections" })).toBeTruthy();
+    expect(within(serverRow).getByRole("group", { name: "1 registered connection" })).toBeTruthy();
+    expect(within(noLinksRow).getByRole("group", { name: "0 registered connections" })).toBeTruthy();
+
+    const deviceOrder = () => Array.from(document.querySelectorAll("tbody tr"))
+      .map(row => row.querySelector(".font-medium")?.textContent);
+    const sortButton = screen.getByRole("button", { name: "Sort by registered connection count, not sorted" });
+    const sortHeader = sortButton.closest("th");
+    expect(sortHeader?.getAttribute("aria-sort")).toBe("none");
+
+    await user.click(sortButton);
+    expect(deviceOrder()).toEqual(["Lobby Access Point", "App Server", "Core Switch", "Edge Router"]);
+    expect(sortHeader?.getAttribute("aria-sort")).toBe("ascending");
+
+    await user.click(screen.getByRole("button", { name: "Sort by registered connection count, ascending" }));
+    expect(deviceOrder()).toEqual(["Edge Router", "App Server", "Core Switch", "Lobby Access Point"]);
+    expect(sortHeader?.getAttribute("aria-sort")).toBe("descending");
   });
 
   it("exports only search-matching devices with zone and careful connectivity details", async () => {

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Cable, Check, CircleAlert, Download, GitBranch, LoaderCircle, Network, Pencil, Plus, Shield, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Cable, Check, CircleAlert, Download, GitBranch, LoaderCircle, Network, Pencil, Plus, Shield, Trash2 } from "lucide-react";
 import Header from "@/components/layout/header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { formatDateDisplay } from "@/lib/date-utils";
+import { getRegisteredConnectionCounts } from "@/lib/network-topology-links";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { getPersonaRoleKeys } from "@shared/personas";
 import NetworkTopologyMap from "@/components/network-topology-map";
@@ -49,6 +50,7 @@ export default function NetworkTopologyPage() {
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState("devices");
   const [deviceLinkFilter, setDeviceLinkFilter] = useState<"all" | "no-links-documented">("all");
+  const [deviceCountSort, setDeviceCountSort] = useState<"ascending" | "descending" | null>(null);
   const [selectedTopologyDeviceId, setSelectedTopologyDeviceId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ kind: DialogKind; id?: string } | null>(null);
   const [form, setForm] = useState<FormState>(blankForm);
@@ -59,14 +61,7 @@ export default function NetworkTopologyPage() {
   const { data: rules = [], isLoading: rulesLoading } = useQuery<Rule[]>({ queryKey: ["/api/network-topology/firewall-rules"] });
   const { data: options = { zones: [], devices: [], owners: [] } } = useQuery<Options>({ queryKey: ["/api/network-topology/options"], enabled: canManage });
 
-  const devicesWithDocumentedLinks = useMemo(() => {
-    const linkedDeviceIds = new Set<string>();
-    links.forEach(link => {
-      linkedDeviceIds.add(link.sourceDeviceId);
-      linkedDeviceIds.add(link.targetDeviceId);
-    });
-    return linkedDeviceIds;
-  }, [links]);
+  const registeredConnectionCounts = useMemo(() => getRegisteredConnectionCounts(links), [links]);
   const linksReady = !linksLoading && !linksError;
   const searchFilteredDevices = useMemo(
     () => devices.filter(device => JSON.stringify(device).toLowerCase().includes(search.toLowerCase())),
@@ -74,13 +69,21 @@ export default function NetworkTopologyPage() {
   );
   const devicesWithoutDocumentedLinks = useMemo(
     () => linksReady
-      ? searchFilteredDevices.filter(device => !devicesWithDocumentedLinks.has(device.id))
+      ? searchFilteredDevices.filter(device => !registeredConnectionCounts.has(device.id))
       : [],
-    [linksReady, searchFilteredDevices, devicesWithDocumentedLinks],
+    [linksReady, searchFilteredDevices, registeredConnectionCounts],
   );
   const filteredDevices = deviceLinkFilter === "no-links-documented"
     ? devicesWithoutDocumentedLinks
     : searchFilteredDevices;
+  const sortedDevices = useMemo(() => {
+    if (!linksReady || deviceCountSort === null) return filteredDevices;
+    return [...filteredDevices].sort((left, right) => {
+      const difference = (registeredConnectionCounts.get(left.id) ?? 0) - (registeredConnectionCounts.get(right.id) ?? 0);
+      if (difference === 0) return left.name.localeCompare(right.name);
+      return deviceCountSort === "ascending" ? difference : -difference;
+    });
+  }, [deviceCountSort, filteredDevices, linksReady, registeredConnectionCounts]);
   const filteredZones = useMemo(() => zones.filter(zone => JSON.stringify(zone).toLowerCase().includes(search.toLowerCase())), [zones, search]);
   const filteredLinks = useMemo(() => links.filter(link => JSON.stringify(link).toLowerCase().includes(search.toLowerCase())), [links, search]);
   const filteredRules = useMemo(() => rules.filter(rule => JSON.stringify(rule).toLowerCase().includes(search.toLowerCase())), [rules, search]);
@@ -258,7 +261,7 @@ export default function NetworkTopologyPage() {
             </Select>
             <div className="flex flex-col text-xs" aria-live="polite">
               <span className="font-medium">No links documented: {linksReady ? devicesWithoutDocumentedLinks.length : "—"}</span>
-              <span className="text-muted-foreground">Only recorded links are counted; a missing link does not prove physical disconnection.</span>
+              <span id="device-connection-count-note" className="text-muted-foreground">Counts reflect registered topology records, not traffic; zero recorded links does not prove physical disconnection.</span>
             </div>
             <Button
               type="button"
@@ -282,18 +285,39 @@ export default function NetworkTopologyPage() {
           <TabsTrigger value="rules">Firewall rules ({rules.length})</TabsTrigger>
         </TabsList>
         <TabsContent value="devices"><DataPanel loading={loading} empty={!filteredDevices.length} emptyText={linksError && deviceLinkFilter === "no-links-documented" ? "Link status is unavailable; no-links devices cannot be identified." : deviceLinkFilter === "no-links-documented" ? "No devices match this search and link filter." : "No network devices found."}>
-          <Table><TableHeader><TableRow><TableHead>Device</TableHead><TableHead>Type</TableHead><TableHead>Management address</TableHead><TableHead>Firmware</TableHead><TableHead>Zone</TableHead><TableHead>Documented connections</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>
-            {filteredDevices.map(device => <TableRow key={device.id}>
+          <Table><TableHeader><TableRow><TableHead>Device</TableHead><TableHead>Type</TableHead><TableHead>Management address</TableHead><TableHead>Firmware</TableHead><TableHead>Zone</TableHead><TableHead aria-sort={linksReady ? deviceCountSort ?? "none" : "none"}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="-ml-3 h-auto px-2 py-1"
+              aria-label={`Sort by registered connection count, ${linksReady ? deviceCountSort ?? "not sorted" : "unavailable"}`}
+              aria-describedby="device-connection-count-note"
+              disabled={!linksReady}
+              onClick={() => setDeviceCountSort(current => current === "ascending" ? "descending" : "ascending")}
+            >
+              Documented connections
+              {deviceCountSort === "ascending" ? <ArrowUp className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
+                : deviceCountSort === "descending" ? <ArrowDown className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
+                  : <ArrowUpDown className="ml-1 h-3.5 w-3.5" aria-hidden="true" />}
+            </Button>
+          </TableHead><TableHead>Status</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>
+            {sortedDevices.map(device => {
+              const connectionCount = registeredConnectionCounts.get(device.id) ?? 0;
+              return <TableRow key={device.id}>
               <TableCell><div className="font-medium">{device.name}</div><div className="text-xs text-muted-foreground">{device.hostname || device.serialNumber || "No hostname"}</div></TableCell>
               <TableCell>{labelize(device.deviceType)}</TableCell><TableCell>{device.managementIp || "—"}</TableCell><TableCell>{device.firmwareVersion || "—"}</TableCell><TableCell>{device.zoneName || "Unassigned"}</TableCell>
-              <TableCell>{!linksReady
-                ? <span className="text-muted-foreground">{linksError ? "Link status unavailable" : "Loading links…"}</span>
-                : devicesWithDocumentedLinks.has(device.id)
-                  ? <Badge variant="secondary">Links documented</Badge>
-                  : <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">No links documented</Badge>}</TableCell>
+              <TableCell>
+                <div className="flex items-center gap-2" role="group" aria-label={linksReady ? `${connectionCount} registered ${connectionCount === 1 ? "connection" : "connections"}` : "Registered connection count unavailable"}>
+                  <span className="tabular-nums">{linksReady ? connectionCount : "—"}</span>
+                  {linksReady && connectionCount === 0 && <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">No links documented</Badge>}
+                  {linksReady && connectionCount > 0 && <Badge variant="secondary">Links documented</Badge>}
+                </div>
+              </TableCell>
               <TableCell><Badge variant={device.status === "active" ? "secondary" : "outline"}>{labelize(device.status)}</Badge></TableCell>
               <TableCell className="text-right">{canManage && <Button size="sm" variant="ghost" onClick={() => openDialog("device", device)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Edit</Button>}</TableCell>
-            </TableRow>)}
+            </TableRow>;
+            })}
           </TableBody></Table>
         </DataPanel></TabsContent>
 

@@ -2,6 +2,7 @@ import { useMemo, useState, type KeyboardEvent } from "react";
 import { Minus, Plus, RotateCcw, Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { getRegisteredConnectionCounts } from "@/lib/network-topology-links";
 
 type Zone = {
   id: string;
@@ -138,16 +139,7 @@ export default function NetworkTopologyMap({
   const visibleLinks = useMemo(() => links.filter(link =>
     visibleDeviceIds.has(link.sourceDeviceId) && visibleDeviceIds.has(link.targetDeviceId),
   ), [links, visibleDeviceIds]);
-  const linkCountsByDevice = useMemo(() => {
-    const counts = new Map<string, number>();
-    links.forEach(link => {
-      counts.set(link.sourceDeviceId, (counts.get(link.sourceDeviceId) ?? 0) + 1);
-      if (link.targetDeviceId !== link.sourceDeviceId) {
-        counts.set(link.targetDeviceId, (counts.get(link.targetDeviceId) ?? 0) + 1);
-      }
-    });
-    return counts;
-  }, [links]);
+  const linkCountsByDevice = useMemo(() => getRegisteredConnectionCounts(links), [links]);
   const documentedConnectionThreshold = useMemo(() => {
     const counts = devices.map(device => linkCountsByDevice.get(device.id) ?? 0).sort((a, b) => a - b);
     if (counts.length === 0) return null;
