@@ -977,12 +977,27 @@ describe("change report page", () => {
       await user.click(screen.getByRole("option", { name: "Normal" }));
       await user.click(screen.getAllByRole("combobox").filter(element => element.getAttribute("aria-label") !== "Appearance")[2]);
       await user.click(screen.getByRole("option", { name: "Low" }));
+      // The status, type and risk filters alone already produce 250 matches, so
+      // the count can appear before the 300 ms search debounce fires. Wait until
+      // the request carrying every filter has settled; otherwise the debounced
+      // refetch can briefly disable export and swallow the click below.
       await waitFor(() => {
+        expect(requests.some(url => {
+          const params = new URL(url, "http://report.test").searchParams;
+          return !params.has("exportSnapshot")
+            && params.get("search") === "Include change"
+            && params.get("status") === "completed"
+            && params.get("type") === "normal"
+            && params.get("risk") === "low";
+        })).toBe(true);
         expect(screen.getByText((_, element) =>
           element?.tagName === "P" && element.textContent?.includes("250 matching changes") === true,
         )).toBeTruthy();
+        expect(queryClient.isFetching()).toBe(0);
       });
-      await user.click(screen.getByRole("button", { name: exportType }));
+      const exportButton = screen.getByRole("button", { name: exportType });
+      expect(exportButton.hasAttribute("disabled")).toBe(false);
+      await user.click(exportButton);
       await pageTwoRequest;
 
       reportRows = reportRows.map(change => {

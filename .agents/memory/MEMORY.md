@@ -78,4 +78,5 @@
 - [Conditional migration backfills](conditional-migration-backfills.md) — guard optional source tables and narrowly allowlist the exact additive backfill in startup migration validation.
 - [Change number retention](change-number-retention.md) — change references may have gaps; never reset the high-water mark to close gaps or match surviving record counts.
 - [Server dropdown source](server-dropdown-source.md) — infrastructure form choices come only from seeded System Dropdowns; no hardcoded client/server fallbacks.
+- [Debounced filter test races](debounced-filter-test-races.md) — wait for the settled request with every filter before acting; identical counts can hide pending debounce refetches.
 - [Real-browser idle logout checks](real-browser-idle-logout-checks.md) — isolate one tab's idle timer with a lagged clock; failed idle logout lets that tab return to private pages.
