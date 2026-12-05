@@ -29,7 +29,7 @@ import {
   insertContractSchema, insertAssetDisposalRecordSchema, insertAssetAuditSessionSchema, insertAssetAuditItemSchema, insertAssetRelationshipSchema,
   insertServiceContractSchema, updateServiceContractSchema, serviceContracts, systemNotifications,
   insertTicketSchema, insertTicketCommentSchema, insertTicketAttachmentSchema,
-  assetAttachments, ticketAttachments, changes, changeBlackouts, changeApprovals, changeReportLayouts, users, employees, employeeAccessRights, employeeAccessGovernanceEvents, employeeAccessSodRules, employeeOffboardingClearances, assetHandovers, auditLogs, assets, assignments, contracts, softwareLicenseAllocations, dropdownOptions,
+  assetAttachments, ticketAttachments, changes, changeBlackouts, changeApprovals, changeReportLayouts, sharedChangeReportLayouts, users, employees, employeeAccessRights, employeeAccessGovernanceEvents, employeeAccessSodRules, employeeOffboardingClearances, assetHandovers, auditLogs, assets, assignments, contracts, softwareLicenseAllocations, dropdownOptions,
   incidents, incidentActivities, incidentCatalogItems, insertIncidentCatalogItemSchema, serviceRequestActivities, insertSlaPolicySchema,
   projects, projectManagers, projectTeamMembers, projectTasks, insertProjectSchema, slaPolicies, serviceRequests, insertIncidentSchema, updateIncidentSchema, insertServiceRequestSchema, catalogItems, serviceCatalogItems, roles, userRoles, vendors,
   assignmentGroups, assignmentGroupMembers, insertAssignmentGroupSchema, insertGroupMemberSchema,
@@ -764,16 +764,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerPersonnelReportRoute(app);
   registerEnterpriseReportingRoutes(app);
   registerServiceCatalogFulfillmentReportRoute(app);
-  registerChangeReportLayoutRoutes(app, requireAuth, requireModule("itsm"), {
-    list: async userId => db.select({
-      id: changeReportLayouts.id,
-      name: changeReportLayouts.name,
-      fieldKeys: changeReportLayouts.fieldKeys,
-      createdAt: changeReportLayouts.createdAt,
-      updatedAt: changeReportLayouts.updatedAt,
-    }).from(changeReportLayouts)
-      .where(eq(changeReportLayouts.userId, userId))
-      .orderBy(desc(changeReportLayouts.updatedAt), asc(changeReportLayouts.name)),
+  registerChangeReportLayoutRoutes(app, requireAuth, requireModule("itsm"), requirePermission("system_admin"), {
+    list: async userId => {
+      const [personalLayouts, sharedLayouts] = await Promise.all([
+        db.select({
+          id: changeReportLayouts.id,
+          name: changeReportLayouts.name,
+          fieldKeys: changeReportLayouts.fieldKeys,
+          createdAt: changeReportLayouts.createdAt,
+          updatedAt: changeReportLayouts.updatedAt,
+        }).from(changeReportLayouts)
+          .where(eq(changeReportLayouts.userId, userId))
+          .orderBy(desc(changeReportLayouts.updatedAt), asc(changeReportLayouts.name)),
+        db.select({
+          id: sharedChangeReportLayouts.id,
+          name: sharedChangeReportLayouts.name,
+          fieldKeys: sharedChangeReportLayouts.fieldKeys,
+          createdAt: sharedChangeReportLayouts.createdAt,
+          updatedAt: sharedChangeReportLayouts.updatedAt,
+        }).from(sharedChangeReportLayouts)
+          .where(isNull(sharedChangeReportLayouts.retiredAt))
+          .orderBy(desc(sharedChangeReportLayouts.updatedAt), asc(sharedChangeReportLayouts.name)),
+      ]);
+      return [
+        ...personalLayouts.map(layout => ({ ...layout, scope: "personal" as const })),
+        ...sharedLayouts.map(layout => ({ ...layout, scope: "shared" as const })),
+      ];
+    },
     create: async (userId, input) => {
       const [layout] = await db.insert(changeReportLayouts).values({
         userId,
@@ -786,7 +803,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         createdAt: changeReportLayouts.createdAt,
         updatedAt: changeReportLayouts.updatedAt,
       });
-      return layout;
+      return { ...layout, scope: "personal" as const };
     },
     update: async (userId, id, input) => {
       const [layout] = await db.update(changeReportLayouts).set({
@@ -803,7 +820,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         createdAt: changeReportLayouts.createdAt,
         updatedAt: changeReportLayouts.updatedAt,
       });
-      return layout ?? null;
+      return layout ? { ...layout, scope: "personal" as const } : null;
     },
     remove: async (userId, id) => {
       const deleted = await db.delete(changeReportLayouts).where(and(
@@ -811,6 +828,52 @@ export async function registerRoutes(app: Express): Promise<Server> {
         eq(changeReportLayouts.userId, userId),
       )).returning({ id: changeReportLayouts.id });
       return deleted.length > 0;
+    },
+    createShared: async (adminId, input) => {
+      const [layout] = await db.insert(sharedChangeReportLayouts).values({
+        name: input.name,
+        fieldKeys: input.fieldKeys,
+        createdById: adminId,
+        updatedById: adminId,
+      }).returning({
+        id: sharedChangeReportLayouts.id,
+        name: sharedChangeReportLayouts.name,
+        fieldKeys: sharedChangeReportLayouts.fieldKeys,
+        createdAt: sharedChangeReportLayouts.createdAt,
+        updatedAt: sharedChangeReportLayouts.updatedAt,
+      });
+      return { ...layout, scope: "shared" as const };
+    },
+    updateShared: async (adminId, id, input) => {
+      const [layout] = await db.update(sharedChangeReportLayouts).set({
+        name: input.name,
+        fieldKeys: input.fieldKeys,
+        updatedById: adminId,
+        updatedAt: new Date(),
+      }).where(and(
+        eq(sharedChangeReportLayouts.id, id),
+        isNull(sharedChangeReportLayouts.retiredAt),
+      )).returning({
+        id: sharedChangeReportLayouts.id,
+        name: sharedChangeReportLayouts.name,
+        fieldKeys: sharedChangeReportLayouts.fieldKeys,
+        createdAt: sharedChangeReportLayouts.createdAt,
+        updatedAt: sharedChangeReportLayouts.updatedAt,
+      });
+      return layout ? { ...layout, scope: "shared" as const } : null;
+    },
+    retireShared: async (adminId, id) => {
+      const retiredAt = new Date();
+      const retired = await db.update(sharedChangeReportLayouts).set({
+        retiredAt,
+        retiredById: adminId,
+        updatedById: adminId,
+        updatedAt: retiredAt,
+      }).where(and(
+        eq(sharedChangeReportLayouts.id, id),
+        isNull(sharedChangeReportLayouts.retiredAt),
+      )).returning({ id: sharedChangeReportLayouts.id });
+      return retired.length > 0;
     },
   });
 

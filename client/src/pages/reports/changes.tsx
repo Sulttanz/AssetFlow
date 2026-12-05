@@ -34,7 +34,7 @@ import {
 } from "@/lib/report-utils";
 import { useReactToPrint } from "react-to-print";
 import Header from "@/components/layout/header";
-import type { ChangeReportLayout, ChangeReportRow } from "@shared/schema";
+import type { ChangeReportLayoutListItem, ChangeReportRow } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD } from "@shared/change-report";
@@ -49,6 +49,10 @@ function normalizePageSize(value: unknown): number | null {
   return PAGE_SIZE_OPTIONS.includes(pageSize as typeof PAGE_SIZE_OPTIONS[number])
     ? pageSize
     : null;
+}
+
+function getLayoutSelectionValue(layout: ChangeReportLayoutListItem): string {
+  return `${layout.scope}:${layout.id}`;
 }
 
 function getLegacySavedPageSize(userId?: string): number {
@@ -124,6 +128,7 @@ const riskColors: Record<string, string> = {
 
 export default function ChangesReport() {
   const { user } = useAuth();
+  const canManageSharedLayouts = Boolean(user?.permissions?.includes("system_admin"));
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [search, setSearch] = useState("");
@@ -173,7 +178,7 @@ export default function ChangesReport() {
     data: savedLayouts = [],
     isLoading: layoutsLoading,
     isError: layoutsError,
-  } = useQuery<ChangeReportLayout[]>({
+  } = useQuery<ChangeReportLayoutListItem[]>({
     queryKey: layoutQueryKey,
     enabled: Boolean(user?.id),
     queryFn: async () => {
@@ -181,6 +186,13 @@ export default function ChangesReport() {
       return response.json();
     },
   });
+  const selectedLayout = savedLayouts.find(layout =>
+    getLayoutSelectionValue(layout) === selectedLayoutId,
+  );
+  const selectedLayoutIsShared = selectedLayout?.scope === "shared";
+  const canEditSelectedLayout = Boolean(
+    selectedLayout && (!selectedLayoutIsShared || canManageSharedLayouts),
+  );
   const refreshLayouts = () => queryClient.invalidateQueries({ queryKey: layoutQueryKey });
   const savePageSizePreference = useMutation({
     mutationFn: ({ userId, pageSize: nextPageSize }: { userId: string; pageSize: number }) => {
@@ -222,10 +234,10 @@ export default function ChangesReport() {
         name,
         fieldKeys: exportFieldKeys,
       });
-      return response.json() as Promise<ChangeReportLayout>;
+      return response.json() as Promise<ChangeReportLayoutListItem>;
     },
     onSuccess: async layout => {
-      setSelectedLayoutId(layout.id);
+      setSelectedLayoutId(getLayoutSelectionValue(layout));
       setLayoutName(layout.name);
       setLayoutError("");
       await refreshLayouts();
@@ -238,10 +250,10 @@ export default function ChangesReport() {
         name,
         fieldKeys: exportFieldKeys,
       });
-      return response.json() as Promise<ChangeReportLayout>;
+      return response.json() as Promise<ChangeReportLayoutListItem>;
     },
     onSuccess: async layout => {
-      setSelectedLayoutId(layout.id);
+      setSelectedLayoutId(getLayoutSelectionValue(layout));
       setLayoutName(layout.name);
       setLayoutError("");
       await refreshLayouts();
@@ -259,6 +271,51 @@ export default function ChangesReport() {
       await refreshLayouts();
     },
     onError: error => setLayoutError(error.message || "Unable to delete this layout."),
+  });
+  const createSharedLayout = useMutation({
+    mutationFn: async (name: string) => {
+      const response = await apiRequest("POST", "/api/reports/changes/layouts/shared", {
+        name,
+        fieldKeys: exportFieldKeys,
+      });
+      return response.json() as Promise<ChangeReportLayoutListItem>;
+    },
+    onSuccess: async layout => {
+      setSelectedLayoutId(getLayoutSelectionValue(layout));
+      setLayoutName(layout.name);
+      setLayoutError("");
+      await refreshLayouts();
+    },
+    onError: error => setLayoutError(error.message || "Unable to publish this shared layout."),
+  });
+  const updateSharedLayout = useMutation({
+    mutationFn: async ({ id, name }: { id: string; name: string }) => {
+      const response = await apiRequest(
+        "PUT",
+        `/api/reports/changes/layouts/shared/${encodeURIComponent(id)}`,
+        { name, fieldKeys: exportFieldKeys },
+      );
+      return response.json() as Promise<ChangeReportLayoutListItem>;
+    },
+    onSuccess: async layout => {
+      setSelectedLayoutId(getLayoutSelectionValue(layout));
+      setLayoutName(layout.name);
+      setLayoutError("");
+      await refreshLayouts();
+    },
+    onError: error => setLayoutError(error.message || "Unable to update this shared layout."),
+  });
+  const retireSharedLayout = useMutation({
+    mutationFn: async (id: string) => {
+      await apiRequest("DELETE", `/api/reports/changes/layouts/shared/${encodeURIComponent(id)}`);
+    },
+    onSuccess: async () => {
+      setSelectedLayoutId("none");
+      setLayoutName("");
+      setLayoutError("");
+      await refreshLayouts();
+    },
+    onError: error => setLayoutError(error.message || "Unable to retire this shared layout."),
   });
 
   useEffect(() => {
@@ -670,7 +727,7 @@ export default function ChangesReport() {
                           setLayoutName("");
                           return;
                         }
-                        const layout = savedLayouts.find(item => item.id === id);
+                        const layout = savedLayouts.find(item => getLayoutSelectionValue(item) === id);
                         if (!layout) return;
                         setLayoutName(layout.name);
                         updateExportFieldKeys(() => [...layout.fieldKeys] as ChangeReportExportFieldKey[]);
@@ -683,7 +740,9 @@ export default function ChangesReport() {
                       <SelectContent>
                         <SelectItem value="none">Current field selection</SelectItem>
                         {savedLayouts.map(layout => (
-                          <SelectItem key={layout.id} value={layout.id}>{layout.name}</SelectItem>
+                          <SelectItem key={getLayoutSelectionValue(layout)} value={getLayoutSelectionValue(layout)}>
+                            {layout.scope === "shared" ? `Shared · ${layout.name}` : layout.name}
+                          </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
@@ -706,46 +765,80 @@ export default function ChangesReport() {
                       >
                         <Save className="mr-1 h-3.5 w-3.5" />Save new
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={selectedLayoutId === "none" || !layoutName.trim() || updateLayout.isPending}
-                        onClick={() => updateLayout.mutate({ id: selectedLayoutId, name: layoutName.trim() })}
-                      >
-                        Update
-                      </Button>
-                      <AlertDialog>
-                        <AlertDialogTrigger asChild>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={selectedLayoutId === "none" || deleteLayout.isPending}
-                          >
-                            <Trash2 className="mr-1 h-3.5 w-3.5" />Delete
-                          </Button>
-                        </AlertDialogTrigger>
-                        <AlertDialogContent>
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>Delete saved layout?</AlertDialogTitle>
-                            <AlertDialogDescription>
-                              This permanently removes “{layoutName}” from your account.
-                            </AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <AlertDialogFooter>
-                            <AlertDialogCancel>Keep layout</AlertDialogCancel>
-                            <AlertDialogAction
-                              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                              onClick={() => deleteLayout.mutate(selectedLayoutId)}
+                      {canManageSharedLayouts && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!layoutName.trim() || createSharedLayout.isPending}
+                          onClick={() => createSharedLayout.mutate(layoutName.trim())}
+                        >
+                          <Save className="mr-1 h-3.5 w-3.5" />Publish to team
+                        </Button>
+                      )}
+                      {canEditSelectedLayout && selectedLayout && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!layoutName.trim() || updateLayout.isPending || updateSharedLayout.isPending}
+                          onClick={() => {
+                            const input = { id: selectedLayout.id, name: layoutName.trim() };
+                            if (selectedLayout.scope === "shared") updateSharedLayout.mutate(input);
+                            else updateLayout.mutate(input);
+                          }}
+                        >
+                          {selectedLayoutIsShared ? "Update shared" : "Update"}
+                        </Button>
+                      )}
+                      {canEditSelectedLayout && selectedLayout && (
+                        <AlertDialog>
+                          <AlertDialogTrigger asChild>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={deleteLayout.isPending || retireSharedLayout.isPending}
                             >
-                              Delete layout
-                            </AlertDialogAction>
-                          </AlertDialogFooter>
-                        </AlertDialogContent>
-                      </AlertDialog>
+                              <Trash2 className="mr-1 h-3.5 w-3.5" />
+                              {selectedLayoutIsShared ? "Retire shared" : "Delete"}
+                            </Button>
+                          </AlertDialogTrigger>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>
+                                {selectedLayoutIsShared ? "Retire shared layout?" : "Delete saved layout?"}
+                              </AlertDialogTitle>
+                              <AlertDialogDescription>
+                                {selectedLayoutIsShared
+                                  ? `Teammates will no longer be able to select “${layoutName}”. Their personal layouts are not affected.`
+                                  : `This permanently removes “${layoutName}” from your account.`}
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel>Keep layout</AlertDialogCancel>
+                              <AlertDialogAction
+                                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                                onClick={() => selectedLayoutIsShared
+                                  ? retireSharedLayout.mutate(selectedLayout.id)
+                                  : deleteLayout.mutate(selectedLayout.id)}
+                              >
+                                {selectedLayoutIsShared ? "Retire layout" : "Delete layout"}
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
+                      )}
                     </div>
+                    {selectedLayoutIsShared && (
+                      <p className="text-xs text-muted-foreground" role="status">
+                        {canManageSharedLayouts
+                          ? "This layout is shared with the team. Updates apply to everyone; retiring it removes it from team selections."
+                          : "This layout is shared with the team. Only administrators can update or retire it."}
+                      </p>
+                    )}
                     {layoutsError && <p className="text-xs text-destructive" role="alert">Unable to load saved layouts.</p>}
                     {layoutError && <p className="text-xs text-destructive" role="alert">{layoutError}</p>}
-                    <p className="text-xs text-muted-foreground">Saved to your account and available wherever you sign in.</p>
+                    <p className="text-xs text-muted-foreground">
+                      Personal layouts are private to your account. Shared layouts are visible to teammates.
+                    </p>
                   </div>
                   <div className="mb-3 flex flex-wrap gap-2">
                     {(["Excel", "PDF", "Print"] as const).map(preset => (

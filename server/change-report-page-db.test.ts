@@ -2,7 +2,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
-import { changes } from "@shared/schema";
+import { changeReportLayouts, changes, sharedChangeReportLayouts, users } from "@shared/schema";
+import { eq, isNull } from "drizzle-orm";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 
 const testDatabaseUrl = process.env.VITEST_TEST_DATABASE_URL;
@@ -164,4 +165,44 @@ describe.skipIf(!databaseIntegrationEnabled)("change report page order (PostgreS
     expect(new Set(result.changeIds).size).toBe(5_000);
     expect(result.changeIds.every(id => id.startsWith("snapshot-match-"))).toBe(true);
   }, 60_000);
+
+  it("stores shared layouts separately and retires them without deleting personal layouts", async () => {
+    const userId = randomUUID();
+    await db.insert(users).values({
+      id: userId,
+      username: `layout-owner-${userId}`,
+      password: "test-only",
+      firstName: "Layout",
+      lastName: "Owner",
+    });
+    const [personalLayout] = await db.insert(changeReportLayouts).values({
+      userId,
+      name: "Private layout",
+      fieldKeys: ["changeNumber", "title"],
+    }).returning();
+    const [sharedLayout] = await db.insert(sharedChangeReportLayouts).values({
+      name: "Team layout",
+      fieldKeys: ["changeNumber", "status"],
+      createdById: userId,
+      updatedById: userId,
+    }).returning();
+
+    await db.update(sharedChangeReportLayouts).set({
+      retiredAt: new Date(),
+      retiredById: userId,
+      updatedById: userId,
+    }).where(eq(sharedChangeReportLayouts.id, sharedLayout.id));
+
+    const retainedPersonalLayouts = await db.select().from(changeReportLayouts)
+      .where(eq(changeReportLayouts.userId, userId));
+    const retiredSharedLayouts = await db.select().from(sharedChangeReportLayouts)
+      .where(eq(sharedChangeReportLayouts.id, sharedLayout.id));
+    const selectableSharedLayouts = await db.select().from(sharedChangeReportLayouts)
+      .where(isNull(sharedChangeReportLayouts.retiredAt));
+
+    expect(retainedPersonalLayouts.map(layout => layout.id)).toEqual([personalLayout.id]);
+    expect(retiredSharedLayouts).toHaveLength(1);
+    expect(retiredSharedLayouts[0].retiredAt).toBeInstanceOf(Date);
+    expect(selectableSharedLayouts.some(layout => layout.id === sharedLayout.id)).toBe(false);
+  });
 });

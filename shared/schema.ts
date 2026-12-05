@@ -1237,6 +1237,26 @@ export const changeReportLayouts = pgTable("change_report_layouts", {
   check("change_report_layouts_field_keys_array_check", sql`jsonb_typeof(${table.fieldKeys}) = 'array'`),
 ]);
 
+export const sharedChangeReportLayouts = pgTable("shared_change_report_layouts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: varchar("name", { length: 80 }).notNull(),
+  fieldKeys: jsonb("field_keys").$type<string[]>().notNull(),
+  createdById: varchar("created_by_id").references(() => users.id, { onDelete: "set null" }),
+  updatedById: varchar("updated_by_id").references(() => users.id, { onDelete: "set null" }),
+  retiredById: varchar("retired_by_id").references(() => users.id, { onDelete: "set null" }),
+  retiredAt: timestamp("retired_at"),
+  createdAt: timestamp("created_at").notNull().default(sql`now()`),
+  updatedAt: timestamp("updated_at").notNull().default(sql`now()`),
+}, table => [
+  uniqueIndex("shared_change_report_layouts_active_name_uidx")
+    .on(sql`lower(btrim(${table.name}))`)
+    .where(sql`${table.retiredAt} IS NULL`),
+  index("shared_change_report_layouts_active_updated_idx")
+    .on(table.updatedAt)
+    .where(sql`${table.retiredAt} IS NULL`),
+  check("shared_change_report_layouts_field_keys_array_check", sql`jsonb_typeof(${table.fieldKeys}) = 'array'`),
+]);
+
 export const insertChangeReportLayoutSchema = createInsertSchema(changeReportLayouts)
   .pick({ name: true, fieldKeys: true })
   .extend({
@@ -1244,6 +1264,15 @@ export const insertChangeReportLayoutSchema = createInsertSchema(changeReportLay
     fieldKeys: z.array(z.string()).min(1).max(14),
   });
 export type ChangeReportLayout = typeof changeReportLayouts.$inferSelect;
+export type SharedChangeReportLayout = typeof sharedChangeReportLayouts.$inferSelect;
+export type ChangeReportLayoutListItem = {
+  id: string;
+  name: string;
+  fieldKeys: string[];
+  createdAt: Date;
+  updatedAt: Date;
+  scope: "personal" | "shared";
+};
 
 export const assignmentGroups = pgTable("assignment_groups", {
   id: serial("id").primaryKey(),

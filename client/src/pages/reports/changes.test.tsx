@@ -9,7 +9,7 @@ import ChangesReport from "./changes";
 const { printMock, printConfig, authState } = vi.hoisted(() => ({
   printMock: vi.fn(),
   printConfig: { options: null as null | Record<string, (location: string, error: Error) => void> },
-  authState: { userId: "viewer-1" as string | null },
+  authState: { userId: "viewer-1" as string | null, permissions: [] as string[] },
 }));
 
 vi.mock("react-to-print", () => ({
@@ -20,7 +20,9 @@ vi.mock("react-to-print", () => ({
 }));
 
 vi.mock("@/hooks/use-auth", () => ({
-  useAuth: () => ({ user: authState.userId ? { id: authState.userId } : null }),
+  useAuth: () => ({
+    user: authState.userId ? { id: authState.userId, permissions: authState.permissions } : null,
+  }),
 }));
 
 vi.mock("@/lib/report-utils", async (importOriginal) => {
@@ -107,7 +109,22 @@ describe("change report page", () => {
   let failExportPage: number | null;
   let exportPageTwoGate: Promise<void> | null;
   let onExportPageTwoRequest: (() => void) | null;
-  let savedLayouts: Array<{ id: string; name: string; fieldKeys: string[]; createdAt: string; updatedAt: string }>;
+  let savedLayouts: Array<{
+    id: string;
+    name: string;
+    fieldKeys: string[];
+    createdAt: string;
+    updatedAt: string;
+    scope?: "personal" | "shared";
+  }>;
+  let sharedLayouts: Array<{
+    id: string;
+    name: string;
+    fieldKeys: string[];
+    createdAt: string;
+    updatedAt: string;
+    scope: "shared";
+  }>;
   let savedPageSizes: Map<string, unknown>;
   let pageSizePatchGate: Promise<void> | null;
   let onPageSizePatchStarted: (() => void) | null;
@@ -115,6 +132,7 @@ describe("change report page", () => {
   beforeEach(() => {
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     authState.userId = "viewer-1";
+    authState.permissions = [];
     window.localStorage.clear();
     requests = [];
     reportRows = history;
@@ -123,6 +141,7 @@ describe("change report page", () => {
     exportPageTwoGate = null;
     onExportPageTwoRequest = null;
     savedLayouts = [];
+    sharedLayouts = [];
     savedPageSizes = new Map();
     pageSizePatchGate = null;
     onPageSizePatchStarted = null;
@@ -168,7 +187,13 @@ describe("change report page", () => {
       }
       const layoutPath = "/api/reports/changes/layouts";
       if (url === layoutPath && method === "GET") {
-        return { ok: true, json: async () => savedLayouts };
+        return {
+          ok: true,
+          json: async () => [
+            ...savedLayouts.map(layout => ({ ...layout, scope: layout.scope ?? "personal" })),
+            ...sharedLayouts,
+          ],
+        };
       }
       if (url === layoutPath && method === "POST") {
         const inputLayout = JSON.parse(String(init?.body));
@@ -179,6 +204,7 @@ describe("change report page", () => {
           fieldKeys: inputLayout.fieldKeys,
           createdAt: now,
           updatedAt: now,
+          scope: "personal" as const,
         };
         savedLayouts = [...savedLayouts, layout];
         return { ok: true, status: 201, json: async () => layout };
@@ -193,6 +219,33 @@ describe("change report page", () => {
       }
       if (layoutMatch && method === "DELETE") {
         savedLayouts = savedLayouts.filter(item => item.id !== layoutMatch[1]);
+        return { ok: true, status: 204 };
+      }
+      const sharedLayoutPath = "/api/reports/changes/layouts/shared";
+      if (url === sharedLayoutPath && method === "POST") {
+        const inputLayout = JSON.parse(String(init?.body));
+        const now = new Date().toISOString();
+        const layout = {
+          id: `shared-layout-${sharedLayouts.length + 1}`,
+          name: inputLayout.name,
+          fieldKeys: inputLayout.fieldKeys,
+          createdAt: now,
+          updatedAt: now,
+          scope: "shared" as const,
+        };
+        sharedLayouts = [...sharedLayouts, layout];
+        return { ok: true, status: 201, json: async () => layout };
+      }
+      const sharedLayoutMatch = url.match(/^\/api\/reports\/changes\/layouts\/shared\/([^/]+)$/);
+      if (sharedLayoutMatch && method === "PUT") {
+        const inputLayout = JSON.parse(String(init?.body));
+        const layout = sharedLayouts.find(item => item.id === sharedLayoutMatch[1]);
+        if (!layout) return { ok: false, status: 404, text: async (): Promise<string> => "Not found" };
+        Object.assign(layout, inputLayout);
+        return { ok: true, json: async () => layout };
+      }
+      if (sharedLayoutMatch && method === "DELETE") {
+        sharedLayouts = sharedLayouts.filter(item => item.id !== sharedLayoutMatch[1]);
         return { ok: true, status: 204 };
       }
       const params = new URL(url, "http://report.test").searchParams;
@@ -972,6 +1025,46 @@ describe("change report page", () => {
     await user.click(screen.getByRole("button", { name: "Delete layout" }));
     await waitFor(() => expect(savedLayouts).toHaveLength(0));
   }, 15_000);
+
+  it("lets teammates choose shared layouts while limiting shared editing controls to administrators", async () => {
+    const user = userEvent.setup();
+    sharedLayouts = [{
+      id: "shared-layout-cab",
+      name: "Team CAB",
+      fieldKeys: ["changeNumber", "title"],
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+      scope: "shared",
+    }];
+
+    const teammate = render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /Choose export fields/ }));
+    await user.click(screen.getByRole("combobox", { name: "Saved export layouts" }));
+    await user.click(screen.getByRole("option", { name: "Shared · Team CAB" }));
+
+    expect((screen.getByRole("checkbox", { name: "Change #" }) as HTMLButtonElement).getAttribute("data-state"))
+      .toBe("checked");
+    expect(screen.getByText("This layout is shared with the team. Only administrators can update or retire it."))
+      .toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Publish to team" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update shared" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retire shared" })).toBeNull();
+    teammate.unmount();
+
+    queryClient.clear();
+    authState.permissions = ["system_admin"];
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /Choose export fields/ }));
+    await user.click(screen.getByRole("combobox", { name: "Saved export layouts" }));
+    await user.click(screen.getByRole("option", { name: "Shared · Team CAB" }));
+
+    expect(screen.getByRole("button", { name: "Publish to team" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update shared" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retire shared" })).toBeTruthy();
+    expect(screen.getByText(/Updates apply to everyone/)).toBeTruthy();
+  });
 
   it.each(["Excel", "PDF", "Print"])(
     "keeps %s rows in snapshot order when matching and non-matching filters change between batches",

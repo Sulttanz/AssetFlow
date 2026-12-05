@@ -16,11 +16,43 @@ describe("change report layout routes", () => {
   });
 
   async function startApi() {
-    const layouts = new Map<string, { id: string; userId: string; name: string; fieldKeys: string[] }>();
+    const layouts = new Map<string, { id: string; userId: string; name: string; fieldKeys: string[]; scope: "personal" }>();
+    const sharedLayouts = new Map<string, {
+      id: string;
+      userId: string;
+      name: string;
+      fieldKeys: string[];
+      scope: "shared";
+      retired: boolean;
+    }>();
     const create = vi.fn(async (userId: string, input: ChangeReportLayoutInput) => {
-      const layout = { id: `layout-${layouts.size + 1}`, userId, ...input };
+      const layout = { id: `layout-${layouts.size + 1}`, userId, ...input, scope: "personal" as const };
       layouts.set(layout.id, layout);
       return layout;
+    });
+    const createShared = vi.fn(async (userId: string, input: ChangeReportLayoutInput) => {
+      const layout = {
+        id: `shared-${sharedLayouts.size + 1}`,
+        userId,
+        ...input,
+        scope: "shared" as const,
+        retired: false,
+      };
+      sharedLayouts.set(layout.id, layout);
+      return layout;
+    });
+    const updateShared = vi.fn(async (_userId: string, id: string, input: ChangeReportLayoutInput) => {
+      const current = sharedLayouts.get(id);
+      if (!current || current.retired) return null;
+      const layout = { ...current, ...input };
+      sharedLayouts.set(id, layout);
+      return layout;
+    });
+    const retireShared = vi.fn(async (_userId: string, id: string) => {
+      const current = sharedLayouts.get(id);
+      if (!current || current.retired) return false;
+      sharedLayouts.set(id, { ...current, retired: true });
+      return true;
     });
     const update = vi.fn(async (userId: string, id: string, input: ChangeReportLayoutInput) => {
       const current = layouts.get(id);
@@ -43,11 +75,19 @@ describe("change report layout routes", () => {
       next();
     };
     const requireItsm: express.RequestHandler = (_req, _res, next) => next();
-    registerChangeReportLayoutRoutes(app, requireAuth, requireItsm, {
-      list: async userId => [...layouts.values()].filter(layout => layout.userId === userId),
+    const requireAdmin: express.RequestHandler = (req, res, next) =>
+      req.header("x-admin") === "true" ? next() : res.status(403).json({ message: "Administrator access required" });
+    registerChangeReportLayoutRoutes(app, requireAuth, requireItsm, requireAdmin, {
+      list: async userId => [
+        ...[...layouts.values()].filter(layout => layout.userId === userId),
+        ...[...sharedLayouts.values()].filter(layout => !layout.retired),
+      ],
       create,
       update,
       remove,
+      createShared,
+      updateShared,
+      retireShared,
     });
     server = app.listen(0);
     await new Promise<void>(resolve => server!.once("listening", resolve));
@@ -62,7 +102,7 @@ describe("change report layout routes", () => {
         ...(init.headers ?? {}),
       },
     });
-    return { request, create, update, remove };
+    return { request, create, update, remove, createShared, updateShared, retireShared };
   }
 
   const validLayout = {
@@ -129,5 +169,86 @@ describe("change report layout routes", () => {
       method: "DELETE",
     })).status).toBe(204);
     expect(remove).toHaveBeenCalledWith("user-1", layout.id);
+  });
+
+  it("lets administrators publish and retire shared layouts without exposing other private layouts", async () => {
+    const { request, createShared, updateShared, retireShared } = await startApi();
+    const privateOneResponse = await request("/api/reports/changes/layouts", {
+      method: "POST",
+      body: JSON.stringify({ ...validLayout, name: "Private one" }),
+    });
+    const privateOne = await privateOneResponse.json() as { id: string };
+    const privateTwoResponse = await request("/api/reports/changes/layouts", {
+      method: "POST",
+      body: JSON.stringify({ ...validLayout, name: "Private two" }),
+    }, "user-2");
+    const privateTwo = await privateTwoResponse.json() as { id: string };
+
+    expect((await request("/api/reports/changes/layouts/shared", {
+      method: "POST",
+      body: JSON.stringify(validLayout),
+    })).status).toBe(403);
+
+    const publishedResponse = await request("/api/reports/changes/layouts/shared", {
+      method: "POST",
+      body: JSON.stringify(validLayout),
+      headers: { "x-admin": "true" },
+    });
+    expect(publishedResponse.status).toBe(201);
+    const published = await publishedResponse.json() as { id: string; scope: string };
+    expect(published.scope).toBe("shared");
+    expect(createShared).toHaveBeenCalledWith("user-1", validLayout);
+
+    const teammateLayouts = await (await request("/api/reports/changes/layouts", {}, "user-2")).json() as Array<{
+      id: string;
+      scope: string;
+    }>;
+    expect(teammateLayouts.map(layout => layout.id)).toEqual([privateTwo.id, published.id]);
+    expect(teammateLayouts.find(layout => layout.id === published.id)?.scope).toBe("shared");
+    expect(teammateLayouts.some(layout => layout.id === privateOne.id)).toBe(false);
+
+    expect((await request(`/api/reports/changes/layouts/shared/${published.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ ...validLayout, name: "Updated shared" }),
+    })).status).toBe(403);
+    expect((await request(`/api/reports/changes/layouts/shared/${published.id}`, {
+      method: "DELETE",
+    })).status).toBe(403);
+    expect(updateShared).not.toHaveBeenCalled();
+    expect(retireShared).not.toHaveBeenCalled();
+
+    const updatedResponse = await request(`/api/reports/changes/layouts/shared/${published.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ ...validLayout, name: "Updated shared" }),
+      headers: { "x-admin": "true" },
+    });
+    expect(updatedResponse.status).toBe(200);
+    expect(await updatedResponse.json()).toMatchObject({
+      id: published.id,
+      name: "Updated shared",
+      scope: "shared",
+    });
+    expect(updateShared).toHaveBeenCalledWith("user-1", published.id, {
+      name: "Updated shared",
+      fieldKeys: validLayout.fieldKeys,
+    });
+
+    expect((await request(`/api/reports/changes/layouts/${privateTwo.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ ...validLayout, name: "Admin cannot edit this" }),
+      headers: { "x-admin": "true" },
+    })).status).toBe(404);
+
+    expect((await request(`/api/reports/changes/layouts/shared/${published.id}`, {
+      method: "DELETE",
+      headers: { "x-admin": "true" },
+    })).status).toBe(204);
+    expect(retireShared).toHaveBeenCalledWith("user-1", published.id);
+    const afterRetirement = await (await request("/api/reports/changes/layouts", {}, "user-2")).json() as Array<{
+      id: string;
+    }>;
+    expect(afterRetirement.map(layout => layout.id)).toEqual([privateTwo.id]);
+    const ownerLayouts = await (await request("/api/reports/changes/layouts")).json() as Array<{ id: string }>;
+    expect(ownerLayouts.map(layout => layout.id)).toEqual([privateOne.id]);
   });
 });
