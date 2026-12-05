@@ -171,6 +171,33 @@ describe("change report layout routes", () => {
     expect(remove).toHaveBeenCalledWith("user-1", layout.id);
   });
 
+  it("returns a clear conflict when a save or rename hits a unique-name race", async () => {
+    const { request, create, update } = await startApi();
+    const uniqueViolation = Object.assign(new Error("duplicate key"), { code: "23505" });
+    create.mockRejectedValueOnce(uniqueViolation);
+
+    const createResponse = await request("/api/reports/changes/layouts", {
+      method: "POST",
+      body: JSON.stringify(validLayout),
+    });
+    expect(createResponse.status).toBe(409);
+    expect(await createResponse.json()).toEqual({ message: "A layout with that name already exists." });
+
+    const existing = await request("/api/reports/changes/layouts", {
+      method: "POST",
+      body: JSON.stringify(validLayout),
+    });
+    const layout = await existing.json() as { id: string };
+    update.mockRejectedValueOnce(uniqueViolation);
+
+    const updateResponse = await request(`/api/reports/changes/layouts/${layout.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ ...validLayout, name: "Conflicting name" }),
+    });
+    expect(updateResponse.status).toBe(409);
+    expect(await updateResponse.json()).toEqual({ message: "A layout with that name already exists." });
+  });
+
   it("lets administrators publish and retire shared layouts without exposing other private layouts", async () => {
     const { request, createShared, updateShared, retireShared } = await startApi();
     const privateOneResponse = await request("/api/reports/changes/layouts", {
