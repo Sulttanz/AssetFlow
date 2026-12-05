@@ -329,6 +329,118 @@ describe("development SQL migration sync against PostgreSQL", () => {
   );
 
   it.skipIf(!integrationDatabaseUrl)(
+    "preserves a recorded migration and conflicting index when its name is reused",
+    async () => {
+      const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
+
+      try {
+        for (const conflict of ["different table", "different definition"] as const) {
+          const suffix = randomUUID().replaceAll("-", "");
+          const schemaName = `cab_recorded_conflict_${suffix}`;
+          const ledgerSchema = `cab_recorded_ledger_${suffix}`;
+          const quotedSchema = `"${schemaName}"`;
+          const quotedLedgerSchema = `"${ledgerSchema}"`;
+          const migrationName = "001_recorded_index.sql";
+          const migrationSql = [
+            "-- replit: concurrent-index",
+            "CREATE INDEX IF NOT EXISTS expected_assignment_idx",
+            `  ON ${schemaName}.change_approvals (change_id, original_approver_id);`,
+          ].join("\n");
+          const directory = await createMigrationDirectory({
+            [migrationName]: migrationSql,
+          });
+          let client: Awaited<ReturnType<typeof pool.connect>> | undefined;
+
+          try {
+            client = await pool.connect();
+            await client.query(`CREATE SCHEMA ${quotedSchema}`);
+            await client.query(`
+              CREATE TABLE ${quotedSchema}.change_approvals (
+                change_id varchar NOT NULL,
+                original_approver_id varchar NOT NULL
+              );
+              CREATE TABLE ${quotedSchema}.other_approvals (
+                change_id varchar NOT NULL,
+                original_approver_id varchar NOT NULL
+              );
+            `);
+
+            const firstRun = await applyDevSqlMigrations(client, {
+              directory,
+              ledgerSchema,
+            });
+            expect(firstRun).toEqual({
+              applied: [migrationName],
+              alreadyApplied: [],
+              deferred: null,
+            });
+
+            const captureIndex = async () => {
+              const { rows } = await client!.query(
+                `SELECT table_class.relname AS table_name,
+                   pg_get_indexdef(index_class.oid) AS definition,
+                   index_info.indisvalid,
+                   index_info.indisready
+                 FROM pg_class AS index_class
+                 JOIN pg_namespace AS index_namespace
+                   ON index_namespace.oid = index_class.relnamespace
+                 JOIN pg_index AS index_info ON index_info.indexrelid = index_class.oid
+                 JOIN pg_class AS table_class ON table_class.oid = index_info.indrelid
+                 WHERE index_namespace.nspname = $1
+                   AND index_class.relname = 'expected_assignment_idx'`,
+                [schemaName],
+              );
+              return rows;
+            };
+            const captureLedger = async () => {
+              const { rows } = await client!.query(
+                `SELECT migration_name, checksum, applied_at::text AS applied_at
+                 FROM ${quotedLedgerSchema}.sql_migrations
+                 ORDER BY migration_name`,
+              );
+              return rows;
+            };
+            const ledgerBefore = await captureLedger();
+            expect(ledgerBefore).toEqual([
+              expect.objectContaining({
+                migration_name: migrationName,
+                checksum: createHash("sha256").update(migrationSql).digest("hex"),
+              }),
+            ]);
+
+            await client.query(
+              `DROP INDEX ${quotedSchema}.expected_assignment_idx`,
+            );
+            await client.query(
+              conflict === "different table"
+                ? `CREATE INDEX expected_assignment_idx ON ${quotedSchema}.other_approvals (change_id)`
+                : `CREATE INDEX expected_assignment_idx ON ${quotedSchema}.change_approvals (change_id)`,
+            );
+            const conflictingIndexBefore = await captureIndex();
+
+            await expect(
+              applyDevSqlMigrations(client, { directory, ledgerSchema }),
+            ).rejects.toThrow(
+              `Index ${schemaName}.expected_assignment_idx exists with a different table or definition; refusing to replace it.`,
+            );
+            expect(await captureIndex()).toEqual(conflictingIndexBefore);
+            expect(await captureLedger()).toEqual(ledgerBefore);
+          } finally {
+            if (client) {
+              await client.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`).catch(() => {});
+              await client.query(`DROP SCHEMA IF EXISTS ${quotedLedgerSchema} CASCADE`).catch(() => {});
+              client.release();
+            }
+          }
+        }
+      } finally {
+        await pool.end();
+      }
+    },
+    60_000,
+  );
+
+  it.skipIf(!integrationDatabaseUrl)(
     "allows an unrelated schema to contain a table named like the target index",
     async () => {
       const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
