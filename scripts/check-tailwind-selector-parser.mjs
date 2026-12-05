@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import semver from "semver";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packageJson = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
@@ -84,17 +85,23 @@ function splitOverrideKey(key) {
   return { name: key.slice(0, separator), selector: key.slice(separator + 1) };
 }
 
-function selectorMatchesDependencyRange(selector, dependencyRange) {
-  // The configured package selectors currently use caret-major ranges (for
-  // example, minimatch@^3). Match the requested dependency's major so a
-  // lockfile drift outside that range is still checked at its resolved path.
-  const selectorMajor = /^\^(\d+)$/.exec(selector)?.[1];
+function parseOverrideRange(selector) {
+  const range = semver.validRange(selector);
   assert.ok(
-    selectorMajor,
-    `Unsupported dependency override selector "${selector}". Add explicit range matching before using it.`,
+    range,
+    `Unsupported dependency override selector "${selector}". Expected a valid npm semver range.`,
   );
-  const requestedMajor = /^(?:\^|~|>=?)?(\d+)(?:\.|$)/.exec(dependencyRange)?.[1];
-  return requestedMajor === selectorMajor;
+  return range;
+}
+
+function selectorMatchesDependencyRange(selector, dependencyRange) {
+  const selectorRange = parseOverrideRange(selector);
+  const requestedRange = semver.validRange(dependencyRange);
+  assert.ok(
+    requestedRange,
+    `Unsupported dependency range "${dependencyRange}" for override selector "${selector}".`,
+  );
+  return semver.intersects(selectorRange, requestedRange);
 }
 
 function resolveLockDependency(parentPath, dependencyName) {
@@ -157,6 +164,7 @@ const inactiveOverrides = [];
 function checkOverrideTree(overrides, parentName = null, parentSelector = null) {
   for (const [key, value] of Object.entries(overrides ?? {})) {
     const { name, selector } = splitOverrideKey(key);
+    if (selector !== null) parseOverrideRange(selector);
     if (typeof value === "string") {
       // The Tailwind parser has a dedicated compatibility/minimum-version
       // check above; do not count or re-check it as a generic override.
