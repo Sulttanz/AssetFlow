@@ -52,36 +52,79 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!user?.id) return;
     let checkingSession = false;
+    let hiddenSince = document.visibilityState === "hidden" ? Date.now() : null;
+    let refreshProtectedDataAfterCheck = false;
 
-    const checkSession = () => {
-      if (document.visibilityState === "hidden" || checkingSession) return;
+    const refreshProtectedQueries = () => {
+      void queryClient.invalidateQueries({
+        predicate: (query) => {
+          const endpoint = query.queryKey[0];
+          return typeof endpoint === "string" &&
+            endpoint.startsWith("/api/") &&
+            endpoint !== "/api/user";
+        },
+      });
+    };
+
+    const checkSession = (refreshProtectedData = false) => {
+      if (document.visibilityState === "hidden") return;
+      refreshProtectedDataAfterCheck ||= refreshProtectedData;
+      if (checkingSession) return;
       checkingSession = true;
       void queryClient.fetchQuery<AuthenticatedUser | null>({
         queryKey: ["/api/user"],
         queryFn: getQueryFn({ on401: "returnNull" }),
         staleTime: 0,
+      }).then((currentUser) => {
+        const shouldRefreshProtectedData = refreshProtectedDataAfterCheck;
+        refreshProtectedDataAfterCheck = false;
+        if (
+          shouldRefreshProtectedData &&
+          currentUser?.id === user.id &&
+          currentUser.isActive
+        ) {
+          refreshProtectedQueries();
+        }
       }).catch(() => {
         // A network or server failure is not proof that the session was revoked.
+        refreshProtectedDataAfterCheck = false;
       }).finally(() => {
         checkingSession = false;
+        if (refreshProtectedDataAfterCheck && document.visibilityState !== "hidden") {
+          checkSession(true);
+        }
       });
     };
 
+    const shouldRefreshAfterHiddenPeriod = () => {
+      if (hiddenSince === null) return false;
+      const wasHiddenLongEnough = Date.now() - hiddenSince >= AUTH_SESSION_RECHECK_INTERVAL_MS;
+      hiddenSince = null;
+      return wasHiddenLongEnough;
+    };
+
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") checkSession();
+      if (document.visibilityState === "hidden") {
+        hiddenSince ??= Date.now();
+        return;
+      }
+      checkSession(shouldRefreshAfterHiddenPeriod());
+    };
+    const handleForegroundReturn = () => {
+      checkSession(shouldRefreshAfterHiddenPeriod());
     };
     const handlePageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) checkSession();
+      if (event.persisted) handleForegroundReturn();
     };
 
     const interval = setInterval(checkSession, AUTH_SESSION_RECHECK_INTERVAL_MS);
-    window.addEventListener("focus", checkSession);
+    window.addEventListener("focus", handleForegroundReturn);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("pageshow", handlePageShow);
 
     return () => {
       clearInterval(interval);
-      window.removeEventListener("focus", checkSession);
+      window.removeEventListener("focus", handleForegroundReturn);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("pageshow", handlePageShow);
     };

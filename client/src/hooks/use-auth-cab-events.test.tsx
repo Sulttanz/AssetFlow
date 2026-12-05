@@ -967,6 +967,95 @@ it("clears a revoked session when browser history restores a protected page", as
   });
 });
 
+it("refreshes active protected data after a long hidden period without hiding the page", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  let now = 1_800_000_000_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  let visibilityState: DocumentVisibilityState = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibilityState);
+  let resolvePrivateRefresh!: (value: Response) => void;
+  const pendingPrivateRefresh = new Promise<Response>((resolve) => {
+    resolvePrivateRefresh = resolve;
+  });
+  const fetchSession = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/api/user") {
+      return Promise.resolve(response(200, { id: "alice", isActive: true, username: "alice" }));
+    }
+    if (url === "/api/private") return pendingPrivateRefresh;
+    return Promise.resolve(response(200, {}));
+  });
+  vi.stubGlobal("fetch", fetchSession);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "cached private data" });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <ProtectedRoute path="/" component={PrivatePage} />
+        <Route path="/auth"><div>Sign-in page</div></Route>
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText("cached private data")).toBeTruthy();
+
+  visibilityState = "hidden";
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+  now += 5 * 60_000 + 1;
+  expect(fetchSession).not.toHaveBeenCalled();
+
+  visibilityState = "visible";
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+  await waitFor(() => expect(fetchSession).toHaveBeenCalledWith("/api/user", { credentials: "include" }));
+  await waitFor(() => expect(fetchSession).toHaveBeenCalledWith("/api/private", { credentials: "include" }));
+  expect(screen.getByText("cached private data")).toBeTruthy();
+  expect(screen.queryByText("Sign-in page")).toBeNull();
+
+  await act(async () => {
+    resolvePrivateRefresh(response(200, { secret: "fresh private data" }));
+    await flushAsyncWork();
+  });
+  await waitFor(() => expect(screen.getByText("fresh private data")).toBeTruthy());
+  expect(screen.queryByText("Sign-in page")).toBeNull();
+});
+
+it("clears protected data instead of refreshing it after a long break with a revoked session", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  let now = 1_800_000_000_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  let visibilityState: DocumentVisibilityState = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibilityState);
+  const fetchSession = vi.fn().mockResolvedValue(response(401));
+  vi.stubGlobal("fetch", fetchSession);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "private page data" });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <ProtectedRoute path="/" component={PrivatePage} />
+        <Route path="/auth"><div>Sign-in page</div></Route>
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText("private page data")).toBeTruthy();
+
+  visibilityState = "hidden";
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+  now += 5 * 60_000 + 1;
+  visibilityState = "visible";
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+
+  await waitFor(() => {
+    expect(fetchSession).toHaveBeenCalledWith("/api/user", { credentials: "include" });
+    expect(queryClient.getQueryData(["/api/user"])).toBeNull();
+    expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+    expect(fetchSession).not.toHaveBeenCalledWith("/api/private", { credentials: "include" });
+    expect(screen.queryByText("private page data")).toBeNull();
+    expect(screen.getByText("Sign-in page")).toBeTruthy();
+  });
+});
+
 it.each([
   {
     name: "keeps the protected page usable after recovery",
