@@ -26,6 +26,7 @@ const STALLED_DATABASE_HEALTH_BOUND_MS = 7_000;
 // Exceed the default 10-connection PostgreSQL pool to exercise queued probes.
 const CONCURRENT_HEALTH_CHECK_COUNT = 12;
 const REPEATED_STALLED_PROBE_BURST_COUNT = 3;
+const APPLICATION_POOL_MAX = 10;
 
 function testEnvironment(extra = {}) {
   const env = {};
@@ -338,6 +339,31 @@ async function assertApplicationRequestRecovers(port, timeoutMs) {
   console.log(`Database-backed application request recovered in ${elapsedMs}ms after PostgreSQL was restored.`);
 }
 
+async function assertHealthAvailable(port, timeoutMs, description) {
+  const startedAt = Date.now();
+  let response;
+  try {
+    response = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    throw startupFailure(
+      `Health check did not remain available during ${description}: ${error instanceof Error ? error.message : String(error)}.`,
+    );
+  }
+
+  const body = await response.json().catch(() => null);
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(
+    response.status,
+    200,
+    `Health check expected HTTP 200 during ${description}, got ${response.status} after ${elapsedMs}ms (${JSON.stringify(body)}).`,
+  );
+  assert.deepEqual(body, { status: "ok" }, `Health check returned an unexpected response during ${description}.`);
+  assert.ok(elapsedMs <= timeoutMs, `Health check took ${elapsedMs}ms during ${description}, exceeding ${timeoutMs}ms.`);
+  console.log(`Health remained available during ${description} (${elapsedMs}ms).`);
+}
+
 async function assertRepeatedUnavailableBurstsStayBounded(port, timeoutMs) {
   for (let burst = 1; burst <= REPEATED_STALLED_PROBE_BURST_COUNT; burst += 1) {
     const checks = assertUnavailableConcurrentlyWithin(port, timeoutMs);
@@ -479,6 +505,42 @@ try {
     postgresProxy.setStalled(false);
   }
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "stalled PostgreSQL handshake recovery");
+  const partiallyBusyConnections = APPLICATION_POOL_MAX - 1;
+  const partialLoadResponse = await fetch(`http://127.0.0.1:${assignedPort}/api/health/test/pool-saturation`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ connections: partiallyBusyConnections }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const partialLoadBody = await partialLoadResponse.json().catch(() => null);
+  assert.equal(partialLoadResponse.status, 200, `Could not partially occupy the application PostgreSQL pool: ${JSON.stringify(partialLoadBody)}.`);
+  assert.deepEqual(
+    partialLoadBody,
+    {
+      status: "busy",
+      connections: partiallyBusyConnections,
+      availableConnections: 1,
+    },
+    "The partial-load test must leave one regular PostgreSQL pool connection available.",
+  );
+  try {
+    await assertHealthAvailable(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS, "one available pool connection");
+  } finally {
+    const releaseResponse = await fetch(`http://127.0.0.1:${assignedPort}/api/health/test/pool-saturation`, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(20_000),
+    });
+    const releaseBody = await releaseResponse.json().catch(() => null);
+    assert.equal(releaseResponse.status, 200, `Could not release the partially busy PostgreSQL pool: ${JSON.stringify(releaseBody)}.`);
+    assert.deepEqual(
+      releaseBody,
+      { status: "released", connections: partiallyBusyConnections },
+      "The partial-load test must release every held connection.",
+    );
+  }
+  await assertApplicationRequestRecovers(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
+  await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "partial pool load recovery");
+
   try {
     const poolSaturationResponse = await fetch(`http://127.0.0.1:${assignedPort}/api/health/test/pool-saturation`, {
       method: "POST",
@@ -488,7 +550,7 @@ try {
     assert.equal(poolSaturationResponse.status, 200, `Could not occupy the application PostgreSQL pool: ${JSON.stringify(poolSaturationBody)}.`);
     assert.deepEqual(
       poolSaturationBody,
-      { status: "saturated", connections: 10 },
+      { status: "saturated", connections: APPLICATION_POOL_MAX },
       "The pool saturation test must hold every regular PostgreSQL pool connection.",
     );
     await assertUnavailableConcurrentlyWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
@@ -501,7 +563,7 @@ try {
     assert.equal(releaseResponse.status, 200, `Could not release the application PostgreSQL pool: ${JSON.stringify(releaseBody)}.`);
     assert.deepEqual(
       releaseBody,
-      { status: "released", connections: 10 },
+      { status: "released", connections: APPLICATION_POOL_MAX },
       "The pool saturation test must release every held connection.",
     );
   }

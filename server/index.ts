@@ -89,15 +89,20 @@ app.use(express.urlencoded({ extended: false }));
 let readinessTestPoolClients: PoolClient[] = [];
 let readinessTestPoolQueries: Array<Promise<{ error?: unknown }>> = [];
 if (process.env.READINESS_POOL_SATURATION_TEST === "1") {
-  app.post("/api/health/test/pool-saturation", async (_req, res) => {
+  app.post("/api/health/test/pool-saturation", async (req, res) => {
     if (readinessTestPoolClients.length > 0) {
       return void res.status(409).json({ status: "already-saturated" });
     }
 
     const { pool, DATABASE_POOL_MAX } = await import("./db");
+    const requestedConnections = req.body?.connections ?? DATABASE_POOL_MAX;
+    if (!Number.isInteger(requestedConnections) || requestedConnections < 1 || requestedConnections > DATABASE_POOL_MAX) {
+      return void res.status(400).json({ status: "invalid-connection-count" });
+    }
+
     const clients: PoolClient[] = [];
     try {
-      for (let index = 0; index < DATABASE_POOL_MAX; index += 1) {
+      for (let index = 0; index < requestedConnections; index += 1) {
         clients.push(await pool.connect());
       }
       const queries = clients.map(client =>
@@ -108,7 +113,15 @@ if (process.env.READINESS_POOL_SATURATION_TEST === "1") {
       );
       readinessTestPoolClients = clients;
       readinessTestPoolQueries = queries;
-      res.json({ status: "saturated", connections: clients.length });
+      if (clients.length === DATABASE_POOL_MAX) {
+        res.json({ status: "saturated", connections: clients.length });
+      } else {
+        res.json({
+          status: "busy",
+          connections: clients.length,
+          availableConnections: DATABASE_POOL_MAX - clients.length,
+        });
+      }
     } catch (error) {
       for (const client of clients) client.release();
       throw error;
