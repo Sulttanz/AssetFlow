@@ -1,10 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   blackoutOverlapsChange,
   changeCalendarDateRange,
   changeWindowsOverlap,
   getCalendarCollisionIds,
 } from "./change-calendar";
+import ChangeCalendar from "./change-calendar";
 import { getBlackoutOverlapDates } from "@shared/change-blackout";
 
 const change = (id: string, scheduledStart: string, scheduledEnd: string) => ({
@@ -61,7 +65,52 @@ const daylightSavingCases = [
   },
 ] as const;
 
+const originalTimezone = process.env.TZ;
+let renderedQueryClient: QueryClient | undefined;
+
+afterEach(() => {
+  cleanup();
+  renderedQueryClient?.clear();
+  renderedQueryClient = undefined;
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  if (originalTimezone === undefined) delete process.env.TZ;
+  else process.env.TZ = originalTimezone;
+});
+
 describe("change calendar conflict detection", () => {
+  it.each([
+    ["America/Los_Angeles", "2026-12-30", "2026-12-31"],
+    ["Pacific/Kiritimati", "2026-12-31", "2026-12-30"],
+  ])("renders the timed change and its collision on the correct day in %s", async (timeZone, expectedDate, otherDate) => {
+    process.env.TZ = timeZone;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T12:00:00.000Z"));
+
+    const changes = [
+      change("CHG-TZ-1", "2026-12-31T00:15:00.000Z", "2026-12-31T00:45:00.000Z"),
+      change("CHG-TZ-2", "2026-12-31T00:30:00.000Z", "2026-12-31T01:00:00.000Z"),
+    ];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ changes, blackouts: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })));
+    renderedQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(createElement(
+      QueryClientProvider,
+      { client: renderedQueryClient },
+      createElement(ChangeCalendar, { canManage: false }),
+    ));
+
+    const expectedCell = document.querySelector(`[data-calendar-date="${expectedDate}"]`);
+    expect(expectedCell).not.toBeNull();
+    const entry = await within(expectedCell as HTMLElement).findByRole("link", { name: /CHG-TZ-1/ });
+    expect(entry).toBeTruthy();
+    expect(within(entry).getByLabelText("Collision")).toBeTruthy();
+    expect(document.querySelector(`[data-calendar-date="${otherDate}"]`)?.textContent).not.toContain("CHG-TZ-1");
+  });
+
   it("flags intersecting timed change windows, including windows crossing midnight", () => {
     expect(changeWindowsOverlap(
       { scheduledStart: "2026-11-12T23:30:00.000Z", scheduledEnd: "2026-11-13T00:30:00.000Z" },

@@ -386,6 +386,7 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
                 return (
                   <div
                     key={key}
+                    data-calendar-date={key}
                     className={`relative min-h-[114px] border-b border-r border-[#e5ebe7] p-1.5 transition-colors sm:min-h-[132px] sm:p-2 ${index % 7 === 6 ? "border-r-0" : ""} ${inMonth ? "bg-[#fcfdfb]" : "bg-[#f7f9f7]"} ${today ? "bg-[#f2f7f3]" : ""}`}
                   >
                     <div className="mb-1.5 flex items-center justify-between">
