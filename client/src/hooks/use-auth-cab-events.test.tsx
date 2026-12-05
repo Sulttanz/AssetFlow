@@ -1530,6 +1530,89 @@ it("recovers one CAB stream after the restoration stream disconnects", async () 
   expect(FakeEventSource.instances).toHaveLength(3);
 });
 
+it("cleans up CAB recovery polling and both streams when the auth provider unmounts", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("EventSource", FakeEventSource);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  const fetchAccess = vi.fn()
+    .mockResolvedValueOnce(response(200, { id: "alice", isActive: true }))
+    .mockResolvedValueOnce(response(200, [{ key: "itsm", enabled: false }]));
+  vi.stubGlobal("fetch", fetchAccess);
+  const rendered = render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><CabPauseState /></AuthProvider>
+    </QueryClientProvider>,
+  );
+
+  const cabStream = FakeEventSource.instances[0];
+  act(() => cabStream.dispatchEvent(new Event("error")));
+  await flushAsyncWork();
+  const accessStream = FakeEventSource.instances[1];
+  expect(cabStream.close).toHaveBeenCalledOnce();
+  expect(accessStream.url).toBe("/api/module-settings/events");
+  expect(fetchAccess).toHaveBeenCalledTimes(2);
+
+  rendered.unmount();
+  expect(accessStream.close).toHaveBeenCalledOnce();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  await flushAsyncWork();
+
+  expect(fetchAccess).toHaveBeenCalledTimes(2);
+  expect(FakeEventSource.instances).toHaveLength(2);
+});
+
+it("ignores an in-flight access check after the auth provider unmounts", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("EventSource", FakeEventSource);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  let resolveModuleStatus!: (value: Response) => void;
+  const pendingModuleStatus = new Promise<Response>((resolve) => {
+    resolveModuleStatus = resolve;
+  });
+  let moduleStatusRequestCount = 0;
+  const fetchAccess = vi.fn((url: RequestInfo | URL) => {
+    if (String(url) === "/api/user") {
+      return Promise.resolve(response(200, { id: "alice", isActive: true }));
+    }
+    if (String(url) === "/api/module-settings") {
+      moduleStatusRequestCount += 1;
+      return moduleStatusRequestCount === 1
+        ? Promise.resolve(response(200, [{ key: "itsm", enabled: false }]))
+        : pendingModuleStatus;
+    }
+    return Promise.resolve(response(200, {}));
+  });
+  vi.stubGlobal("fetch", fetchAccess);
+  const rendered = render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><CabPauseState /></AuthProvider>
+    </QueryClientProvider>,
+  );
+
+  const cabStream = FakeEventSource.instances[0];
+  act(() => cabStream.dispatchEvent(new Event("error")));
+  await flushAsyncWork();
+  const accessStream = FakeEventSource.instances[1];
+  act(() => accessStream.dispatchEvent(new Event("itsm-enabled")));
+  await flushAsyncWork();
+  expect(fetchAccess).toHaveBeenCalledTimes(3);
+
+  rendered.unmount();
+  expect(cabStream.close).toHaveBeenCalledOnce();
+  expect(accessStream.close).toHaveBeenCalledOnce();
+  await act(async () => {
+    resolveModuleStatus(response(200, [{ key: "itsm", enabled: true }]));
+    await flushAsyncWork();
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  await flushAsyncWork();
+
+  expect(fetchAccess).toHaveBeenCalledTimes(3);
+  expect(FakeEventSource.instances).toHaveLength(2);
+});
+
 it("keeps CAB alerts paused until module status explicitly enables ITSM", async () => {
   vi.useFakeTimers();
   const fetchAccess = vi.fn()
