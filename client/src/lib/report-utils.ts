@@ -208,7 +208,7 @@ const CHANGE_REPORT_PDF_HORIZONTAL_MARGINS = 28;
 
 export type ChangeReportPdfTableOptions = Pick<
   UserOptions,
-  "columnStyles" | "horizontalPageBreak" | "horizontalPageBreakRepeat"
+  "columnStyles" | "didDrawCell" | "horizontalPageBreak" | "horizontalPageBreakRepeat"
 >;
 
 export function getChangeReportPdfLayout(fieldKeys: ChangeReportExportFieldKey[]): {
@@ -362,12 +362,11 @@ export async function exportLargeChangeReport(
   }
 }
 
-// PDF Export Utility
-export function exportToPDF(
+// PDF document generation
+export function buildPdfDocument(
   data: any[][],
   columns: string[],
   title: string,
-  filename: string,
   orientation: "portrait" | "landscape" = "portrait",
   filters: ChangeReportFilter[] = [],
   tableOptions: ChangeReportPdfTableOptions = {},
@@ -439,6 +438,20 @@ export function exportToPDF(
     ...tableOptions,
   });
 
+  return doc;
+}
+
+// PDF Export Utility
+export function exportToPDF(
+  data: any[][],
+  columns: string[],
+  title: string,
+  filename: string,
+  orientation: "portrait" | "landscape" = "portrait",
+  filters: ChangeReportFilter[] = [],
+  tableOptions: ChangeReportPdfTableOptions = {},
+) {
+  const doc = buildPdfDocument(data, columns, title, orientation, filters, tableOptions);
   doc.save(`${filename}.pdf`);
 }
 
