@@ -3,9 +3,18 @@ import { ACCESS_DROPDOWN_CATEGORIES, classifyAccessAsset } from "@shared/access-
 import { isPersonaApiAllowed, isPersonaPageAllowed } from "@shared/personas";
 import {
   ACCESS_ENTITLEMENT_TIERS,
+  ACCESS_AUTO_APPROVAL_NOTE,
+  ACCESS_SELF_APPROVAL_FLAG,
+  DEFAULT_ACCESS_APPROVAL_POLICY,
+  ACCESS_APPROVAL_POLICY_KEYS,
+  accessApprovalPolicySchema,
   accessGovernanceRequestSchema,
+  accessSodCheckSchema,
   accessSodPairKey,
   accessSodRuleSchema,
+  accessSodRuleAppliesToGrant,
+  parseAccessPolicyBoolean,
+  resolveAccessApprovalPolicy,
 } from "@shared/access-governance-workflow";
 
 describe("access governance catalog classification", () => {
@@ -87,7 +96,41 @@ describe("enterprise access governance validation", () => {
     expect(accessSodRuleSchema.safeParse({
       tierA: "read_only", tierB: "read_only", description: "Duplicate tiers",
     }).success).toBe(false);
+    expect(accessSodRuleSchema.parse({
+      tierA: "read_only", tierB: "admin_privileged", description: "Separate duties",
+    })).toMatchObject({ scope: "global" });
     expect(accessSodPairKey("admin_privileged", "read_only"))
       .toBe(accessSodPairKey("read_only", "admin_privileged"));
+  });
+
+  it("keeps access approval defaults strict and parses only explicit stored booleans", () => {
+    expect(DEFAULT_ACCESS_APPROVAL_POLICY).toEqual({
+      requireAccessApproval: true,
+      allowSelfApproval: false,
+    });
+    expect(accessApprovalPolicySchema.safeParse(DEFAULT_ACCESS_APPROVAL_POLICY).success).toBe(true);
+    expect(resolveAccessApprovalPolicy([])).toEqual(DEFAULT_ACCESS_APPROVAL_POLICY);
+    expect(resolveAccessApprovalPolicy([
+      { key: ACCESS_APPROVAL_POLICY_KEYS.requireAccessApproval, value: "false" },
+      { key: ACCESS_APPROVAL_POLICY_KEYS.allowSelfApproval, value: "true" },
+    ])).toEqual({ requireAccessApproval: false, allowSelfApproval: true });
+    expect(parseAccessPolicyBoolean("yes", true)).toBe(true);
+    expect(ACCESS_AUTO_APPROVAL_NOTE).toBe("Auto-approved: approval step disabled by policy");
+    expect(ACCESS_SELF_APPROVAL_FLAG).toBe("Self-Approved (Policy Allowed)");
+  });
+
+  it("limits scoped SoD rules to requests for the same registered target", () => {
+    const sameApplication = { catalogSource: "application", catalogItemId: "app-1" };
+    expect(accessSodRuleAppliesToGrant("same_target", sameApplication, sameApplication)).toBe(true);
+    expect(accessSodRuleAppliesToGrant("same_target", sameApplication, {
+      catalogSource: "server", catalogItemId: "server-1",
+    })).toBe(false);
+    expect(accessSodRuleAppliesToGrant("same_target", null, sameApplication)).toBe(false);
+    expect(accessSodRuleAppliesToGrant("global", null, sameApplication)).toBe(true);
+    expect(accessSodCheckSchema.safeParse({
+      employeeIds: ["employee-1"],
+      privilegeTier: "admin_privileged",
+      catalogSource: "application",
+    }).success).toBe(false);
   });
 });

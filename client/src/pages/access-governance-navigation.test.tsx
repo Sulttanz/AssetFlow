@@ -1,11 +1,27 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import AccessGovernance from "./access-governance";
 import { LanguageProvider } from "@/hooks/use-language";
 
-vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: { permissions: [] } }) }));
+vi.mock("@/hooks/use-auth", () => ({
+  useAuth: () => ({
+    user: {
+      id: "requester-id",
+      employeeId: "employee-1",
+      permissions: ["access_governance_view", "access_request_approve", "access_request_create", "access_sod_rule_manage"],
+    },
+  }),
+}));
 vi.mock("@/components/layout/header", () => ({ default: () => null }));
+
+beforeEach(() => {
+  HTMLElement.prototype.hasPointerCapture = () => false;
+  HTMLElement.prototype.setPointerCapture = () => undefined;
+  HTMLElement.prototype.releasePointerCapture = () => undefined;
+  Element.prototype.scrollIntoView = () => undefined;
+});
 
 afterEach(() => {
   cleanup();
@@ -39,6 +55,9 @@ it("exports every matching row exactly once when started from the second display
       revokedBy: "IT Provisioner", revokedAt: "2026-02-02T09:00:00.000Z",
       revocationReason: "Employee offboarding completed",
     } : {}),
+      approvalPolicyFlag: index === 1 ? "auto_approved" : index === 2 ? "self_approved" : null,
+      ...(index === 1 ? { approvalReason: "Auto-approved: approval step disabled by policy" } : {}),
+      ...(index === 2 ? { approvalReason: "Self-Approved (Policy Allowed): Manager delegated approval" } : {}),
     employee: { id: "employee-1", firstName: "Amina", lastName: "Admin", status: "active" },
   }));
   const exportPages: number[] = [];
@@ -76,14 +95,124 @@ it("exports every matching row exactly once when started from the second display
   expect(csv.trim().split("\r\n")).toHaveLength(62);
   expect(csv).toContain("\"SoD conflict details\"");
   expect(csv).toContain("\"Approved by\"");
+  expect(csv).toContain("\"Approval policy flag\"");
   expect(csv).toContain("\"Provisioned by\"");
   expect(csv).toContain("\"Amina Approver\"");
-  expect(csv).toContain("\"Payroll (admin_privileged) conflicts with standard_user: Separate payroll administration duties [prior-grant-9]\"");
+  expect(csv).toContain("\"Payroll (admin_privileged) conflicts with standard_user [Any Target / Global]: Separate payroll administration duties [prior-grant-9]\"");
   expect(csv).toContain("\"'=OPENURL\"");
   expect(csv).toContain("\"Employee offboarding completed\"");
+  expect(csv).toContain("\"Auto-approved: approval step disabled by policy\"");
+  expect(csv).toContain("\"Self-Approved (Policy Allowed)\"");
   for (let index = 1; index <= 61; index += 1) {
     expect(csv.split(`"Target ${index}"`).length - 1).toBe(1);
   }
+  client.clear();
+});
+
+it("disables self-approval with a bilingual tooltip unless policy explicitly allows it", async () => {
+  const user = userEvent.setup();
+  localStorage.setItem("assetflow-language", "ar");
+  const record = {
+    id: "self-request",
+    employeeId: "employee-1",
+    applicationName: "Finance ERP",
+    accessType: "application",
+    catalogSource: "application",
+    catalogItemId: "app-1",
+    privilegeLevel: "standard_user",
+    grantType: "permanent",
+    grantDate: "2026-01-01",
+    expiresAt: null,
+    status: "pending_approval",
+    expiryState: "active",
+    requestedByUserId: "requester-id",
+    requestedAt: "2026-01-02T10:00:00.000Z",
+    approvalPolicyFlag: null,
+    employee: { id: "employee-1", firstName: "Amina", lastName: "Admin", status: "active" },
+  };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith("/api/access-governance?")) {
+      return new Response(JSON.stringify({
+        records: [record],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        expirySummary: { expiring: 0, expired: 0, pendingApproval: 1, pendingProvisioning: 0, reviewDue: 0 },
+        approvalPolicy: { requireAccessApproval: true, allowSelfApproval: false },
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, queryFn: async () => [] } } });
+  render(<QueryClientProvider client={client}><LanguageProvider><AccessGovernance /></LanguageProvider></QueryClientProvider>);
+  expect(await screen.findByText("Finance ERP")).toBeTruthy();
+  const approve = screen.getByRole("button", { name: "اعتماد" }) as HTMLButtonElement;
+  expect(approve.disabled).toBe(true);
+  const tooltipTrigger = screen.getByLabelText("يجب أن يعتمد مسؤول آخر الطلبات التي قدمتها.");
+  await user.hover(tooltipTrigger);
+  expect(await screen.findByText("يجب أن يعتمد مسؤول آخر الطلبات التي قدمتها.")).toBeTruthy();
+  expect(screen.getByTestId("access-governance-page").getAttribute("dir")).toBe("rtl");
+  client.clear();
+});
+
+it("updates the SoD rule preview when its scope changes", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith("/api/access-governance?")) {
+      return new Response(JSON.stringify({
+        records: [], total: 0, page: 1, pageSize: 20,
+        expirySummary: { expiring: 0, expired: 0, pendingApproval: 0, pendingProvisioning: 0, reviewDue: 0 },
+        approvalPolicy: { requireAccessApproval: true, allowSelfApproval: false },
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, queryFn: async () => [] } } });
+  render(<QueryClientProvider client={client}><AccessGovernance /></QueryClientProvider>);
+  await user.click(await screen.findByRole("button", { name: "Add conflict rule" }));
+  expect(screen.getByRole("status").textContent).toContain("on any registered CMDB target");
+
+  await user.click(screen.getByRole("combobox", { name: "Rule scope" }));
+  await user.click(await screen.findByRole("option", { name: "Same CMDB Target" }));
+  expect(screen.getByRole("status").textContent).toContain("on the same registered CMDB target");
+  expect(screen.getByRole("status").textContent).toContain("requires a documented override justification");
+  client.clear();
+});
+
+it("allows the requester to approve their own row when the response policy permits it", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith("/api/access-governance?")) {
+      return new Response(JSON.stringify({
+        records: [{
+          id: "self-request-allowed",
+          employeeId: "employee-1",
+          applicationName: "Finance ERP",
+          accessType: "application",
+          catalogSource: "application",
+          catalogItemId: "app-1",
+          privilegeLevel: "standard_user",
+          grantType: "permanent",
+          grantDate: "2026-01-01",
+          expiresAt: null,
+          status: "pending_approval",
+          expiryState: "active",
+          requestedByUserId: "requester-id",
+          employee: { id: "employee-1", firstName: "Amina", lastName: "Admin", status: "active" },
+        }],
+        total: 1, page: 1, pageSize: 20,
+        expirySummary: { expiring: 0, expired: 0, pendingApproval: 1, pendingProvisioning: 0, reviewDue: 0 },
+        approvalPolicy: { requireAccessApproval: true, allowSelfApproval: true },
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, queryFn: async () => [] } } });
+  render(<QueryClientProvider client={client}><AccessGovernance /></QueryClientProvider>);
+  expect(await screen.findByText("Finance ERP")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
   client.clear();
 });
 

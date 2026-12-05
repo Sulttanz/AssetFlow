@@ -13,16 +13,20 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage, FormDes
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { useLanguage } from "@/hooks/use-language";
 import { Settings, Save, RotateCcw, Info, Trash2, AlertTriangle, RefreshCw } from "lucide-react";
 import { DEFAULT_RESET_OPTIONS } from "@shared/system-data-reset";
 import { SystemResetOptions } from "@/components/system-reset-options";
 import { DocumentStorageCard } from "@/components/system-settings/document-storage-card";
 import { OutboundEmailSettingsCard } from "@/components/system-settings/outbound-email-settings-card";
+import { Switch } from "@/components/ui/switch";
 
 const systemSettingsSchema = z.object({
   assetIdPrefix: z.string().min(1, "Asset ID prefix is required").max(10, "Prefix must be 10 characters or less"),
   assetIdStartingNumber: z.number().int().min(1, "Starting number must be at least 1"),
-  dateFormat: z.literal("DD-MM-YYYY")
+  dateFormat: z.literal("DD-MM-YYYY"),
+  requireAccessApproval: z.boolean(),
+  allowSelfApproval: z.boolean(),
 });
 
 type SystemSettingsFormData = z.infer<typeof systemSettingsSchema>;
@@ -31,9 +35,12 @@ interface SystemSettings {
   assetIdPrefix: string;
   assetIdStartingNumber: number;
   dateFormat: "DD-MM-YYYY";
+  requireAccessApproval: boolean;
+  allowSelfApproval: boolean;
 }
 
 export default function SystemSettings() {
+  const { t, language } = useLanguage();
   const { toast } = useToast();
   const [clearDataPassword, setClearDataPassword] = useState("");
   const [isAlertOpen, setIsAlertOpen] = useState(false);
@@ -140,7 +147,9 @@ export default function SystemSettings() {
     defaultValues: {
       assetIdPrefix: "",
       assetIdStartingNumber: 1000,
-      dateFormat: "DD-MM-YYYY" as const
+      dateFormat: "DD-MM-YYYY" as const,
+      requireAccessApproval: true,
+      allowSelfApproval: false,
     },
   });
   const [startingNumberDraft, setStartingNumberDraft] = useState("1000");
@@ -160,6 +169,8 @@ export default function SystemSettings() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/system-settings"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/access-governance"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/access-governance/approval-policy"] });
       toast({
         title: "Settings Updated",
         description: "System settings have been successfully updated.",
@@ -213,7 +224,9 @@ export default function SystemSettings() {
     form.reset({
       assetIdPrefix: "AST",
       assetIdStartingNumber: 1000,
-      dateFormat: "DD-MM-YYYY"
+      dateFormat: "DD-MM-YYYY",
+      requireAccessApproval: true,
+      allowSelfApproval: false,
     });
     setStartingNumberDraft("1000");
   };
@@ -332,6 +345,55 @@ export default function SystemSettings() {
                   </div>
                 </div>
               </div>
+            </CardContent>
+          </Card>
+
+          <Card data-testid="card-access-governance-settings" dir={language === "ar" ? "rtl" : "ltr"}>
+            <CardHeader>
+              <CardTitle>{t("Access Governance")}</CardTitle>
+              <CardDescription>{t("Approval policy settings are administrator-only. Defaults require approval and prohibit self-approval.")}</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              <FormField
+                control={form.control}
+                name="requireAccessApproval"
+                render={({ field }) => (
+                  <FormItem className="flex items-start justify-between gap-4 rounded-md border p-4">
+                    <div className="space-y-1">
+                      <FormLabel>{t("Require approval for access requests")}</FormLabel>
+                      <FormDescription>{t("Require an approver before access can move to IT provisioning. Turning this off auto-approves new requests and records the policy decision in grant history and exports, but does not bypass SoD overrides or technical fulfillment.")}</FormDescription>
+                    </div>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                        aria-label={t("Require approval for access requests")}
+                        data-testid="switch-require-access-approval"
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="allowSelfApproval"
+                render={({ field }) => (
+                  <FormItem className="flex items-start justify-between gap-4 rounded-md border p-4">
+                    <div className="space-y-1">
+                      <FormLabel>{t("Allow requester to approve their own access requests")}</FormLabel>
+                      <FormDescription>{t("When enabled, requesters with approval permission may approve their own requests. The self-approval policy flag is recorded in grant history and exports.")}</FormDescription>
+                    </div>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                        aria-label={t("Allow requester to approve their own access requests")}
+                        data-testid="switch-allow-self-approval"
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
             </CardContent>
           </Card>
 

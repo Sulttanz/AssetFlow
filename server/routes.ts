@@ -42,6 +42,7 @@ import {
   insertVendorQuotationSchema, insertPurchaseInvoiceSchema, insertPurchaseInvoicePaymentSchema, insertPurchaseReturnSchema,
   insertWarehouseLocationSchema, insertConsumableSchema, insertCatalogItemSchema, purchaseOrderItems,
   cmdbApplications, servers, applicationServerLinks, serverStatusHistory, serverPortServices, changeCiLinks, changeAssetLinks, assetRelationships,
+  systemSettings,
   configurationDocuments, insertCmdbApplicationSchema, insertServerSchema, insertServerPortServiceSchema,
   employeeOffboardingSubmissionSchema
 } from "@shared/schema";
@@ -57,13 +58,18 @@ import {
 } from "@shared/access-governance";
 import {
   ACCESS_ENTITLEMENT_TIERS,
+  ACCESS_APPROVAL_POLICY_KEYS,
+  ACCESS_AUTO_APPROVAL_NOTE,
+  ACCESS_SELF_APPROVAL_FLAG,
   accessGovernanceReasonSchema,
   accessGovernanceRequestSchema,
   accessProvisionSchema,
   accessSodCheckSchema,
   accessSodPairKey,
+  accessSodRuleAppliesToGrant,
   accessSodRuleSchema,
   accessSodRuleUpdateSchema,
+  resolveAccessApprovalPolicy,
   type AccessEntitlementTier,
 } from "@shared/access-governance-workflow";
 import { getPersonaRoleKeys, isPersonaApiAllowed } from "@shared/personas";
@@ -3663,12 +3669,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/system-settings", requireAuth, requirePermission('system_admin'), async (req, res) => {
     try {
       const allSettings = await storage.getSystemSettings();
+      const approvalPolicy = resolveAccessApprovalPolicy(allSettings);
       
       // Convert to the format expected by frontend
       const settings = {
         assetIdPrefix: allSettings.find(s => s.key === 'asset_id_prefix')?.value || "AST",
         assetIdStartingNumber: parseInt(allSettings.find(s => s.key === 'asset_id_starting_number')?.value || "1000"),
-        dateFormat: "DD-MM-YYYY"
+        dateFormat: "DD-MM-YYYY",
+        ...approvalPolicy,
       };
       
       res.json(settings);
@@ -3682,7 +3690,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const validatedData = z.object({
         assetIdPrefix: z.string().min(1).max(10),
         assetIdStartingNumber: z.number().int().min(1),
-        dateFormat: z.literal("DD-MM-YYYY")
+        dateFormat: z.literal("DD-MM-YYYY"),
+        requireAccessApproval: z.boolean().optional(),
+        allowSelfApproval: z.boolean().optional(),
       }).parse(req.body);
       
       const userId = (req.user as any)?.id;
@@ -3691,8 +3701,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await storage.updateSystemSetting('asset_id_prefix', validatedData.assetIdPrefix, userId);
       await storage.updateSystemSetting('asset_id_starting_number', validatedData.assetIdStartingNumber.toString(), userId);
       await storage.updateSystemSetting('date_format', validatedData.dateFormat, userId);
+
+      const policySettings = [
+        ...(validatedData.requireAccessApproval === undefined ? [] : [{
+          key: ACCESS_APPROVAL_POLICY_KEYS.requireAccessApproval,
+          value: String(validatedData.requireAccessApproval),
+          description: "Require approval for new employee access requests",
+        }]),
+        ...(validatedData.allowSelfApproval === undefined ? [] : [{
+          key: ACCESS_APPROVAL_POLICY_KEYS.allowSelfApproval,
+          value: String(validatedData.allowSelfApproval),
+          description: "Allow requesters with approval permission to approve their own access requests",
+        }]),
+      ];
+      const currentPolicyRows = await storage.getSystemSettings();
+      for (const setting of policySettings) {
+        await db.insert(systemSettings).values({
+          ...setting,
+          category: "access_governance",
+          updatedBy: userId ?? null,
+        }).onConflictDoUpdate({
+          target: systemSettings.key,
+          set: {
+            value: setting.value,
+            updatedAt: new Date(),
+            updatedBy: userId ?? null,
+          },
+        });
+        const priorValue = currentPolicyRows.find(row => row.key === setting.key)?.value ?? null;
+        if (priorValue !== setting.value) {
+          await logAudit(
+            userId,
+            "UPDATE",
+            "system_settings",
+            setting.key,
+            setting.description,
+            priorValue === null ? null : { value: priorValue },
+            { value: setting.value },
+            req,
+          );
+        }
+      }
       
-      res.json(validatedData);
+      res.json({
+        assetIdPrefix: validatedData.assetIdPrefix,
+        assetIdStartingNumber: validatedData.assetIdStartingNumber,
+        dateFormat: validatedData.dateFormat,
+        ...resolveAccessApprovalPolicy(await storage.getSystemSettings()),
+      });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return res.status(400).json({ message: "Invalid system settings", errors: error.issues });
@@ -5618,10 +5674,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
     );
   };
 
+  const readAccessApprovalPolicy = async (executor: any) => {
+    const rows = await executor.select({
+      key: systemSettings.key,
+      value: systemSettings.value,
+    }).from(systemSettings).where(inArray(systemSettings.key, [
+      ACCESS_APPROVAL_POLICY_KEYS.requireAccessApproval,
+      ACCESS_APPROVAL_POLICY_KEYS.allowSelfApproval,
+    ]));
+    return resolveAccessApprovalPolicy(rows);
+  };
+
   const findAccessSodConflicts = async (
     executor: any,
     employeeIds: string[],
     privilegeTier: AccessEntitlementTier,
+    requestedTarget?: { catalogSource: string; catalogItemId: string },
   ) => {
     if (employeeIds.length === 0) return [];
     const [rules, existingGrants] = await Promise.all([
@@ -5630,6 +5698,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         id: employeeAccessRights.id,
         employeeId: employeeAccessRights.employeeId,
         applicationName: employeeAccessRights.applicationName,
+        catalogSource: employeeAccessRights.catalogSource,
+        catalogItemId: employeeAccessRights.catalogItemId,
         privilegeLevel: employeeAccessRights.privilegeLevel,
         employeeName: sql<string>`concat_ws(' ', ${employees.firstName}, ${employees.lastName})`,
       }).from(employeeAccessRights)
@@ -5644,13 +5714,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     );
     return existingGrants.flatMap((grant: any) => {
       const rule = ruleByPair.get(accessSodPairKey(privilegeTier, grant.privilegeLevel));
-      return rule ? [{
+      return rule && accessSodRuleAppliesToGrant(rule.scope, requestedTarget, grant) ? [{
         employeeId: grant.employeeId,
         employeeName: grant.employeeName,
         existingAccessRightId: grant.id,
         existingSystemName: grant.applicationName,
         existingTier: grant.privilegeLevel,
         requestedTier: privilegeTier,
+        ruleScope: rule.scope ?? "global",
         ruleDescription: rule.description,
       }] : [];
     });
@@ -5664,6 +5735,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       catalogSource: input.catalogSource,
       catalogItemId: input.catalogItemId,
     });
+    const approvalPolicy = await readAccessApprovalPolicy(executor);
     const employeeIds = [...input.employeeIds].sort();
     const lockedEmployees = await executor.select({
       id: employees.id,
@@ -5680,7 +5752,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       throw Object.assign(new Error("Access requests can only be submitted for active employees"), { status: 409 });
     }
 
-    const conflicts = await findAccessSodConflicts(executor, employeeIds, input.privilegeTier);
+    const requestedTarget = { catalogSource: catalogItem.source, catalogItemId: catalogItem.id };
+    const conflicts = await findAccessSodConflicts(executor, employeeIds, input.privilegeTier, requestedTarget);
     const conflictsByEmployee = new Map<string, typeof conflicts>(
       employeeIds.map(employeeId => [employeeId, conflicts.filter((conflict: any) => conflict.employeeId === employeeId)]),
     );
@@ -5711,9 +5784,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         requestGroupId,
         requestedByUserId: actor.id ?? null,
         requestedAt,
+        approvedAt: approvalPolicy.requireAccessApproval ? null : requestedAt,
+        approvalReason: approvalPolicy.requireAccessApproval ? null : ACCESS_AUTO_APPROVAL_NOTE,
         ticketReference: input.ticketReference?.trim() || null,
         sodOverrideReason: employeeConflicts.length ? input.sodOverrideReason!.trim() : null,
-        status: "pending_approval",
+        status: approvalPolicy.requireAccessApproval ? "pending_approval" : "pending_provisioning",
       }).returning();
       await appendEmployeeAccessGovernanceEvent(executor, {
         accessRightId: created.id,
@@ -5734,11 +5809,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
           sodConflicts: employeeConflicts,
           sodOverrideReason: employeeConflicts.length ? input.sodOverrideReason!.trim() : null,
           criticalSystem: catalogItem.criticalSystem,
+          approvalRequired: approvalPolicy.requireAccessApproval,
         },
       });
+      if (!approvalPolicy.requireAccessApproval) {
+        await appendEmployeeAccessGovernanceEvent(executor, {
+          accessRightId: created.id,
+          employeeId: created.employeeId,
+          eventType: "Approved",
+          actorUserId: null,
+          actorSnapshot: "System Policy",
+          reason: ACCESS_AUTO_APPROVAL_NOTE,
+          payload: {
+            previousStatus: "pending_approval",
+            status: "pending_provisioning",
+            approvalPolicyFlag: "auto_approved",
+          },
+        });
+      }
       createdRecords.push(created);
     }
-    return { requestGroupId, records: createdRecords, conflicts };
+    return {
+      requestGroupId,
+      records: createdRecords,
+      conflicts,
+      approvalRequired: approvalPolicy.requireAccessApproval,
+    };
   };
 
   const resolveAccessSystem = async (
@@ -5902,6 +5998,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     "system_admin",
   );
 
+  app.get("/api/access-governance/approval-policy", requireAuth, requireModule("asset_management"), accessGovernanceViewPermission, async (_req, res) => {
+    try {
+      res.json(await readAccessApprovalPolicy(db));
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to load access approval policy");
+    }
+  });
+
   app.get("/api/access-governance/catalog", requireAuth, requireModule("asset_management"), accessGovernanceViewPermission, async (_req, res) => {
     try {
       res.json(await getAccessSystemCatalog(db));
@@ -5922,7 +6026,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/access-governance/sod-check", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_create", "system_admin"), async (req, res) => {
     try {
       const input = accessSodCheckSchema.parse(req.body);
-      const conflicts = await findAccessSodConflicts(db, input.employeeIds, input.privilegeTier);
+      const requestedTarget = input.catalogSource && input.catalogItemId
+        ? { catalogSource: input.catalogSource, catalogItemId: input.catalogItemId }
+        : undefined;
+      const conflicts = await findAccessSodConflicts(db, input.employeeIds, input.privilegeTier, requestedTarget);
       res.json({ conflicts });
     } catch (error: any) {
       if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid segregation-of-duties check", errors: error.issues });
@@ -5954,6 +6061,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [created] = await db.insert(employeeAccessSodRules).values({
         tierA,
         tierB,
+        scope: input.scope,
         description: input.description,
         createdByUserId: actor?.id ?? null,
       }).returning();
@@ -6135,7 +6243,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           eq(employeeAccessRights.catalogItemId, filters.catalogItemId!),
         ));
       }
-      const currentCatalog = await getAccessSystemCatalog(db);
+      const [currentCatalog, approvalPolicy] = await Promise.all([
+        getAccessSystemCatalog(db),
+        readAccessApprovalPolicy(db),
+      ]);
       const criticalAppIds = currentCatalog.filter(item => item.source === "application" && item.criticalSystem).map(item => item.id);
       const criticalServerIds = currentCatalog.filter(item => item.source === "server" && item.criticalSystem).map(item => item.id);
       const criticalConditions = [
@@ -6227,6 +6338,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         approvedAt: employeeAccessRights.approvedAt,
         approvedByUserId: employeeAccessRights.approvedByUserId,
         approvalReason: employeeAccessRights.approvalReason,
+        approvalPolicyFlag: sql<"auto_approved" | "self_approved" | null>`(
+          SELECT approval_event.payload ->> 'approvalPolicyFlag'
+          FROM employee_access_governance_events AS approval_event
+          WHERE approval_event.access_right_id = ${employeeAccessRights.id}
+            AND approval_event.event_type = 'Approved'
+            AND approval_event.payload ? 'approvalPolicyFlag'
+          ORDER BY approval_event.occurred_at DESC
+          LIMIT 1
+        )`,
         approvedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS approval_event WHERE approval_event.access_right_id = ${employeeAccessRights.id} AND approval_event.event_type = 'Approved' ORDER BY approval_event.occurred_at DESC LIMIT 1)`,
         rejectedAt: employeeAccessRights.rejectedAt,
         rejectionReason: employeeAccessRights.rejectionReason,
@@ -6242,6 +6362,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           existingSystemName: string;
           existingTier: string;
           requestedTier: string;
+          ruleScope?: "global" | "same_target";
           ruleDescription: string;
         }>>`COALESCE((
           SELECT request_event.payload -> 'sodConflicts'
@@ -6289,6 +6410,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         page: filters.page,
         pageSize: filters.pageSize,
         expirySummary,
+        approvalPolicy,
       });
     } catch (error) {
       respondWithApiError(res, error, "Failed to load access governance records");
@@ -6315,14 +6437,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .where(eq(employeeAccessRights.id, req.params.rightId)).for("update");
         if (!current) throw Object.assign(new Error("Access request not found"), { status: 404 });
         if (current.status !== "pending_approval") throw Object.assign(new Error("Only requests awaiting approval can be approved"), { status: 409 });
-        if (current.requestedByUserId && current.requestedByUserId === actor?.id) {
+        const approvalPolicy = await readAccessApprovalPolicy(tx);
+        const isSelfApproval = Boolean(current.requestedByUserId && current.requestedByUserId === actor?.id);
+        if (isSelfApproval && !approvalPolicy.allowSelfApproval) {
           throw Object.assign(new Error("A requester cannot approve their own access request"), { status: 409 });
         }
+        const recordedReason = isSelfApproval
+          ? `${ACCESS_SELF_APPROVAL_FLAG}: ${reason}`
+          : reason;
         const [updated] = await tx.update(employeeAccessRights).set({
           status: "pending_provisioning",
           approvedByUserId: actor?.id ?? null,
           approvedAt: new Date(),
-          approvalReason: reason,
+          approvalReason: recordedReason,
           updatedAt: new Date(),
         }).where(eq(employeeAccessRights.id, current.id)).returning();
         await appendEmployeeAccessGovernanceEvent(tx, {
@@ -6331,8 +6458,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
           eventType: "Approved",
           actorUserId: actor?.id,
           actorSnapshot: actor?.username ?? actor?.email ?? actor?.id ?? "User",
-          reason,
-          payload: { previousStatus: current.status, status: updated.status },
+          reason: recordedReason,
+          payload: {
+            previousStatus: current.status,
+            status: updated.status,
+            ...(isSelfApproval ? { approvalPolicyFlag: "self_approved" } : {}),
+          },
         });
         return updated;
       });

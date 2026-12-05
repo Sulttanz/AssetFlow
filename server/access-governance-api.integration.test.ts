@@ -13,19 +13,29 @@ import {
   employeeAccessSodRules,
   employees,
   servers,
+  systemSettings,
   userRoles,
   users,
 } from "@shared/schema";
 import { getStandardRoleKey } from "@shared/role-catalog";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
+import { ACCESS_AUTO_APPROVAL_NOTE, ACCESS_SELF_APPROVAL_FLAG } from "@shared/access-governance-workflow";
 
 const integrationEnabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" && process.env.VITEST_NATIVE_PG === "1";
 const auth: RequestHandler = async (req, res, next) => {
   const id = req.get("x-test-user");
   if (!id) return void res.status(401).json({ message: "Authentication required" });
-  const storedPermissions = await (await import("./storage")).storage.getUserPermissions(id);
+  const storage = (await import("./storage")).storage;
+  const [storedPermissions, roles] = await Promise.all([
+    storage.getUserPermissions(id),
+    storage.getUserRoles(id),
+  ]);
   const allowed = (req.get("x-test-permissions") ?? "").split(",").filter(Boolean);
-  req.user = { id, username: id, permissions: storedPermissions.filter(permission => allowed.includes(permission)) } as any;
+  const permissions = storedPermissions.filter(permission => allowed.includes(permission));
+  if (allowed.includes("system_admin") && roles.some(role => getStandardRoleKey(role.name) === "system_admin")) {
+    permissions.push("system_admin");
+  }
+  req.user = { id, username: id, permissions } as any;
   req.isAuthenticated = (() => true) as any;
   next();
 };
@@ -58,6 +68,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   const provisionerId = randomUUID();
   const auditorId = randomUUID();
   const readOnlyId = randomUUID();
+  const adminId = randomUUID();
   const permissions = [
     "access_governance_view",
     "access_request_create",
@@ -92,6 +103,13 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     try { data = JSON.parse(text); } catch { data = text; }
     return { response, data };
   };
+  const setApprovalPolicy = (policy: { requireAccessApproval: boolean; allowSelfApproval: boolean }) =>
+    request(adminId, "/api/system-settings", "PUT", {
+      assetIdPrefix: "AST",
+      assetIdStartingNumber: 1000,
+      dateFormat: "DD-MM-YYYY",
+      ...policy,
+    }, "system_admin");
 
   beforeAll(async () => {
     const url = new URL(originalUrl);
@@ -116,6 +134,12 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       { id: provisionerId, username: `${prefix}-provisioner`, email: `${prefix}-provisioner@example.test`, password: "not-a-login-credential", firstName: "Access", lastName: "Provisioner" },
       { id: auditorId, username: `${prefix}-auditor`, password: "not-a-login-credential", firstName: "Access", lastName: "Auditor" },
       { id: readOnlyId, username: `${prefix}-reader`, password: "not-a-login-credential", firstName: "Access", lastName: "Reader" },
+      { id: adminId, username: `${prefix}-admin`, password: "not-a-login-credential", firstName: "Access", lastName: "Administrator" },
+    ]);
+    await db.insert(systemSettings).values([
+      { key: "asset_id_prefix", value: "AST", description: "Asset ID prefix", category: "asset_management" },
+      { key: "asset_id_starting_number", value: "1000", description: "Asset ID starting number", category: "asset_management" },
+      { key: "date_format", value: "DD-MM-YYYY", description: "Date format", category: "system" },
     ]);
     const [employee] = await db.insert(employees).values({
       firstName: "Grant",
@@ -153,6 +177,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     for (const [userId, roleKey] of [
       [requesterId, "it_manager"], [approverId, "it_manager"],
       [provisionerId, "it_agent"], [auditorId, "auditor"], [readOnlyId, "read_only_user"],
+      [adminId, "system_admin"],
     ]) {
       const role = seededRoles.find(role => getStandardRoleKey(role.name) === roleKey);
       if (!role) throw new Error(`Missing standard role ${roleKey}`);
@@ -207,6 +232,31 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       businessJustification: "Dropdown values are not approved targets",
     });
     expect(dropdown.response.status).toBe(400);
+  });
+
+  it("uses strict default approval policy and restricts policy changes to administrators", async () => {
+    const defaults = await request(adminId, "/api/system-settings", "GET", undefined, "system_admin");
+    expect(defaults.response.status, JSON.stringify(defaults.data)).toBe(200);
+    expect(defaults.data).toMatchObject({ requireAccessApproval: true, allowSelfApproval: false });
+
+    const policyForApprovers = await request(requesterId, "/api/access-governance/approval-policy");
+    expect(policyForApprovers.response.status).toBe(200);
+    expect(policyForApprovers.data).toEqual({ requireAccessApproval: true, allowSelfApproval: false });
+
+    const denied = await request(requesterId, "/api/system-settings", "PUT", {
+      assetIdPrefix: "AST",
+      assetIdStartingNumber: 1000,
+      dateFormat: "DD-MM-YYYY",
+      requireAccessApproval: false,
+      allowSelfApproval: true,
+    });
+    expect(denied.response.status).toBe(403);
+
+    const updated = await setApprovalPolicy({ requireAccessApproval: false, allowSelfApproval: true });
+    expect(updated.response.status, JSON.stringify(updated.data)).toBe(200);
+    expect(updated.data).toMatchObject({ requireAccessApproval: false, allowSelfApproval: true });
+    const restored = await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false });
+    expect(restored.data).toMatchObject({ requireAccessApproval: true, allowSelfApproval: false });
   });
 
   it("keeps requests inactive through approval and activates only after evidence is recorded", async () => {
@@ -333,6 +383,157 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
         requestedTier: "admin_privileged",
       }),
     ]));
+  });
+
+  it("keeps the SoD override requirement when approval is disabled and records auto-approval", async () => {
+    const saved = await setApprovalPolicy({ requireAccessApproval: false, allowSelfApproval: false });
+    expect(saved.response.status).toBe(200);
+    try {
+      const denied = await request(requesterId, "/api/access-governance/requests", "POST", {
+        employeeIds: [employeeId],
+        catalogSource: "server",
+        catalogItemId: serverId,
+        privilegeTier: "admin_privileged",
+        grantType: "permanent",
+        startDate: "2026-12-01",
+        businessJustification: "Policy-off request still needs documented SoD justification",
+      });
+      expect(denied.response.status).toBe(409);
+      expect(denied.data.conflicts).toHaveLength(1);
+
+      const approved = await request(requesterId, "/api/access-governance/requests", "POST", {
+        employeeIds: [employeeId],
+        catalogSource: "server",
+        catalogItemId: serverId,
+        privilegeTier: "admin_privileged",
+        grantType: "permanent",
+        startDate: "2026-12-01",
+        businessJustification: "Policy-off request with documented SoD justification",
+        sodOverrideReason: "Temporary break-glass role with supervisor monitoring",
+      });
+      expect(approved.response.status, JSON.stringify(approved.data)).toBe(201);
+      expect(approved.data.approvalRequired).toBe(false);
+      expect(approved.data.records[0]).toMatchObject({
+        status: "pending_provisioning",
+        approvalReason: ACCESS_AUTO_APPROVAL_NOTE,
+        approvedByUserId: null,
+      });
+      expect(approved.data.records[0].approvedAt).toBeTruthy();
+      expect(approved.data.records[0].sodOverrideReason).toBe("Temporary break-glass role with supervisor monitoring");
+
+      const rightId = approved.data.records[0].id;
+      const events = await db.select().from(employeeAccessGovernanceEvents)
+        .where(eq(employeeAccessGovernanceEvents.accessRightId, rightId));
+      expect(events.map(event => event.eventType)).toEqual(expect.arrayContaining(["Requested", "Approved"]));
+      expect(events.find(event => event.eventType === "Approved")).toMatchObject({
+        actorSnapshot: "System Policy",
+        reason: ACCESS_AUTO_APPROVAL_NOTE,
+        payload: { approvalPolicyFlag: "auto_approved", status: "pending_provisioning" },
+      });
+      const listed = await request(auditorId, "/api/access-governance");
+      const record = listed.data.records.find((item: any) => item.id === rightId);
+      expect(record).toMatchObject({
+        approvalPolicyFlag: "auto_approved",
+        approvalReason: ACCESS_AUTO_APPROVAL_NOTE,
+        status: "pending_provisioning",
+      });
+    } finally {
+      await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false });
+    }
+  });
+
+  it("allows self-approval only under policy and records the policy flag in grant history", async () => {
+    const saved = await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: true });
+    expect(saved.response.status).toBe(200);
+    try {
+      const requested = await request(requesterId, "/api/access-governance/requests", "POST", {
+        employeeIds: [employeeId],
+        catalogSource: "application",
+        catalogItemId: applicationId,
+        privilegeTier: "read_only",
+        grantType: "permanent",
+        startDate: "2026-12-01",
+        businessJustification: "Read-only access for project research",
+      });
+      expect(requested.response.status, JSON.stringify(requested.data)).toBe(201);
+      const rightId = requested.data.records[0].id;
+      expect(requested.data.records[0].status).toBe("pending_approval");
+
+      const selfApproved = await request(requesterId, `/api/access-governance/${rightId}/approve`, "POST", {
+        reason: "I reviewed the access need and supporting ticket",
+      });
+      expect(selfApproved.response.status, JSON.stringify(selfApproved.data)).toBe(200);
+      expect(selfApproved.data.approvalReason).toBe(
+        `${ACCESS_SELF_APPROVAL_FLAG}: I reviewed the access need and supporting ticket`,
+      );
+      const events = await db.select().from(employeeAccessGovernanceEvents)
+        .where(eq(employeeAccessGovernanceEvents.accessRightId, rightId));
+      expect(events.find(event => event.eventType === "Approved")).toMatchObject({
+        eventType: "Approved",
+        actorUserId: requesterId,
+        reason: selfApproved.data.approvalReason,
+        payload: { approvalPolicyFlag: "self_approved" },
+      });
+      const listed = await request(auditorId, "/api/access-governance");
+      const record = listed.data.records.find((item: any) => item.id === rightId);
+      expect(record).toMatchObject({
+        approvalPolicyFlag: "self_approved",
+        approvalReason: `${ACCESS_SELF_APPROVAL_FLAG}: I reviewed the access need and supporting ticket`,
+      });
+    } finally {
+      await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false });
+    }
+  });
+
+  it("applies same-target SoD rules only to the matching CMDB target", async () => {
+    const [scopedEmployee] = await db.insert(employees).values({
+      firstName: "Scope", lastName: "Recipient", position: "Analyst", status: "active",
+    }).returning();
+    await db.insert(employeeAccessRights).values({
+      employeeId: scopedEmployee.id,
+      applicationName: `${prefix} application`,
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeLevel: "power_user_approver",
+      businessJustification: "Existing application approval access",
+      status: "active",
+    });
+    const createdRule = await request(requesterId, "/api/access-governance/sod-rules", "POST", {
+      tierA: "read_only",
+      tierB: "power_user_approver",
+      scope: "same_target",
+      description: "Separate read-only and approver duties on the same target",
+    });
+    expect(createdRule.response.status, JSON.stringify(createdRule.data)).toBe(201);
+    expect(createdRule.data.scope).toBe("same_target");
+
+    const sameTarget = await request(requesterId, "/api/access-governance/sod-check", "POST", {
+      employeeIds: [scopedEmployee.id],
+      privilegeTier: "read_only",
+      catalogSource: "application",
+      catalogItemId: applicationId,
+    });
+    expect(sameTarget.data.conflicts).toHaveLength(1);
+    expect(sameTarget.data.conflicts[0].ruleScope).toBe("same_target");
+
+    const otherTarget = await request(requesterId, "/api/access-governance/sod-check", "POST", {
+      employeeIds: [scopedEmployee.id],
+      privilegeTier: "read_only",
+      catalogSource: "server",
+      catalogItemId: serverId,
+    });
+    expect(otherTarget.data.conflicts).toHaveLength(0);
+
+    const otherTargetRequest = await request(requesterId, "/api/access-governance/requests", "POST", {
+      employeeIds: [scopedEmployee.id],
+      catalogSource: "server",
+      catalogItemId: serverId,
+      privilegeTier: "read_only",
+      grantType: "permanent",
+      startDate: "2026-12-01",
+      businessJustification: "Read-only server access under target-scoped rules",
+    });
+    expect(otherTargetRequest.response.status, JSON.stringify(otherTargetRequest.data)).toBe(201);
   });
 
   it("preserves existing access table rows while new lifecycle fields use safe defaults", async () => {

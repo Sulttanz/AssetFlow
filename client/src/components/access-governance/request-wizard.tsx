@@ -6,8 +6,8 @@ import { useToast } from "@/hooks/use-toast";
 import { useLanguage } from "@/hooks/use-language";
 import { toDateInputValue } from "@/lib/date-utils";
 import { SearchablePicker, type PickerOption } from "@/components/access-governance/searchable-picker";
+import { EmployeeMultiSelect } from "@/components/access-governance/employee-multi-select";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -42,6 +42,7 @@ type SodConflict = {
   existingSystemName: string;
   existingTier: string;
   requestedTier: string;
+  ruleScope: "global" | "same_target";
   ruleDescription: string;
 };
 
@@ -74,6 +75,10 @@ export function AccessRequestWizard({
     queryKey: ["/api/access-governance/catalog"],
     enabled: open,
   });
+  const { data: approvalPolicy } = useQuery<{ requireAccessApproval: boolean; allowSelfApproval: boolean }>({
+    queryKey: ["/api/access-governance/approval-policy"],
+    enabled: open,
+  });
   const activeEmployees = useMemo(() => employees.filter(employee =>
     String(employee.status ?? "").trim().toLowerCase() === "active",
   ), [employees]);
@@ -98,9 +103,16 @@ export function AccessRequestWizard({
   }, [initialEmployeeId, open]);
 
   const sodCheck = useQuery<{ conflicts: SodConflict[] }>({
-    queryKey: ["/api/access-governance/sod-check", [...employeeIds].sort().join(","), privilegeTier],
+    queryKey: ["/api/access-governance/sod-check", [...employeeIds].sort().join(","), privilegeTier, catalogKey],
     queryFn: async () => {
-      const response = await apiRequest("POST", "/api/access-governance/sod-check", { employeeIds, privilegeTier });
+      const response = await apiRequest("POST", "/api/access-governance/sod-check", {
+        employeeIds,
+        privilegeTier,
+        ...(selectedCatalog ? {
+          catalogSource: selectedCatalog.source,
+          catalogItemId: selectedCatalog.id,
+        } : {}),
+      });
       return response.json();
     },
     enabled: open && employeeIds.length > 0,
@@ -125,12 +137,15 @@ export function AccessRequestWizard({
       });
       return response.json();
     },
-    onSuccess: async (result: { records: unknown[] }) => {
+    onSuccess: async (result: { records: unknown[]; approvalRequired?: boolean }) => {
       await queryClient.invalidateQueries({ queryKey: ["/api/access-governance"] });
       await queryClient.invalidateQueries({ queryKey: ["/api/employees"] });
+      await queryClient.invalidateQueries({ queryKey: ["/api/access-governance/approval-policy"] });
       toast({
         title: t("Access request submitted"),
-        description: t("The request is waiting for approval before provisioning."),
+        description: result.approvalRequired === false
+          ? t("Policy automatically approved the request. IT fulfillment evidence is still required before access becomes active.")
+          : t("The request is waiting for approval before provisioning."),
       });
       onOpenChange(false);
       return result;
@@ -142,12 +157,6 @@ export function AccessRequestWizard({
     }),
   });
 
-  const toggleEmployee = (employeeId: string, checked: boolean) => {
-    setEmployeeIds(current => checked
-      ? current.length < 25 && !current.includes(employeeId) ? [...current, employeeId] : current
-      : current.filter(id => id !== employeeId),
-    );
-  };
   const validDates = grantType === "permanent" || (!!endDate && endDate >= startDate);
   const needsOverride = conflicts.length > 0;
   const canSubmit = employeeIds.length > 0 &&
@@ -163,26 +172,22 @@ export function AccessRequestWizard({
       <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto" dir={language === "ar" ? "rtl" : "ltr"}>
         <DialogHeader>
           <DialogTitle>{t("Request employee access")}</DialogTitle>
-          <DialogDescription>{t("Submit access for approval. IT fulfillment evidence is required before a grant becomes active.")}</DialogDescription>
+          <DialogDescription>{t("Submit access requests. IT fulfillment evidence is required before a grant becomes active.")}</DialogDescription>
         </DialogHeader>
         <div className="space-y-5">
           <section className="space-y-2">
             <Label>{t("Employee or employees")}</Label>
-            <div className="max-h-44 space-y-2 overflow-y-auto rounded-md border p-3">
-              {employeesLoading ? <p className="text-sm text-muted-foreground">{t("Loading employees…")}</p> :
-                activeEmployees.length ? activeEmployees.map(employee => (
-                  <label key={employee.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                    <Checkbox
-                      checked={employeeIds.includes(employee.id)}
-                      onCheckedChange={checked => toggleEmployee(employee.id, checked === true)}
-                    />
-                    <span>{employee.firstName} {employee.lastName}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {[employee.employeeId, employee.department].filter(Boolean).join(" · ")}
-                    </span>
-                  </label>
-                )) : <p className="text-sm text-muted-foreground">{t("No active employees are available.")}</p>}
-            </div>
+            {employeesLoading ? <p className="text-sm text-muted-foreground">{t("Loading employees…")}</p> :
+              activeEmployees.length ? (
+                <EmployeeMultiSelect
+                  key={open ? "request-open" : "request-closed"}
+                  employees={activeEmployees}
+                  selectedIds={employeeIds}
+                  onChange={setEmployeeIds}
+                  direction={language === "ar" ? "rtl" : "ltr"}
+                  t={t}
+                />
+              ) : <p className="text-sm text-muted-foreground">{t("No active employees are available.")}</p>}
             <p className="text-xs text-muted-foreground">{t("Select up to 25 active employees.")}</p>
           </section>
 
@@ -266,7 +271,7 @@ export function AccessRequestWizard({
                 {conflicts.map((conflict, index) => (
                   <li key={`${conflict.employeeId}-${conflict.existingSystemName}-${index}`}>
                     {conflict.employeeName}: {t(ACCESS_ENTITLEMENT_TIER_LABELS[conflict.existingTier as AccessEntitlementTier] ?? conflict.existingTier)}
-                    {" · "}{conflict.existingSystemName} — {conflict.ruleDescription}
+                    {" · "}{conflict.existingSystemName} — {conflict.ruleScope === "same_target" ? t("Same CMDB Target") : t("Any Target / Global")} — {conflict.ruleDescription}
                   </li>
                 ))}
               </ul>
@@ -288,7 +293,9 @@ export function AccessRequestWizard({
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t("Cancel")}</Button>
           <Button type="button" onClick={() => requestMutation.mutate()} disabled={!canSubmit}>
-            {requestMutation.isPending ? t("Submitting…") : t("Submit for approval")}
+            {requestMutation.isPending
+              ? t("Submitting…")
+              : approvalPolicy?.requireAccessApproval === false ? t("Submit request") : t("Submit for approval")}
           </Button>
         </DialogFooter>
       </DialogContent>

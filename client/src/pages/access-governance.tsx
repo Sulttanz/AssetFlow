@@ -6,6 +6,9 @@ import {
   ACCESS_ENTITLEMENT_TIER_LABELS,
   ACCESS_ENTITLEMENT_TIERS,
   type AccessEntitlementTier,
+  ACCESS_AUTO_APPROVAL_NOTE,
+  ACCESS_SELF_APPROVAL_FLAG,
+  type AccessSodRuleScope,
 } from "@shared/access-governance-workflow";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { formatDateDisplay } from "@/lib/date-utils";
@@ -25,6 +28,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Textarea } from "@/components/ui/textarea";
 import { CalendarDateField } from "@/components/ui/calendar-date-field";
 import { Label } from "@/components/ui/label";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 type Employee = {
   id: string;
@@ -61,11 +65,13 @@ type AccessRecord = {
   lastCertifiedAt: string | null;
   ticketReference: string | null;
   sodOverrideReason: string | null;
+  approvalPolicyFlag: "auto_approved" | "self_approved" | null;
   sodConflicts: Array<{
     existingAccessRightId: string;
     existingSystemName: string;
     existingTier: string;
     requestedTier: string;
+    ruleScope?: AccessSodRuleScope;
     ruleDescription: string;
   }>;
   requestedAt: string | null;
@@ -99,6 +105,10 @@ type AccessResponse = {
     pendingProvisioning: number;
     reviewDue: number;
   };
+  approvalPolicy?: {
+    requireAccessApproval: boolean;
+    allowSelfApproval: boolean;
+  };
 };
 
 type AccessEvent = {
@@ -115,6 +125,7 @@ type SodRule = {
   tierA: AccessEntitlementTier;
   tierB: AccessEntitlementTier;
   description: string;
+  scope: AccessSodRuleScope;
   isActive: boolean;
 };
 
@@ -157,6 +168,15 @@ function csvCell(value: unknown) {
   const raw = value == null ? "" : String(value);
   const text = /^[\s]*[=+\-@]/.test(raw) ? `'${raw}` : raw;
   return `"${text.replace(/"/g, '""')}"`;
+}
+
+function translateApprovalReason(reason: string, t: (key: string) => string) {
+  if (reason === ACCESS_AUTO_APPROVAL_NOTE) return t(ACCESS_AUTO_APPROVAL_NOTE);
+  const selfApprovalPrefix = `${ACCESS_SELF_APPROVAL_FLAG}: `;
+  if (reason.startsWith(selfApprovalPrefix)) {
+    return `${t(ACCESS_SELF_APPROVAL_FLAG)}: ${reason.slice(selfApprovalPrefix.length)}`;
+  }
+  return reason;
 }
 
 function eventTimestamp(value: string, language: "en" | "ar") {
@@ -202,9 +222,10 @@ export default function AccessGovernance() {
   const [actionReason, setActionReason] = useState("");
   const [historyRecord, setHistoryRecord] = useState<AccessRecord | null>(null);
   const [sodRuleDialogOpen, setSodRuleDialogOpen] = useState(false);
-  const [newRule, setNewRule] = useState<{ tierA: AccessEntitlementTier; tierB: AccessEntitlementTier; description: string }>({
+  const [newRule, setNewRule] = useState<{ tierA: AccessEntitlementTier; tierB: AccessEntitlementTier; scope: AccessSodRuleScope; description: string }>({
     tierA: "read_only",
     tierB: "admin_privileged",
+    scope: "global",
     description: "",
   });
 
@@ -311,7 +332,7 @@ export default function AccessGovernance() {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["/api/access-governance/sod-rules"] });
-      setNewRule({ tierA: "read_only", tierB: "admin_privileged", description: "" });
+      setNewRule({ tierA: "read_only", tierB: "admin_privileged", scope: "global", description: "" });
       setSodRuleDialogOpen(false);
       toast({ title: t("SoD rule added") });
     },
@@ -368,6 +389,7 @@ export default function AccessGovernance() {
         t("Critical system"), t("System owner"), t("Requested by"), t("Requested at"),
         t("Ticket or change reference"), t("Business justification"), t("SoD conflict details"),
         t("SoD override justification"), t("Approved by"), t("Approved at"), t("Approval reason"),
+        t("Approval policy flag"),
         t("Rejected by"), t("Rejected at"), t("Rejection reason"), t("Provisioned by"),
         t("Provisioned at"), t("Provisioning evidence"), t("Next review date"),
         t("Last certified by"), t("Last certified at"), t("Revoked by"), t("Revoked at"),
@@ -391,12 +413,15 @@ export default function AccessGovernance() {
         record.ticketReference ?? "",
         record.businessJustification,
         (record.sodConflicts ?? []).map(conflict =>
-          `${conflict.existingSystemName} (${conflict.existingTier}) conflicts with ${conflict.requestedTier}: ${conflict.ruleDescription} [${conflict.existingAccessRightId}]`,
+          `${conflict.existingSystemName} (${conflict.existingTier}) conflicts with ${conflict.requestedTier} [${conflict.ruleScope === "same_target" ? t("Same CMDB Target") : t("Any Target / Global")}]: ${conflict.ruleDescription} [${conflict.existingAccessRightId}]`,
         ).join(" | "),
         record.sodOverrideReason ?? "",
         record.approvedBy ?? "",
         record.approvedAt ? eventTimestamp(record.approvedAt, language) : "",
         record.approvalReason ?? "",
+        record.approvalPolicyFlag === "auto_approved"
+          ? t(ACCESS_AUTO_APPROVAL_NOTE)
+          : record.approvalPolicyFlag === "self_approved" ? t(ACCESS_SELF_APPROVAL_FLAG) : "",
         record.rejectedBy ?? "",
         record.rejectedAt ? eventTimestamp(record.rejectedAt, language) : "",
         record.rejectionReason ?? "",
@@ -643,13 +668,42 @@ export default function AccessGovernance() {
                         {record.nextReviewAt ? formatDateDisplay(record.nextReviewAt) : "—"}
                         {record.reviewDue && <Badge variant="outline" className="ms-1 border-violet-400 text-violet-700">{t("Due")}</Badge>}
                       </TableCell>
-                      <TableCell><Badge variant={statusVariant(record)}>{statusLabel(record)}</Badge></TableCell>
+                      <TableCell>
+                        <div className="flex flex-col items-start gap-1">
+                          <Badge variant={statusVariant(record)}>{statusLabel(record)}</Badge>
+                          {record.approvalPolicyFlag === "auto_approved" && (
+                            <Badge variant="outline">{t(ACCESS_AUTO_APPROVAL_NOTE)}</Badge>
+                          )}
+                          {record.approvalPolicyFlag === "self_approved" && (
+                            <Badge variant="outline">{t(ACCESS_SELF_APPROVAL_FLAG)}</Badge>
+                          )}
+                        </div>
+                      </TableCell>
                       <TableCell>{record.ticketReference || "—"}</TableCell>
                       <TableCell className="print:hidden">
                         <div className="flex flex-wrap gap-1.5">
                           {canApprove && record.status === "pending_approval" && (
                             <>
-                              <Button size="sm" variant="outline" onClick={() => openAction(record, "approve")}>{t("Approve")}</Button>
+                              {record.requestedByUserId === (user as any)?.id && !data?.approvalPolicy?.allowSelfApproval ? (
+                                <TooltipProvider>
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <span
+                                        tabIndex={0}
+                                        aria-label={t("Another approver must approve requests you submitted.")}
+                                        className="inline-flex"
+                                      >
+                                        <Button size="sm" variant="outline" disabled>
+                                          {t("Approve")}
+                                        </Button>
+                                      </span>
+                                    </TooltipTrigger>
+                                    <TooltipContent>{t("Another approver must approve requests you submitted.")}</TooltipContent>
+                                  </Tooltip>
+                                </TooltipProvider>
+                              ) : (
+                                <Button size="sm" variant="outline" onClick={() => openAction(record, "approve")}>{t("Approve")}</Button>
+                              )}
                               <Button size="sm" variant="outline" onClick={() => openAction(record, "reject")}>{t("Reject")}</Button>
                             </>
                           )}
@@ -756,6 +810,7 @@ export default function AccessGovernance() {
                 {rules.map(rule => (
                   <div key={rule.id} className={`flex items-center gap-2 rounded-md border px-3 py-2 text-sm ${rule.isActive ? "" : "opacity-60"}`}>
                     <span>{t(ACCESS_ENTITLEMENT_TIER_LABELS[rule.tierA])} ↔ {t(ACCESS_ENTITLEMENT_TIER_LABELS[rule.tierB])}</span>
+                    <Badge variant="outline">{t(rule.scope === "same_target" ? "Same CMDB Target" : "Any Target / Global")}</Badge>
                     <span className="text-muted-foreground">{rule.description}</span>
                     {canManageRules && <Button size="sm" variant="ghost" onClick={() => ruleUpdateMutation.mutate({ rule, isActive: !rule.isActive })}>
                       {rule.isActive ? t("Deactivate") : t("Reactivate")}
@@ -821,7 +876,7 @@ export default function AccessGovernance() {
                   <span className="text-xs text-muted-foreground">{eventTimestamp(event.occurredAt, language)}</span>
                 </div>
                 <div className="mt-2 text-sm font-medium">{event.actorSnapshot}</div>
-                <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">{event.reason}</p>
+                <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">{translateApprovalReason(event.reason, t)}</p>
               </div>
             ))}
           </div>
@@ -855,6 +910,27 @@ export default function AccessGovernance() {
                   <SelectContent>{ACCESS_ENTITLEMENT_TIERS.map(tier => <SelectItem key={tier} value={tier}>{t(ACCESS_ENTITLEMENT_TIER_LABELS[tier])}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
+            </div>
+            <div className="space-y-2">
+              <Label>{t("Rule scope")}</Label>
+              <Select
+                value={newRule.scope}
+                onValueChange={scope => setNewRule(current => ({ ...current, scope: scope as AccessSodRuleScope }))}
+              >
+                <SelectTrigger aria-label={t("Rule scope")}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="same_target">{t("Same CMDB Target")}</SelectItem>
+                  <SelectItem value="global">{t("Any Target / Global")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div role="status" className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-100">
+              <span>{t("If one employee has grants in both")}</span>{" "}
+              <strong>{t(ACCESS_ENTITLEMENT_TIER_LABELS[newRule.tierA])}</strong>{" "}
+              <span>{t("and")}</span>{" "}
+              <strong>{t(ACCESS_ENTITLEMENT_TIER_LABELS[newRule.tierB])}</strong>{" "}
+              <span>{newRule.scope === "same_target" ? t("on the same registered CMDB target") : t("on any registered CMDB target")}</span>
+              {", "}{t("the request triggers an SoD conflict and requires a documented override justification.")}
             </div>
             <div className="space-y-2">
               <Label htmlFor="sod-rule-description">{t("Rule description")}</Label>

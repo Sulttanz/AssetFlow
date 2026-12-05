@@ -220,11 +220,23 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
         { name: "Service Contracts", href: "/service-contracts", icon: FileSignature, current: location === "/service-contracts", permission: ["asset_view", "asset_update", "system_admin"] },
         { name: "Consumables", href: "/consumables", icon: Boxes, current: location === "/consumables" || location === "/inventory" },
         { name: "Employees", href: "/employees", icon: Users, current: location === "/employees", permission: ["employee_update", "offboarding_approve", "system_admin"] },
-        { name: "Access Governance", href: "/access-governance", icon: Shield, current: location === "/access-governance", permission: ["employee_update", "access_governance_view", "access_request_create", "access_request_approve", "access_request_provision", "access_request_revoke", "access_review_certify", "access_sod_rule_manage", "system_admin"] },
         { name: "Assignments", href: "/assignments", icon: LinkIcon, current: location === "/assignments" },
         { name: "Asset Handovers", href: "/asset-handovers", icon: FileSignature, current: location === "/asset-handovers" || location.startsWith("/asset-handovers/"), permission: ["assignment_create", "assignment_return", "assignment_update", "asset_view", "system_admin"] },
         { name: "Asset Disposal", href: "/asset-disposal", icon: Trash2, current: location === "/asset-disposal" },
       ]
+    },
+    {
+      title: "Identity & Access",
+      moduleKey: "asset_management",
+      items: [
+        {
+          name: "Access Governance",
+          href: "/access-governance",
+          icon: Shield,
+          current: location === "/access-governance",
+          permission: ["employee_update", "access_governance_view", "access_request_create", "access_request_approve", "access_request_provision", "access_request_revoke", "access_review_certify", "access_sod_rule_manage", "system_admin"],
+        },
+      ],
     },
     {
       title: "CMDB & Infrastructure",

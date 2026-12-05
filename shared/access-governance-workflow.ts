@@ -78,6 +78,14 @@ export const accessSodCheckSchema = z.object({
   privilegeTier: z.enum(ACCESS_ENTITLEMENT_TIERS),
   catalogSource: z.enum(ACCESS_GOVERNANCE_CATALOG_SOURCES).optional(),
   catalogItemId: z.string().trim().min(1).max(200).optional(),
+}).superRefine((value, context) => {
+  if (Boolean(value.catalogSource) !== Boolean(value.catalogItemId)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["catalogItemId"],
+      message: "Provide both target source and target ID for scoped conflict checks",
+    });
+  }
 });
 
 export const accessGovernanceReasonSchema = z.object({
@@ -99,7 +107,7 @@ export function accessSodPairKey(tierA: string, tierB: string) {
  */
 export function accessSodRuleAppliesToGrant(
   scope: string | null | undefined,
-  requestedTarget: { catalogSource?: string | null; catalogItemId?: string | null } | null,
+  requestedTarget: { catalogSource?: string | null; catalogItemId?: string | null } | null | undefined,
   existingGrant: { catalogSource?: string | null; catalogItemId?: string | null },
 ) {
   if ((scope ?? "global") !== "same_target") return true;

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SystemSettings from "./system-settings";
 
 const mocks = vi.hoisted(() => ({ request: vi.fn(), toast: vi.fn(), invalidate: vi.fn() }));
@@ -14,13 +14,44 @@ vi.mock("@tanstack/react-query", async importOriginal => ({
   ...await importOriginal<typeof import("@tanstack/react-query")>(),
   useQuery: () => ({ data: undefined, isLoading: false }),
 }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 function openDialog() {
   const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   render(<QueryClientProvider client={queryClient}><SystemSettings /></QueryClientProvider>);
   fireEvent.click(screen.getByTestId("button-clear-data"));
 }
 describe("System Settings reset API wiring", () => {
+  it("shows strict access approval defaults and saves both administrator policies", async () => {
+    mocks.request.mockResolvedValue({ json: async () => ({}) });
+    const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    render(<QueryClientProvider client={queryClient}><SystemSettings /></QueryClientProvider>);
+
+    const requireApproval = screen.getByRole("switch", { name: "Require approval for access requests" });
+    const allowSelfApproval = screen.getByRole("switch", { name: "Allow requester to approve their own access requests" });
+    expect(requireApproval.getAttribute("data-state")).toBe("checked");
+    expect(allowSelfApproval.getAttribute("data-state")).toBe("unchecked");
+    expect(screen.getByTestId("card-access-governance-settings")).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("input-asset-prefix"), { target: { value: "AST" } });
+    fireEvent.click(requireApproval);
+    fireEvent.click(allowSelfApproval);
+    fireEvent.click(screen.getByTestId("button-save-settings"));
+
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledWith("PUT", "/api/system-settings", expect.objectContaining({
+      requireAccessApproval: false,
+      allowSelfApproval: true,
+      assetIdPrefix: "AST",
+      assetIdStartingNumber: 1000,
+    })));
+  });
+
   it("sends the safe default flags with password confirmation and displays the server summary", async () => {
     mocks.request.mockResolvedValue({ json: async () => ({ message: "Selected records cleared; all accounts kept." }) });
     openDialog();
