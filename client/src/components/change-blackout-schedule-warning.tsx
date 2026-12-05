@@ -30,6 +30,10 @@ export function ChangeBlackoutScheduleWarning({ scheduledStart, scheduledEnd, en
   const query = useQuery<ChangeBlackoutConflict[]>({
     queryKey: ["/api/changes/blackout-conflicts", scheduledStart, scheduledEnd],
     enabled: validSchedule,
+    staleTime: 0,
+    refetchInterval: validSchedule ? 30_000 : false,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
     retry: false,
     queryFn: async () => {
       const params = new URLSearchParams({ scheduledStart, scheduledEnd });
@@ -40,7 +44,7 @@ export function ChangeBlackoutScheduleWarning({ scheduledStart, scheduledEnd, en
   });
 
   if (!validSchedule) return null;
-  if (query.isPending || query.isFetching) {
+  if (query.isPending) {
     return <p role="status" className="text-xs text-muted-foreground">Checking configured blackout periods…</p>;
   }
   if (query.isError) {

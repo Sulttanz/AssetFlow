@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
 import NewChangePage from "./new-change";
 
@@ -24,10 +24,12 @@ const blackoutConflict = {
 
 describe("new change blackout warnings", () => {
   const requestedRanges: string[] = [];
+  let currentConflicts = [blackoutConflict];
 
   beforeEach(() => {
     queryClient.clear();
     requestedRanges.length = 0;
+    currentConflicts = [blackoutConflict];
     auth.canManage = true;
     auth.role = "system_admin";
     HTMLElement.prototype.scrollIntoView = () => {};
@@ -42,7 +44,9 @@ describe("new change blackout warnings", () => {
         const params = new URL(url, "http://assetflow.test").searchParams;
         const overlaps = params.get("scheduledStart")! <= blackoutConflict.endDate
           && params.get("scheduledEnd")! >= blackoutConflict.startDate;
-        return { ok: true, json: async () => ({ blackoutConflicts: overlaps ? [blackoutConflict] : [] }) };
+        return { ok: true, json: async () => ({
+          blackoutConflicts: overlaps ? currentConflicts : [],
+        }) };
       }
       return { ok: true, json: async () => ({}) };
     }));
@@ -75,6 +79,46 @@ describe("new change blackout warnings", () => {
     ));
     await waitFor(() => expect(screen.queryByText("Quarter-end freeze")).toBeNull());
     expect((screen.getByRole("button", { name: "Create change draft" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("shows a newly added blackout when an open form is refreshed", async () => {
+    currentConflicts = [];
+    render(<QueryClientProvider client={queryClient}><NewChangePage /></QueryClientProvider>);
+    const [startField, endField] = screen.getAllByPlaceholderText("DD-MM-YYYY");
+    fireEvent.change(startField, { target: { value: "13-11-2026" } });
+    fireEvent.change(endField, { target: { value: "14-11-2026" } });
+    await waitFor(() => expect(requestedRanges.length).toBeGreaterThan(0));
+    expect(screen.queryByText("Quarter-end freeze")).toBeNull();
+    const conflictQuery = queryClient.getQueryCache().getAll().find(query =>
+      query.queryKey[0] === "/api/changes/blackout-conflicts"
+      && query.queryKey[1] === "2026-11-13"
+      && query.queryKey[2] === "2026-11-14",
+    );
+    expect((conflictQuery?.options as { refetchInterval?: number }).refetchInterval).toBe(30_000);
+
+    currentConflicts = [blackoutConflict];
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+
+    expect(await screen.findByText("Quarter-end freeze")).toBeTruthy();
+  });
+
+  it("clears a removed blackout when an open form is refreshed", async () => {
+    render(<QueryClientProvider client={queryClient}><NewChangePage /></QueryClientProvider>);
+    const [startField, endField] = screen.getAllByPlaceholderText("DD-MM-YYYY");
+    fireEvent.change(startField, { target: { value: "13-11-2026" } });
+    fireEvent.change(endField, { target: { value: "14-11-2026" } });
+    expect(await screen.findByText("Quarter-end freeze")).toBeTruthy();
+
+    currentConflicts = [];
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+
+    await waitFor(() => expect(screen.queryByText("Quarter-end freeze")).toBeNull());
   });
 
   it("does not request blackout data for a project end-user request", async () => {

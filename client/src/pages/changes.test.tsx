@@ -2,7 +2,7 @@ import { formatDateTime as appFormatDateTime } from "@/lib/date-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import Changes from "./changes";
 import { queryClient } from "@/lib/queryClient";
 import { impactAnalysis, impactOptions } from "@/test-fixtures/change-impact";
@@ -1431,6 +1431,7 @@ describe("change detail CAB approvals", () => {
     auth.isChangeManager = true;
     queryClient.setQueryData(["/api/cmdb/change-options"], { applications: [], servers: [], assets: [] });
     const requestedRanges: string[] = [];
+    let blackoutIsActive = true;
     const blackoutConflict = {
       id: "freeze-1",
       title: "Quarter-end freeze",
@@ -1455,7 +1456,9 @@ describe("change detail CAB approvals", () => {
         const params = new URL(url, "http://assetflow.test").searchParams;
         const overlaps = params.get("scheduledStart")! <= blackoutConflict.endDate
           && params.get("scheduledEnd")! >= blackoutConflict.startDate;
-        return { ok: true, json: async () => ({ blackoutConflicts: overlaps ? [blackoutConflict] : [] }) };
+        return { ok: true, json: async () => ({
+          blackoutConflicts: overlaps && blackoutIsActive ? [blackoutConflict] : [],
+        }) };
       }
       if (options?.method === "PUT") return { ok: true, json: async () => ({}) };
       if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) };
@@ -1469,6 +1472,20 @@ describe("change detail CAB approvals", () => {
     const { user } = await openApprovals([], [], [], [], undefined, 1, editChange);
     await user.click(screen.getByRole("button", { name: "Edit" }));
     const editor = within(screen.getByRole("dialog", { name: "Edit Change" }));
+    expect(await editor.findByText("Quarter-end freeze")).toBeTruthy();
+
+    blackoutIsActive = false;
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => expect(editor.queryByText("Quarter-end freeze")).toBeNull());
+
+    blackoutIsActive = true;
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
     expect(await editor.findByText("Quarter-end freeze")).toBeTruthy();
 
     const [startField, endField] = editor.getAllByPlaceholderText("DD-MM-YYYY");
