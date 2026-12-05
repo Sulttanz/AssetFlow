@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -73,6 +73,18 @@ describe("dependency override lockfile guard", () => {
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /Tailwind Typography parser lock check passed/);
     assert.match(result.stdout, /Other dependency override lock checks passed/);
+  });
+
+  it("rejects parser drift through the specialized Tailwind check", async () => {
+    const result = await runFixture({
+      overrides: {},
+      packages: {
+        "node_modules/postcss-selector-parser": { version: "7.1.5" },
+      },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /expected at least 7\.1\.6/);
+    assert.doesNotMatch(result.stderr, /Dependency override mismatch/);
   });
 });
 

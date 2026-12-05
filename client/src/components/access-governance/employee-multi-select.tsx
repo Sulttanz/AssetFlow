@@ -88,7 +88,7 @@ export function EmployeeMultiSelect({
             </Button>
           </PopoverTrigger>
           <PopoverContent align="start" className="w-[var(--radix-popover-trigger-width)] min-w-0 p-0" dir={direction}>
-            <Command shouldFilter={false} dir={direction}>
+            <Command shouldFilter={false} dir={direction} label={t("Search employees")}>
               <CommandInput
                 value={search}
                 onValueChange={setSearch}
