@@ -1,5 +1,5 @@
 const COMPREHENSIVE_SEED_SKIP =
-  "server/comprehensive-sample-data.test.ts::comprehensive sample-data seed integration creates a complete, linked dataset and is idempotent";
+  "server/comprehensive-sample-data.test.ts::comprehensive sample-data seed integration creates a complete dataset, preserves unrelated records, and is idempotent";
 const CAB_SCHEMA_SYNC_SKIP =
   "server/dev-cab-schema-sync.test.ts::development SQL migration sync against PostgreSQL keeps CAB writes available and retries an interrupted concurrent history index build";
 

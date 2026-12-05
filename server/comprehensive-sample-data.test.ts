@@ -63,10 +63,55 @@ describe.runIf(integrationEnabled)("comprehensive sample-data seed integration",
     await pool.end();
   });
 
-  it("creates a complete, linked dataset and is idempotent", async () => {
+  it("creates a complete dataset, preserves unrelated records, and is idempotent", async () => {
     const passwordHash = await hashPassword("Disposable-Seed-Test-Password-31!");
+    const [sentinelUser] = await db.insert(users).values({
+      username: "unrelated-sentinel-user",
+      email: "unrelated-sentinel-user@example.test",
+      password: passwordHash,
+      firstName: "Unrelated",
+      lastName: "User",
+      isActive: false,
+    }).returning();
+    const [sentinelEmployee] = await db.insert(employees).values({
+      employeeId: "UNRELATED-SENTINEL-EMPLOYEE",
+      firstName: "Unrelated",
+      lastName: "Employee",
+      email: "unrelated-sentinel-employee@example.test",
+      status: "inactive",
+      position: "Preserve this position",
+      department: "Unrelated Department",
+    }).returning();
+    const [sentinelAsset] = await db.insert(assets).values({
+      name: "Unrelated Sentinel Asset",
+      assetTag: "UNRELATED-SENTINEL-ASSET",
+      type: "laptop",
+      status: "maintenance",
+      condition: "fair",
+    }).returning();
+    const [sentinelProject] = await db.insert(projects).values({
+      name: "UNRELATED-SENTINEL-PROJECT",
+      title: "Preserve this project",
+      status: "On Hold",
+      healthStatus: "Delayed",
+      startDate: new Date("2025-01-01T00:00:00Z"),
+      targetEndDate: new Date("2025-02-01T00:00:00Z"),
+      budget: "12345.67",
+      actualSpend: "234.56",
+    }).returning();
+    const readSentinelRecords = async () => {
+      const [user] = await db.select().from(users).where(eq(users.id, sentinelUser.id));
+      const [employee] = await db.select().from(employees).where(eq(employees.id, sentinelEmployee.id));
+      const [asset] = await db.select().from(assets).where(eq(assets.id, sentinelAsset.id));
+      const [project] = await db.select().from(projects).where(eq(projects.id, sentinelProject.id));
+      return { user, employee, asset, project };
+    };
+    const originalSentinelRecords = await readSentinelRecords();
+
     const first = await seedComprehensiveData(db, passwordHash);
+    expect(await readSentinelRecords()).toEqual(originalSentinelRecords);
     const second = await seedComprehensiveData(db, passwordHash);
+    expect(await readSentinelRecords()).toEqual(originalSentinelRecords);
 
     expect(second).toEqual(first);
     expect(first).toEqual({

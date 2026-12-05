@@ -11,7 +11,7 @@ import {
 test("accepts a documented expected skip", () => {
   const skipped = [{
     file: "server/comprehensive-sample-data.test.ts",
-    name: "comprehensive sample-data seed integration creates a complete, linked dataset and is idempotent",
+    name: "comprehensive sample-data seed integration creates a complete dataset, preserves unrelated records, and is idempotent",
   }];
 
   const audit = auditSkippedTests(skipped, expectedFullVitestSkips());
