@@ -285,6 +285,38 @@ async function assertUnavailableConcurrentlyWithin(port, timeoutMs) {
   );
 }
 
+async function assertApplicationRequestRecovers(port, timeoutMs) {
+  const startedAt = Date.now();
+  let response;
+  try {
+    response = await fetch(`http://127.0.0.1:${port}/api/system/status`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    throw startupFailure(
+      `Database-backed application request did not recover within ${timeoutMs / 1_000}s after PostgreSQL was restored: ${error instanceof Error ? error.message : String(error)}.`,
+    );
+  }
+
+  const body = await response.json().catch(() => null);
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(
+    response.status,
+    200,
+    `Database-backed application request expected HTTP 200 within ${timeoutMs}ms, got ${response.status} after ${elapsedMs}ms (${JSON.stringify(body)}).`,
+  );
+  assert.deepEqual(
+    body,
+    { initialized: false, userCount: 0, needsSetup: true },
+    "Database-backed application request returned an unexpected system status.",
+  );
+  assert.ok(
+    elapsedMs <= timeoutMs,
+    `Database-backed application request took ${elapsedMs}ms, exceeding the ${timeoutMs}ms recovery bound.`,
+  );
+  console.log(`Database-backed application request recovered in ${elapsedMs}ms after PostgreSQL was restored.`);
+}
+
 async function assertRepeatedUnavailableBurstsStayBounded(port, timeoutMs) {
   for (let burst = 1; burst <= REPEATED_STALLED_PROBE_BURST_COUNT; burst += 1) {
     const checks = assertUnavailableConcurrentlyWithin(port, timeoutMs);
@@ -409,6 +441,7 @@ try {
     postgresProxy.setStalled(false);
   }
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "stalled database recovery");
+  await assertApplicationRequestRecovers(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
   await postgresProxy.stallHandshake();
   try {
     await assertUnavailableConcurrentlyWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
@@ -466,7 +499,7 @@ try {
     neonWebSocketProxy.setStalled(false);
   }
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "Neon WebSocket setup recovery");
-  console.log(`Production health smoke test passed: ${CONCURRENT_HEALTH_CHECK_COUNT} concurrent health requests returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during PostgreSQL connection stalls and Neon WebSocket setup stalls, repeated stalled-query bursts kept readiness pool work bounded, health recovered after each condition was removed, and health also recovered after a full database outage on assigned PORT=${assignedPort}.`);
+  console.log(`Production health smoke test passed: ${CONCURRENT_HEALTH_CHECK_COUNT} concurrent health requests returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during PostgreSQL connection stalls and Neon WebSocket setup stalls, repeated stalled-query bursts kept readiness pool work bounded, a database-backed application request recovered promptly after PostgreSQL was restored, health recovered after each condition was removed, and health also recovered after a full database outage on assigned PORT=${assignedPort}.`);
 } finally {
   await stopApp();
   try {
