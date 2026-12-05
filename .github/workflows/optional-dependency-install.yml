@@ -1,0 +1,36 @@
+name: Optional dependency install
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  clean-install:
+    name: npm ci (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Verify the declared npm version
+        run: node scripts/check-npm-version.mjs
+      - name: Install locked dependencies, including optional packages
+        run: npm ci --include=optional
+      - name: Verify platform-specific optional packages
+        run: npm run check:optional-dependencies
+      - name: Test optional dependency selection rules
+        run: npm run test:optional-dependencies
+      - name: Ensure installation did not edit the lockfile
+        run: git diff --exit-code -- package-lock.json

@@ -29,7 +29,11 @@ export function assertNpmVersionMatches(packageManager, actualOutput) {
 async function main() {
   const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const packageJson = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
-  const npmVersion = spawnSync("npm", ["--version"], { encoding: "utf8" });
+  const npmVersion = spawnSync("npm", ["--version"], {
+    encoding: "utf8",
+    // Windows exposes npm as a .cmd shim, which requires the command shell.
+    shell: process.platform === "win32",
+  });
   if (npmVersion.error || npmVersion.status !== 0) {
     const details = npmVersion.error?.message || npmVersion.stderr?.trim() || `exit code ${npmVersion.status}`;
     throw new Error(`Could not check the active npm version: ${details}`);
