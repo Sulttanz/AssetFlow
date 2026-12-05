@@ -43,12 +43,36 @@ import { useToast } from "@/hooks/use-toast";
 const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
 const DEFAULT_PAGE_SIZE = 50;
 const PAGE_SIZE_STORAGE_KEY = "change-report-page-size";
+const CHANGE_REPORT_FILTER_QUERY_KEYS: Record<keyof ChangeReportFilters, string> = {
+  search: "search",
+  status: "status",
+  type: "type",
+  risk: "risk",
+  scheduledStartFrom: "scheduledStartFrom",
+  scheduledStartTo: "scheduledStartTo",
+};
+const CHANGE_REPORT_FILTER_DEFAULTS: Partial<Record<keyof ChangeReportFilters, string>> = {
+  status: "all",
+  type: "all",
+  risk: "all",
+};
 
 function normalizePageSize(value: unknown): number | null {
   const pageSize = Number(value);
   return PAGE_SIZE_OPTIONS.includes(pageSize as typeof PAGE_SIZE_OPTIONS[number])
     ? pageSize
     : null;
+}
+
+function getChangeReportFilterParams(filters: ChangeReportFilters): URLSearchParams {
+  const params = new URLSearchParams();
+  const filterKeys = Object.keys(CHANGE_REPORT_FILTER_QUERY_KEYS) as Array<keyof ChangeReportFilters>;
+  for (const key of filterKeys) {
+    const value = filters[key];
+    if (!value || CHANGE_REPORT_FILTER_DEFAULTS[key] === value) continue;
+    params.set(CHANGE_REPORT_FILTER_QUERY_KEYS[key], value);
+  }
+  return params;
 }
 
 function getLayoutSelectionValue(layout: ChangeReportLayoutListItem): string {
@@ -382,13 +406,16 @@ export default function ChangesReport() {
     queryKey: ["/api/reports/changes", page, activePageSize, debouncedSearch, statusFilter, typeFilter, riskFilter, scheduledStartFrom, scheduledStartTo],
     enabled: !user?.id || pageSizePreferenceQuery.isFetched,
     queryFn: async () => {
-      const params = new URLSearchParams({ page: String(page), pageSize: String(activePageSize) });
-      if (debouncedSearch) params.set("search", debouncedSearch);
-      if (statusFilter !== "all") params.set("status", statusFilter);
-      if (typeFilter !== "all") params.set("type", typeFilter);
-      if (riskFilter !== "all") params.set("risk", riskFilter);
-      if (scheduledStartFrom) params.set("scheduledStartFrom", scheduledStartFrom);
-      if (scheduledStartTo) params.set("scheduledStartTo", scheduledStartTo);
+      const params = getChangeReportFilterParams({
+        search: debouncedSearch,
+        status: statusFilter,
+        type: typeFilter,
+        risk: riskFilter,
+        scheduledStartFrom,
+        scheduledStartTo,
+      });
+      params.set("page", String(page));
+      params.set("pageSize", String(activePageSize));
       const response = await apiRequest("GET", `/api/reports/changes?${params}`);
       return response.json();
     },
@@ -456,17 +483,10 @@ export default function ChangesReport() {
     signal: AbortSignal,
   ): Promise<ChangeReportRow[] | null> => {
     const exportPageSize = 100;
-    const snapshotParams = new URLSearchParams({
-      pageSize: String(exportPageSize),
-      cursorPaging: "true",
-      exportSnapshot: "true",
-    });
-    if (filters.search) snapshotParams.set("search", filters.search);
-    if (filters.status !== "all") snapshotParams.set("status", filters.status);
-    if (filters.type !== "all") snapshotParams.set("type", filters.type);
-    if (filters.risk !== "all") snapshotParams.set("risk", filters.risk);
-    if (filters.scheduledStartFrom) snapshotParams.set("scheduledStartFrom", filters.scheduledStartFrom);
-    if (filters.scheduledStartTo) snapshotParams.set("scheduledStartTo", filters.scheduledStartTo);
+    const snapshotParams = getChangeReportFilterParams(filters);
+    snapshotParams.set("pageSize", String(exportPageSize));
+    snapshotParams.set("cursorPaging", "true");
+    snapshotParams.set("exportSnapshot", "true");
 
     const allChanges: ChangeReportRow[] = [];
     signal.throwIfAborted();

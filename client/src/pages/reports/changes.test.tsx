@@ -606,16 +606,37 @@ describe("change report page", () => {
     }
     fireEvent.change(screen.getByLabelText("Scheduled start from"), { target: { value: "01-10-2026" } });
     fireEvent.change(screen.getByLabelText("Scheduled start through"), { target: { value: "03-10-2026" } });
+    const expectedFilterParams = {
+      search: "Export batch",
+      status: "completed",
+      type: "emergency",
+      risk: "high",
+      scheduledStartFrom: "2026-10-01",
+      scheduledStartTo: "2026-10-03",
+    };
+    const filterControlParams = new Set([
+      "page", "pageSize", "cursorPaging", "exportSnapshot", "exportChangeIds", "cursorChangeNumber",
+    ]);
+    const filterEntries = (params: URLSearchParams): [string, string][] => {
+      const entries: [string, string][] = [];
+      params.forEach((value, key) => entries.push([key, value]));
+      return entries
+        .filter(([key]) => !filterControlParams.has(key))
+        .sort(([left], [right]) => left.localeCompare(right));
+    };
+    let regularReportRequest: string | undefined;
     await waitFor(() => {
-      expect(requests.some(url => {
-        const params = new URL(url, "http://report.test").searchParams;
-        return params.get("search") === "Export batch"
-          && params.get("status") === "completed"
-          && params.get("type") === "emergency"
-          && params.get("risk") === "high"
-          && params.get("scheduledStartFrom") === "2026-10-01"
-          && params.get("scheduledStartTo") === "2026-10-03";
-      })).toBe(true);
+      regularReportRequest = requests.find(url => {
+        const parsedUrl = new URL(url, "http://report.test");
+        const params = parsedUrl.searchParams;
+        return parsedUrl.pathname === "/api/reports/changes"
+          && Object.entries(expectedFilterParams).every(([key, value]) => params.get(key) === value)
+          && !params.has("exportSnapshot")
+          && !params.has("exportChangeIds");
+      });
+      expect(regularReportRequest).toBeTruthy();
+      expect(filterEntries(new URL(regularReportRequest!, "http://report.test").searchParams))
+        .toEqual(Object.entries(expectedFilterParams).sort(([left], [right]) => left.localeCompare(right)));
     });
     // A recorded fetch is not proof that React Query committed its response.
     await waitFor(() => {
@@ -659,12 +680,8 @@ describe("change report page", () => {
     );
     expect(snapshotRequest).toBeTruthy();
     const snapshotParams = new URL(snapshotRequest!, "http://report.test").searchParams;
-    expect(snapshotParams.get("search")).toBe("Export batch");
-    expect(snapshotParams.get("status")).toBe("completed");
-    expect(snapshotParams.get("type")).toBe("emergency");
-    expect(snapshotParams.get("risk")).toBe("high");
-    expect(snapshotParams.get("scheduledStartFrom")).toBe("2026-10-01");
-    expect(snapshotParams.get("scheduledStartTo")).toBe("2026-10-03");
+    expect(filterEntries(snapshotParams))
+      .toEqual(Object.entries(expectedFilterParams).sort(([left], [right]) => left.localeCompare(right)));
 
     if (exportType === "Excel") {
       expect(vi.mocked(exportToExcel).mock.calls[0][0]).toHaveLength(251);
