@@ -421,7 +421,8 @@ async function prepareConcurrentIndexRetry(client, definition) {
     }[existing.relkind];
     if (existing.relkind !== "i") {
       throw new Error(
-        `Relation ${existing.schema_name}.${definition.indexName} exists as a ${relationKind ?? `database object (relkind ${existing.relkind})`}, not an index; refusing to skip index creation.`,
+        `Relation ${existing.schema_name}.${definition.indexName} exists as a ${relationKind ?? `database object (relkind ${existing.relkind})`}, not an index. ` +
+        "Rename the conflicting object or choose a different migration index name before rerunning; no changes were applied.",
       );
     }
     throw new Error(

@@ -516,6 +516,10 @@ describe("development SQL migration sync against PostgreSQL", () => {
           "another table",
           "different definition",
           "table named like index",
+          "view named like index",
+          "materialized view named like index",
+          "sequence named like index",
+          "partitioned table named like index",
         ] as const) {
           const schemaName = `cab_conflicting_idx_${randomUUID().replaceAll("-", "")}`;
           const ledgerSchema = `cab_conflicting_ledger_${randomUUID().replaceAll("-", "")}`;
@@ -562,6 +566,24 @@ describe("development SQL migration sync against PostgreSQL", () => {
               await client.query(
                 "INSERT INTO expected_assignment_idx (marker, payload) VALUES ('keep-me', 'existing table data')",
               );
+            } else if (conflict === "view named like index") {
+              await client.query(
+                "CREATE VIEW expected_assignment_idx AS SELECT 'keep-me'::text AS marker",
+              );
+            } else if (conflict === "materialized view named like index") {
+              await client.query(
+                "CREATE MATERIALIZED VIEW expected_assignment_idx AS SELECT 'keep-me'::text AS marker",
+              );
+            } else if (conflict === "sequence named like index") {
+              await client.query("CREATE SEQUENCE expected_assignment_idx");
+              await client.query("SELECT nextval('expected_assignment_idx')");
+            } else if (conflict === "partitioned table named like index") {
+              await client.query(`
+                CREATE TABLE expected_assignment_idx (
+                  marker integer NOT NULL,
+                  payload text NOT NULL
+                ) PARTITION BY RANGE (marker)
+              `);
             } else {
               await client.query(
                 "CREATE INDEX expected_assignment_idx ON change_approvals (change_id)",
@@ -601,8 +623,38 @@ describe("development SQL migration sync against PostgreSQL", () => {
               );
               return rows;
             };
-            const captureConflictingTable = async () => {
-              if (conflict !== "table named like index") return null;
+            const captureConflictingObject = async () => {
+              const nonIndexConflicts = new Set([
+                "table named like index",
+                "view named like index",
+                "materialized view named like index",
+                "sequence named like index",
+                "partitioned table named like index",
+              ]);
+              if (!nonIndexConflicts.has(conflict)) return null;
+              const { rows: [relation] } = await client!.query(
+                `SELECT object_class.relkind,
+                   CASE WHEN object_class.relkind IN ('v', 'm')
+                     THEN pg_get_viewdef(object_class.oid, true)
+                   END AS definition,
+                   partition_info.partstrat,
+                   ARRAY(
+                     SELECT child_class.relname
+                     FROM pg_inherits AS inheritance
+                     JOIN pg_class AS child_class ON child_class.oid = inheritance.inhrelid
+                     WHERE inheritance.inhparent = object_class.oid
+                     ORDER BY child_class.relname
+                   )::text[] AS partitions
+                 FROM pg_class AS object_class
+                 JOIN pg_namespace AS object_namespace
+                   ON object_namespace.oid = object_class.relnamespace
+                 LEFT JOIN pg_partitioned_table AS partition_info
+                   ON partition_info.partrelid = object_class.oid
+                 WHERE object_namespace.nspname = $1
+                   AND object_class.relname = 'expected_assignment_idx'`,
+                [schemaName],
+              );
+              if (!relation) return null;
               const { rows: columns } = await client!.query(
                 `SELECT column_name, data_type, is_nullable
                  FROM information_schema.columns
@@ -610,20 +662,42 @@ describe("development SQL migration sync against PostgreSQL", () => {
                  ORDER BY ordinal_position`,
                 [schemaName],
               );
-              const { rows } = await client!.query(
-                `SELECT marker, payload FROM ${quotedSchema}.expected_assignment_idx ORDER BY marker`,
-              );
-              return { columns, rows };
+              let contents = null;
+              if (conflict === "table named like index") {
+                const { rows } = await client!.query(
+                  `SELECT marker, payload FROM ${quotedSchema}.expected_assignment_idx ORDER BY marker`,
+                );
+                contents = rows;
+              } else if (conflict === "materialized view named like index") {
+                const { rows } = await client!.query(
+                  `SELECT marker FROM ${quotedSchema}.expected_assignment_idx`,
+                );
+                contents = rows;
+              } else if (conflict === "sequence named like index") {
+                const { rows } = await client!.query(
+                  `SELECT last_value, is_called FROM ${quotedSchema}.expected_assignment_idx`,
+                );
+                contents = rows;
+              }
+              return { relation, columns, contents };
             };
             const indexBefore = await captureIndex();
             const ledgerBefore = await captureLedger();
-            const conflictingTableBefore = await captureConflictingTable();
+            const conflictingObjectBefore = await captureConflictingObject();
             expect(ledgerBefore).toHaveLength(1);
 
             const migration = applyDevSqlMigrations(client, { directory, ledgerSchema });
-            if (conflict === "table named like index") {
+            const expectedRelationKind = {
+              "table named like index": "table",
+              "view named like index": "view",
+              "materialized view named like index": "materialized view",
+              "sequence named like index": "sequence",
+              "partitioned table named like index": "partitioned table",
+            }[conflict];
+            if (expectedRelationKind) {
               await expect(migration).rejects.toThrow(
-                `Relation ${schemaName}.expected_assignment_idx exists as a table, not an index; refusing to skip index creation.`,
+                `Relation ${schemaName}.expected_assignment_idx exists as a ${expectedRelationKind}, not an index. ` +
+                "Rename the conflicting object or choose a different migration index name before rerunning; no changes were applied.",
               );
             } else {
               await expect(migration).rejects.toThrow(
@@ -633,7 +707,7 @@ describe("development SQL migration sync against PostgreSQL", () => {
 
             expect(await captureIndex()).toEqual(indexBefore);
             expect(await captureLedger()).toEqual(ledgerBefore);
-            expect(await captureConflictingTable()).toEqual(conflictingTableBefore);
+            expect(await captureConflictingObject()).toEqual(conflictingObjectBefore);
           } finally {
             if (client) {
               await client.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`).catch(() => {});
