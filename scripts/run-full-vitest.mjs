@@ -179,7 +179,13 @@ try {
       : {}),
   });
   const runVitest = async (args, suiteName, extraEnvironment = {}) => {
-    console.log(`Running ${suiteName} with maxWorkers=${cliOptions.maxWorkers ?? maxWorkers}${cliOptions.maxWorkers === undefined ? " (configured default)" : " (CLI override)"}.`);
+    const runMaxWorkers = cliOptions.maxWorkers ?? extraEnvironment.TEST_MAX_WORKERS ?? maxWorkers;
+    const workerSource = cliOptions.maxWorkers !== undefined
+      ? "CLI override"
+      : extraEnvironment.TEST_MAX_WORKERS !== undefined
+        ? "suite-specific setting"
+        : "configured default";
+    console.log(`Running ${suiteName} with maxWorkers=${runMaxWorkers} (${workerSource}).`);
     const reportPath = path.join(tempRoot, `vitest-report-${reportSequence++}.json`);
     const result = spawnSync(
       process.execPath,
@@ -240,9 +246,14 @@ try {
   };
   const runSuite = (tests, name, extraEnvironment = {}) =>
     runVitest([...tests, ...cliArguments], name, extraEnvironment);
+  const isolatedReportTest = "client/src/pages/reports/changes.test.tsx";
   const fullSuiteArgs = selectedTests.length
     ? selectedTests
     : [
+        // This large React report suite has an event-gated export test. Keep it
+        // out of parallel file execution so competing test workers cannot
+        // starve its UI event loop and trigger the test timeout.
+        "--exclude", isolatedReportTest,
         "--exclude", "server/change-overview-plan.test.ts",
         // This test changes the shared ITSM license flag. Run it after the
         // parallel HTTP suites, which require ITSM to stay enabled.
@@ -255,6 +266,19 @@ try {
           .map(name => [name, "1"]),
       )
     : {};
+  if (selectedTests.length === 0) {
+    console.log("Running the change report tests separately from parallel suites to avoid worker contention.");
+    const isolatedReportSuite = await runSuite(
+      [isolatedReportTest],
+      "isolated change report suite",
+      process.env.TEST_MAX_WORKERS === undefined ? { TEST_MAX_WORKERS: "1" } : {},
+    );
+    if (isolatedReportSuite.error) throw isolatedReportSuite.error;
+    if (isolatedReportSuite.status !== 0) {
+      process.exitCode = isolatedReportSuite.status ?? 1;
+      throw new Error("Isolated change report verification failed.");
+    }
+  }
   const fullSuite = await runVitest(
     selectedTests.length ? cliArguments : [...fullSuiteArgs, ...cliArguments],
     selectedTests.length ? "selected Vitest tests" : "full Vitest suite",

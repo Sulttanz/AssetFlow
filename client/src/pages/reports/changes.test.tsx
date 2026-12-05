@@ -970,7 +970,7 @@ describe("change report page", () => {
       render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
       expect(await screen.findByText("Include change 1")).toBeTruthy();
       const searchInput = screen.getByPlaceholderText("Search change #, title...");
-      await user.type(searchInput, "Include change");
+      fireEvent.change(searchInput, { target: { value: "Include change" } });
       await user.click(screen.getAllByRole("combobox").filter(element => element.getAttribute("aria-label") !== "Appearance")[0]);
       await user.click(screen.getByRole("option", { name: "Completed" }));
       await user.click(screen.getAllByRole("combobox").filter(element => element.getAttribute("aria-label") !== "Appearance")[1]);
