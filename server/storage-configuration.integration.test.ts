@@ -138,6 +138,28 @@ describe.runIf(enabled)("Document storage settings over HTTP", () => {
     expect(JSON.parse(audit!.newValues!)).toEqual({ mode: "local", localPath: pathRoot });
   });
 
+  it("saves Cloud mode after a successful live probe and reports that verified result", async () => {
+    const saved = await saveDocumentStorageConfiguration(
+      { mode: "cloud", localPath: pathRoot },
+      { id: administratorId },
+      async options => {
+        expect(options).toMatchObject({ force: true, timeoutMs: 5000 });
+        return true;
+      },
+    );
+    expect(saved).toMatchObject({
+      mode: "cloud",
+      effectiveBackend: "cloud",
+      cloudAvailable: true,
+      localPath: pathRoot,
+    });
+
+    const settings = await db.select().from(s.systemSettings).where(inArray(s.systemSettings.key, [
+      "document_storage_mode", "document_storage_local_path",
+    ]));
+    expect(new Map(settings.map(row => [row.key, row.value])).get("document_storage_mode")).toBe("cloud");
+  });
+
   it("rejects invalid paths and blocks Cloud mode when a live bucket is unavailable", async () => {
     const invalid = await request("/api/system-settings/storage/test-path", administratorId, "POST", {
       localPath: "\\\\server\\share",

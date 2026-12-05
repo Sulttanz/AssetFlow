@@ -225,7 +225,12 @@ export async function saveDocumentStorageConfiguration(
     });
   });
 
-  cloudProbeCache = undefined;
+  // Cloud mode was just saved only after a successful live write/read/delete
+  // probe. Reuse that result for the response instead of immediately probing
+  // again and reporting a transient second-probe failure after saving.
+  cloudProbeCache = input.mode === "cloud"
+    ? { checkedAt: Date.now(), available: true }
+    : undefined;
   return getStorageConfigurationStatus();
 }
 

@@ -1,12 +1,12 @@
 // @vitest-environment node
 import express from "express";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BackupEvidenceStore } from "./backup-evidence-storage";
+import { createReplitBackupEvidenceStore, type BackupEvidenceStore } from "./backup-evidence-storage";
 import { deleteStoredFile, persistUploadedFile, readStoredFile, sendStoredFile } from "./file-storage";
 import { LEGACY_UPLOAD_ROOT } from "./storage-paths";
 
@@ -145,5 +145,82 @@ describe("shared file storage", () => {
     expect(offlineFile.filePath).toMatch(/^assetflow-local:\/\//);
     expect(await readStoredFile(offlineFile.filePath)).toEqual(offlineBytes);
     expect(store.upload).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back locally when an Auto cloud upload fails after the availability probe", async () => {
+    const parent = await temporaryDirectory();
+    const store: BackupEvidenceStore = {
+      upload: vi.fn(async () => { throw new Error("temporary cloud write failure"); }),
+      download: vi.fn(async () => { throw new Error("not found"); }),
+      delete: vi.fn(async () => undefined),
+    };
+    const contents = Buffer.from("locally preserved during a cloud write failure");
+    const stored = await persistUploadedFile(contents, "fallback.txt", "attachments", {
+      configuration: {
+        mode: "auto",
+        localPath: join(parent, "auto-fallback"),
+        localPathSource: "saved",
+      },
+      store,
+      cloudProbe: async () => true,
+    });
+
+    expect(stored.filePath).toMatch(/^assetflow-local:\/\//);
+    expect(await readStoredFile(stored.filePath)).toEqual(contents);
+    expect(store.upload).toHaveBeenCalledOnce();
+  });
+
+  it("does not silently save Cloud-mode uploads to a server-local directory", async () => {
+    const parent = await temporaryDirectory();
+    const localPath = join(parent, "cloud-only");
+    const store: BackupEvidenceStore = {
+      upload: vi.fn(async () => { throw new Error("cloud write denied"); }),
+      download: vi.fn(async () => { throw new Error("not found"); }),
+      delete: vi.fn(async () => undefined),
+    };
+
+    await expect(persistUploadedFile(Buffer.from("cloud-only file"), "cloud.txt", "attachments", {
+      configuration: { mode: "cloud", localPath, localPathSource: "saved" },
+      store,
+    })).rejects.toMatchObject({ status: 503, message: "cloud write denied" });
+    expect(store.upload).toHaveBeenCalledOnce();
+    expect(await readdir(parent)).toEqual([]);
+  });
+
+  it("downloads a cloud upload through a fresh storage client after a server replacement", async () => {
+    const cloudObjects = new Map<string, Buffer>();
+    const createClient = () => ({
+      uploadFromBytes: vi.fn(async (name: string, contents: Buffer) => {
+        cloudObjects.set(name, Buffer.from(contents));
+        return { ok: true as const, value: null };
+      }),
+      downloadAsBytes: vi.fn(async (name: string) => {
+        const contents = cloudObjects.get(name);
+        return contents
+          ? { ok: true as const, value: [Buffer.from(contents)] as [Buffer] }
+          : { ok: false as const, error: new Error("Object not found") };
+      }),
+      delete: vi.fn(async (name: string) => {
+        cloudObjects.delete(name);
+        return { ok: true as const, value: null };
+      }),
+    });
+    const firstClient = createClient();
+    const replacementClient = createClient();
+    const firstServerStore = createReplitBackupEvidenceStore(firstClient);
+    const replacementServerStore = createReplitBackupEvidenceStore(replacementClient);
+    const contents = Buffer.from("attachment shared between application servers");
+    const uploaded = await persistUploadedFile(contents, "handover.pdf", "attachments", {
+      configuration: {
+        mode: "cloud",
+        localPath: "/var/lib/assetflow/uploads",
+        localPathSource: "saved",
+      },
+      store: firstServerStore,
+    });
+
+    expect(uploaded.filePath).toMatch(/^replit-app-storage:\/\/assetflow-uploads\/attachments\//);
+    expect(await readStoredFile(uploaded.filePath, replacementServerStore)).toEqual(contents);
+    expect(replacementClient.downloadAsBytes).toHaveBeenCalledOnce();
   });
 });

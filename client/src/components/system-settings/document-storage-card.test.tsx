@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DocumentStorageCard } from "./document-storage-card";
 
@@ -54,6 +55,10 @@ vi.mock("@/hooks/use-document-storage", () => ({
 }));
 
 beforeEach(() => {
+  HTMLElement.prototype.hasPointerCapture = () => false;
+  HTMLElement.prototype.setPointerCapture = () => undefined;
+  HTMLElement.prototype.releasePointerCapture = () => undefined;
+  HTMLElement.prototype.scrollIntoView = () => undefined;
   state.language = "en";
   state.canManage = true;
   state.status.data = {
@@ -104,5 +109,19 @@ describe("Document & Backup Evidence Storage settings", () => {
     state.canManage = false;
     render(<DocumentStorageCard />);
     expect(screen.queryByTestId("card-document-storage")).toBeNull();
+  });
+
+  it("lets an administrator select Cloud and submit it for live server validation", async () => {
+    const user = userEvent.setup();
+    render(<DocumentStorageCard />);
+
+    await user.click(screen.getByRole("combobox", { name: "Storage mode" }));
+    await user.click(screen.getByRole("option", { name: "Cloud Storage" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(state.saveMutation.mutate).toHaveBeenCalledWith(
+      { mode: "cloud", localPath: "/var/lib/assetflow/uploads" },
+      expect.objectContaining({ onSuccess: expect.any(Function) }),
+    );
   });
 });
