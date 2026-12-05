@@ -333,6 +333,51 @@ it("clears private data in other tabs through storage when BroadcastChannel is u
   unsubscribe();
 });
 
+it("clears private data through storage when BroadcastChannel construction throws", async () => {
+  // Earlier tests may leave the shared test channel cached after its API is
+  // stubbed away. Close that cached instance before simulating constructor failure.
+  vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+  const closeCachedChannel = subscribeToSessionRevocation(new QueryClient());
+  closeCachedChannel();
+  FakeBroadcastChannel.instances = [];
+
+  let constructorCalls = 0;
+  class ThrowingBroadcastChannel {
+    constructor() {
+      constructorCalls++;
+      throw new Error("BroadcastChannel initialization failed");
+    }
+  }
+  vi.stubGlobal("BroadcastChannel", ThrowingBroadcastChannel);
+
+  const otherTabClient = new QueryClient();
+  otherTabClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  otherTabClient.setQueryData(["/api/private"], { secret: "other tab private data" });
+  const unsubscribe = subscribeToSessionRevocation(otherTabClient);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  queryClient.setQueryData(["/api/private"], { secret: "current tab private data" });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(401)));
+
+  await expect(apiRequest("GET", "/api/private")).rejects.toThrow("401:");
+
+  const marker = window.localStorage.getItem("assetflow:session-revoked");
+  expect(marker).toMatch(/^revoked:[a-z0-9]+:[a-z0-9]+$/);
+  expect(constructorCalls).toBeGreaterThanOrEqual(2);
+  expect(queryClient.getQueryData(["/api/user"])).toBeNull();
+  expect(queryClient.getQueryData(["/api/private"])).toBeUndefined();
+
+  act(() => {
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "assetflow:session-revoked",
+      newValue: marker,
+    }));
+  });
+  expect(otherTabClient.getQueryData(["/api/user"])).toBeNull();
+  expect(otherTabClient.getQueryData(["/api/private"])).toBeUndefined();
+
+  unsubscribe();
+});
+
 it("notifies other tabs only after a manual logout succeeds", async () => {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
