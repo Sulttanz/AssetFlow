@@ -311,10 +311,12 @@ describe("user deactivation session revocation", () => {
   it("revokes every old session permanently across deactivation and reactivation", async () => {
     const firstOldSession = await signIn("target");
     const secondOldSession = await signIn("target");
+    const otherEmployeeSession = await signIn("other");
     const adminSession = await signIn("admin");
 
     expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: firstOldSession } })).status).toBe(401);
     expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: secondOldSession } })).status).toBe(200);
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: otherEmployeeSession } })).status).toBe(200);
 
     const deactivation = await setAccountActive(adminSession, false);
     expect(deactivation.status).toBe(200);
@@ -325,6 +327,7 @@ describe("user deactivation session revocation", () => {
     expect(Array.from(authTestState.sessions.values()).some(saved => saved.passport?.user === "target")).toBe(false);
     expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: firstOldSession } })).status).toBe(401);
     expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: secondOldSession } })).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: otherEmployeeSession } })).status).toBe(200);
 
     const reactivation = await setAccountActive(adminSession, true);
     expect(reactivation.status).toBe(200);
