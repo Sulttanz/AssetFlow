@@ -9,6 +9,18 @@ export function expectedFullVitestSkips({ comprehensiveSeedTestsEnabled = false 
   return expected;
 }
 
+export function skippedTestsFromVitestReport(testResults = []) {
+  return testResults.flatMap(file =>
+    (file.assertionResults ?? [])
+      .filter(test => test.status === "skipped" || test.status === "pending" || test.status === "todo")
+      .map(test => ({
+        file: file.name,
+        name: test.fullName,
+        status: test.status,
+      })),
+  );
+}
+
 export function auditSkippedTests(skipped, expectedSkips) {
   const classified = skipped.map((test) => ({
     ...test,

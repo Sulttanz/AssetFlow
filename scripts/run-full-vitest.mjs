@@ -11,6 +11,7 @@ import { resolveVitestMaxWorkers } from "./vitest-workers.mjs";
 import {
   auditSkippedTests,
   expectedFullVitestSkips,
+  skippedTestsFromVitestReport,
 } from "./full-vitest-skip-audit.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -255,14 +256,10 @@ try {
     if (result.signal) throw interruptionError(result.signal);
 
     const report = JSON.parse(await readFile(reportPath, "utf8"));
-    const skipped = report.testResults.flatMap((file) =>
-      (file.assertionResults ?? [])
-        .filter((test) => test.status === "skipped" || test.status === "pending" || test.status === "todo")
-        .map((test) => ({
-          file: path.relative(projectRoot, file.name).replaceAll(path.sep, "/"),
-          name: test.fullName,
-        })),
-    );
+    const skipped = skippedTestsFromVitestReport(report.testResults).map(test => ({
+      ...test,
+      file: path.relative(projectRoot, test.file).replaceAll(path.sep, "/"),
+    }));
 
     // These skips are intentional: comprehensive seeding is opt-in, and the
     // CAB lock probe is exercised by the separately required CAB schema check.
@@ -275,7 +272,9 @@ try {
     if (skipped.length > 0) {
       console.log(`Skipped tests in ${suiteName}:`);
       for (const test of audit.classified) {
-        console.log(`  ${test.expected ? "Expected" : "UNEXPECTED"}: ${test.name} (${test.file})`);
+        console.log(
+          `  ${test.expected ? "Expected" : "UNEXPECTED"}: ${test.name} (${test.file}; ${test.status})`,
+        );
       }
     } else {
       console.log(`No skipped tests in ${suiteName}.`);

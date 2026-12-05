@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   auditSkippedTests,
   expectedFullVitestSkips,
+  skippedTestsFromVitestReport,
 } from "./full-vitest-skip-audit.mjs";
 
 test("accepts a documented expected skip", () => {
@@ -28,3 +29,26 @@ test("rejects an unapproved skipped test", () => {
   assert.equal(audit.passed, false);
   assert.deepEqual(audit.unexpected, [{ ...skipped[0], expected: false }]);
 });
+
+for (const status of ["pending", "todo"]) {
+  test(`rejects an unapproved ${status} test from the Vitest report`, () => {
+    const report = [{
+      name: "server/example.test.ts",
+      assertionResults: [{
+        fullName: `an unapproved ${status} test`,
+        status,
+      }],
+    }];
+
+    const skipped = skippedTestsFromVitestReport(report);
+    assert.deepEqual(skipped, [{
+      file: "server/example.test.ts",
+      name: `an unapproved ${status} test`,
+      status,
+    }]);
+
+    const audit = auditSkippedTests(skipped, expectedFullVitestSkips());
+    assert.equal(audit.passed, false);
+    assert.deepEqual(audit.unexpected, [{ ...skipped[0], expected: false }]);
+  });
+}
