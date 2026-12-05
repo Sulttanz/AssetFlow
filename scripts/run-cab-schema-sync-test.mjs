@@ -149,6 +149,7 @@ async function findAvailablePort() {
 function assertNoSkippedTests(report) {
   const expectedIntegrationTests = [
     "restores a deleted recorded CAB lookup index without changing its migration record",
+    "recovers a recorded CAB lookup index after an interrupted restoration",
     "preserves a recorded migration and conflicting index when its name is reused",
     "allows an unrelated schema to contain a table named like the target index",
     "explains that concurrent indexes cannot target partitioned parent tables",

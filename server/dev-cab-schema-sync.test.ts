@@ -329,6 +329,173 @@ describe("development SQL migration sync against PostgreSQL", () => {
   );
 
   it.skipIf(!integrationDatabaseUrl)(
+    "recovers a recorded CAB lookup index after an interrupted restoration",
+    async () => {
+      const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 4 });
+      const schemaName = `cab_recorded_retry_${randomUUID().replaceAll("-", "")}`;
+      const ledgerSchema = `cab_recorded_retry_ledger_${randomUUID().replaceAll("-", "")}`;
+      const quotedSchema = `"${schemaName}"`;
+      const quotedLedgerSchema = `"${ledgerSchema}"`;
+      const migrationName = "20261018_cab_assignment_history_lookup_idx.sql";
+      const migrationSql = await readFile(path.resolve("migrations", migrationName), "utf8");
+      const migrationChecksum = createHash("sha256").update(migrationSql).digest("hex");
+      const directory = await createMigrationDirectory({ [migrationName]: migrationSql });
+      let migrationClient: Awaited<ReturnType<typeof pool.connect>> | undefined;
+      let lockClient: Awaited<ReturnType<typeof pool.connect>> | undefined;
+      let observerClient: Awaited<ReturnType<typeof pool.connect>> | undefined;
+      let migrationPromise: Promise<unknown> | undefined;
+      let backendPid: number | undefined;
+      let writerLockOpen = false;
+
+      try {
+        migrationClient = await pool.connect();
+        lockClient = await pool.connect();
+        observerClient = await pool.connect();
+        await migrationClient.query(`CREATE SCHEMA ${quotedSchema}`);
+        await migrationClient.query(`SET search_path TO ${quotedSchema}`);
+        await migrationClient.query(`
+          CREATE TABLE change_approvals (
+            change_id varchar NOT NULL,
+            original_approver_id varchar NOT NULL
+          )
+        `);
+
+        const firstRun = await applyDevSqlMigrations(migrationClient, {
+          directory,
+          ledgerSchema,
+        });
+        expect(firstRun).toEqual({
+          applied: [migrationName],
+          alreadyApplied: [],
+          deferred: null,
+        });
+        const ledgerBefore = await migrationClient.query(
+          `SELECT migration_name, checksum, applied_at::text AS applied_at
+           FROM ${quotedLedgerSchema}.sql_migrations`,
+        );
+        expect(ledgerBefore.rows).toEqual([
+          {
+            migration_name: migrationName,
+            checksum: migrationChecksum,
+            applied_at: expect.any(String),
+          },
+        ]);
+        await migrationClient.query(
+          `DROP INDEX ${quotedSchema}.change_approvals_change_original_approver_idx`,
+        );
+
+        await lockClient.query(`SET search_path TO ${quotedSchema}`);
+        await lockClient.query("BEGIN");
+        writerLockOpen = true;
+        await lockClient.query("LOCK TABLE change_approvals IN ROW EXCLUSIVE MODE");
+        const { rows: [backend] } = await migrationClient.query(
+          "SELECT pg_backend_pid() AS id",
+        );
+        backendPid = backend.id;
+        migrationPromise = applyDevSqlMigrations(migrationClient, {
+          directory,
+          ledgerSchema,
+        });
+
+        let reachedWriterWait = false;
+        for (let attempt = 0; attempt < 2000; attempt += 1) {
+          const { rows: [progress] } = await observerClient.query(
+            `SELECT phase FROM pg_stat_progress_create_index WHERE pid = $1`,
+            [backendPid],
+          );
+          if (progress?.phase === "waiting for writers before build") {
+            reachedWriterWait = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(reachedWriterWait).toBe(true);
+        const { rows: [cancelled] } = await observerClient.query(
+          "SELECT pg_cancel_backend($1) AS cancelled",
+          [backendPid],
+        );
+        expect(cancelled.cancelled).toBe(true);
+        await expect(migrationPromise).rejects.toThrow();
+        migrationPromise = undefined;
+        migrationClient.release();
+        migrationClient = undefined;
+
+        const { rows: [interruptedIndex] } = await observerClient.query(
+          `SELECT index_info.indisvalid
+           FROM pg_index AS index_info
+           JOIN pg_class AS index_class ON index_class.oid = index_info.indexrelid
+           JOIN pg_namespace AS index_namespace ON index_namespace.oid = index_class.relnamespace
+           WHERE index_namespace.nspname = $1
+             AND index_class.relname = 'change_approvals_change_original_approver_idx'`,
+          [schemaName],
+        );
+        expect(interruptedIndex?.indisvalid).toBe(false);
+        const { rows: [ledgerAfterInterruption] } = await observerClient.query(
+          `SELECT migration_name, checksum, applied_at::text AS applied_at
+           FROM ${quotedLedgerSchema}.sql_migrations`,
+        );
+        expect(ledgerAfterInterruption).toEqual(ledgerBefore.rows[0]);
+
+        await lockClient.query("COMMIT");
+        writerLockOpen = false;
+        const retryClient = await pool.connect();
+        try {
+          await retryClient.query(`SET search_path TO ${quotedSchema}`);
+          const retryResult = await applyDevSqlMigrations(retryClient, {
+            directory,
+            ledgerSchema,
+          });
+          expect(retryResult).toEqual({
+            applied: [],
+            alreadyApplied: [migrationName],
+            deferred: null,
+          });
+          const { rows: [restoredIndex] } = await retryClient.query(
+            `SELECT index_info.indisvalid, index_info.indisready
+             FROM pg_index AS index_info
+             JOIN pg_class AS index_class ON index_class.oid = index_info.indexrelid
+             JOIN pg_namespace AS index_namespace ON index_namespace.oid = index_class.relnamespace
+             WHERE index_namespace.nspname = $1
+               AND index_class.relname = 'change_approvals_change_original_approver_idx'`,
+            [schemaName],
+          );
+          expect(restoredIndex).toEqual({ indisvalid: true, indisready: true });
+          const { rows: ledgerAfterRetry } = await retryClient.query(
+            `SELECT migration_name, checksum, applied_at::text AS applied_at
+             FROM ${quotedLedgerSchema}.sql_migrations`,
+          );
+          expect(ledgerAfterRetry).toEqual(ledgerBefore.rows);
+          expect(ledgerAfterRetry).toHaveLength(1);
+        } finally {
+          retryClient.release();
+        }
+      } finally {
+        if (migrationPromise && backendPid && observerClient) {
+          await observerClient.query("SELECT pg_cancel_backend($1)", [backendPid])
+            .catch(() => {});
+          await migrationPromise.catch(() => {});
+        }
+        if (writerLockOpen && lockClient) {
+          await lockClient.query("ROLLBACK").catch(() => {});
+        }
+        if (observerClient) {
+          await observerClient.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`)
+            .catch(() => {});
+        }
+        if (lockClient) {
+          await lockClient.query(`DROP SCHEMA IF EXISTS ${quotedLedgerSchema} CASCADE`)
+            .catch(() => {});
+        }
+        migrationClient?.release();
+        lockClient?.release();
+        observerClient?.release();
+        await pool.end();
+      }
+    },
+    60_000,
+  );
+
+  it.skipIf(!integrationDatabaseUrl)(
     "preserves a recorded migration and conflicting index when its name is reused",
     async () => {
       const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
