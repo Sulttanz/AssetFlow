@@ -1246,76 +1246,98 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
-  it.each([0, 1])(
-    "removes a submitted project change when reviewer setup fails after %i saved approvals",
-    async savedApprovalCount => {
-      const requesterId = randomUUID();
-      const approverIds = [randomUUID(), randomUUID()];
-      const projectId = randomUUID();
-      await db.insert(users).values([requesterId, ...approverIds].map(id => ({
-        id, username: `project-review-${id}`, email: `${id}@example.invalid`,
-        password: "test-only", firstName: "Project", lastName: "Reviewer",
-      })));
-      const [endUserRole] = await db.select({ id: roles.id }).from(roles).where(eq(roles.name, "end_user"));
-      const [adminRole] = await db.select({ id: roles.id }).from(roles).where(eq(roles.name, "system_admin"));
-      expect(endUserRole).toBeDefined();
-      expect(adminRole).toBeDefined();
-      await db.insert(userRoles).values([
-        { userId: requesterId, roleId: endUserRole!.id },
-        ...approverIds.map(userId => ({ userId, roleId: adminRole!.id })),
-      ]);
-      await db.insert(projects).values({
-        id: projectId, name: `Failed reviewer setup ${projectId}`, title: "Failed reviewer setup",
-      });
-      await db.insert(projectTeamMembers).values({ projectId, userId: requesterId });
+  it("rolls back a submitted project change, targets, and initial reviewers together, then succeeds on retry", async () => {
+    const requesterId = randomUUID();
+    const approverIds = [randomUUID(), randomUUID()];
+    const projectId = randomUUID();
+    const applicationId = randomUUID();
+    const request = () => fetch(`${baseUrl}/api/changes`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-test-user": requesterId },
+      body: JSON.stringify({
+        title: "Atomic project change submission",
+        type: "standard",
+        risk: "low",
+        projectId,
+        targetApplicationIds: [applicationId],
+      }),
+    });
 
-      let createdChangeId: string | undefined;
-      let failureInjected = false;
-      const savedApprovalIds: string[] = [];
-      const originalAssignment = storage.createChangeApproval.bind(storage);
-      const assignmentSpy = vi.spyOn(storage, "createChangeApproval").mockImplementation(async approval => {
-        createdChangeId = approval.changeId;
-        // Reach real persisted state before injecting the setup failure.
-        const [submittedChange] = await db.select().from(changes).where(eq(changes.id, approval.changeId));
-        expect(submittedChange).toMatchObject({
-          projectId, requestedById: requesterId, status: "submitted", cabRequired: true,
-        });
-        const existingApprovals = await db.select().from(changeApprovals)
-          .where(eq(changeApprovals.changeId, approval.changeId));
-        expect(existingApprovals).toHaveLength(savedApprovalIds.length);
-        if (savedApprovalIds.length === savedApprovalCount) {
-          failureInjected = true;
-          throw new Error("Simulated project reviewer setup failure");
-        }
-        const saved = await originalAssignment(approval);
-        expect(saved.decision).toBe("pending");
-        savedApprovalIds.push(saved.id);
-        return saved;
-      });
+    await db.insert(users).values([requesterId, ...approverIds].map(id => ({
+      id, username: `project-review-${id}`, email: `${id}@example.invalid`,
+      password: "test-only", firstName: "Project", lastName: "Reviewer",
+    })));
+    const [endUserRole] = await db.select({ id: roles.id }).from(roles).where(eq(roles.name, "end_user"));
+    const [adminRole] = await db.select({ id: roles.id }).from(roles).where(eq(roles.name, "system_admin"));
+    expect(endUserRole).toBeDefined();
+    expect(adminRole).toBeDefined();
+    await db.insert(userRoles).values([
+      { userId: requesterId, roleId: endUserRole!.id },
+      ...approverIds.map(userId => ({ userId, roleId: adminRole!.id })),
+    ]);
+    await db.insert(projects).values({
+      id: projectId, name: `Atomic submission ${projectId}`, title: "Atomic submission",
+    });
+    await db.insert(projectTeamMembers).values({ projectId, userId: requesterId });
+    await db.insert(cmdbApplications).values({
+      id: applicationId,
+      name: `Atomic application ${applicationId}`,
+      category: "application",
+      hostingType: "on_premise",
+    });
 
-      try {
-        const response = await fetch(`${baseUrl}/api/changes`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-test-user": requesterId },
-          body: JSON.stringify({
-            title: "Project change with failed reviewer setup", type: "standard", risk: "low", projectId,
-          }),
-        });
-        expect(response.status).toBe(500);
-        expect(await response.json()).toMatchObject({ message: "Failed to create change" });
-        expect(failureInjected).toBe(true);
-        expect(assignmentSpy).toHaveBeenCalledTimes(savedApprovalCount + 1);
-        expect(savedApprovalIds).toHaveLength(savedApprovalCount);
-        expect(createdChangeId).toBeDefined();
-        expect(await db.select().from(changes).where(eq(changes.id, createdChangeId!))).toEqual([]);
-        expect(await db.select().from(changes).where(eq(changes.projectId, projectId))).toEqual([]);
-        expect(await db.select().from(changeApprovals)
-          .where(eq(changeApprovals.changeId, createdChangeId!))).toEqual([]);
-      } finally {
-        assignmentSpy.mockRestore();
-      }
-    },
-  );
+    await appPool.query(`
+      CREATE FUNCTION reject_second_project_reviewer() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM change_approvals WHERE change_id = NEW.change_id) THEN
+          RAISE EXCEPTION 'Simulated later project reviewer assignment failure';
+        END IF;
+        RETURN NEW;
+      END
+      $$;
+      CREATE TRIGGER reject_second_project_reviewer
+      BEFORE INSERT ON change_approvals
+      FOR EACH ROW EXECUTE FUNCTION reject_second_project_reviewer();
+    `);
+
+    try {
+      const failedResponse = await request();
+      expect(failedResponse.status).toBe(500);
+      expect(await failedResponse.json()).toMatchObject({ message: "Failed to create change" });
+      expect(await db.select().from(changes).where(eq(changes.projectId, projectId))).toEqual([]);
+      expect(await db.select().from(changeCiLinks).where(eq(changeCiLinks.applicationId, applicationId))).toEqual([]);
+      expect(await db.select({ id: changeApprovals.id }).from(changeApprovals)
+        .innerJoin(changes, eq(changes.id, changeApprovals.changeId))
+        .where(eq(changes.projectId, projectId))).toEqual([]);
+
+      await appPool.query("DROP TRIGGER reject_second_project_reviewer ON change_approvals");
+      const retryResponse = await request();
+      expect(retryResponse.status).toBe(201);
+      const savedChange = await retryResponse.json() as { id: string; status: string; cabRequired: boolean };
+      expect(savedChange).toMatchObject({ status: "submitted", cabRequired: true });
+
+      const [persistedChange] = await db.select().from(changes).where(eq(changes.id, savedChange.id));
+      expect(persistedChange).toMatchObject({
+        projectId,
+        requestedById: requesterId,
+        status: "submitted",
+        cabRequired: true,
+      });
+      const savedApprovals = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.changeId, savedChange.id));
+      expect(savedApprovals.map(approval => approval.approverId)).toEqual(
+        expect.arrayContaining(approverIds),
+      );
+      expect(new Set(savedApprovals.map(approval => approval.approverId)).size).toBe(savedApprovals.length);
+      expect(savedApprovals.every(approval => approval.decision === "pending")).toBe(true);
+      expect(await db.select().from(changeCiLinks)
+        .where(eq(changeCiLinks.changeRequestId, savedChange.id))).toHaveLength(1);
+    } finally {
+      await appPool.query("DROP TRIGGER IF EXISTS reject_second_project_reviewer ON change_approvals");
+      await appPool.query("DROP FUNCTION IF EXISTS reject_second_project_reviewer()");
+    }
+  });
 
   it.each([
     { status: "approved", timestamp: "approvedAt" },

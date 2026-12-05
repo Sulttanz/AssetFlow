@@ -12979,17 +12979,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (cmdbEnabled) await syncChangeCiLinks(tx, changeId, targetApplicationIds, targetServerIds);
           if (assetManagementEnabled) await syncChangeAssetLinks(tx, changeId, targetAssetIds);
         },
+        initialApproverIds: projectChangeSubmission ? projectChangeApproverIds : undefined,
       });
-      if (projectChangeSubmission) {
-        try {
-          for (const approverId of projectChangeApproverIds) {
-            await storage.createChangeApproval({ changeId: change.id, approverId, decision: "pending" });
-          }
-        } catch (error) {
-          await storage.deleteChange(change.id);
-          throw error;
-        }
-      }
       res.status(201).json({ ...change, impactAnalysis: await getChangeImpactAnalysis(change.id) });
     } catch (err) {
       console.error("Failed to create change:", err);

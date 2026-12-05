@@ -10,13 +10,32 @@ import { and, eq, getTableName, is } from "drizzle-orm";
 import { getTableConfig, PgTable, type AnyPgTable } from "drizzle-orm/pg-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as s from "@shared/schema";
-import { RESET_BUSINESS_TABLES, RESET_PROTECTED_TABLES } from "@shared/system-data-reset";
+import { RESET_BUSINESS_TABLES, RESET_PROTECTED_TABLES, systemDataResetSummary } from "@shared/system-data-reset";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 import { registerSystemClearDataRoute } from "./system-clear-data-route";
 import { seedDefaultAssignmentGroupsInTransaction, seedDefaultCatalogsInTransaction } from "./default-catalogs";
 import { BUILTIN_DROPDOWNS } from "@shared/builtin-dropdowns";
 
 describe("System data reset policy", () => {
+  it("clears server configuration and outage history only with a full server-data reset", () => {
+    const serverTables = ["servers", "server_port_services", "server_status_history"];
+    const fullReset = systemDataResetSummary();
+    const inventoryPreservingReset = systemDataResetSummary({
+      keepUsers: true,
+      keepEmployees: true,
+      keepAssets: true,
+    });
+
+    for (const table of serverTables) {
+      expect(RESET_BUSINESS_TABLES).toContain(table);
+      expect(RESET_PROTECTED_TABLES).not.toContain(table);
+      expect(fullReset.clearedTables).toContain(table);
+      expect(fullReset.preservedTables).not.toContain(table);
+      expect(inventoryPreservingReset.clearedTables).not.toContain(table);
+      expect(inventoryPreservingReset.preservedTables).toContain(table);
+    }
+  });
+
   it("explicitly classifies every schema table and never wipes a protected table", () => {
     const tables = Object.values(s).filter(value => is(value, PgTable));
     const names = tables.map(getTableName);

@@ -51,7 +51,75 @@ export type ChangeSaveOptions = {
     tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
     changeId: string,
   ) => Promise<void>;
+  // Create the initial review assignments with the change and target links.
+  initialApproverIds?: string[];
 };
+
+type ChangeTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function createChangeApprovalWithinTransaction(
+  tx: ChangeTransaction,
+  approval: InsertChangeApproval,
+): Promise<ChangeApproval> {
+  if (!approval.approverId) throw new Error("An active user is required for a CAB assignment");
+
+  // Serialize membership changes with votes on the parent. A vote that
+  // approves first makes this assignment fail; an assignment that wins first
+  // is visible to the vote's active-approval status calculation.
+  const [change] = await tx.select({
+    status: changes.status,
+    cabReviewVersion: changes.cabReviewVersion,
+  }).from(changes)
+    .where(eq(changes.id, approval.changeId)).for("update");
+  if (!change) throw new Error("Change not found");
+  if (change.status === "failed") {
+    throw Object.assign(new Error("CAB approvers cannot be added after a change has failed"), {
+      code: "CAB_CHANGE_FAILED",
+    });
+  }
+  if (change.status === "approved" || change.status === "in_progress") {
+    throw Object.assign(new Error("CAB approvers cannot be added after a change is approved or started"), {
+      code: "CAB_CHANGE_ALREADY_APPROVED",
+    });
+  }
+
+  const [approver] = await tx.select().from(users)
+    .where(eq(users.id, approval.approverId))
+    .for("update");
+  if (!approver) throw new Error("CAB approver account not found");
+  if (!approver.isActive) {
+    throw Object.assign(new Error("Inactive accounts cannot be assigned as CAB approvers"), {
+      code: "CAB_APPROVER_INACTIVE",
+    });
+  }
+  const approverLabel = [approver.firstName, approver.lastName].filter(Boolean).join(" ") || approver.username;
+  // Keep both keys in this history lookup so the non-unique composite index
+  // narrows the scan without discarding duplicate audit records.
+  const history = await tx.select({ removedAt: changeApprovals.removedAt })
+    .from(changeApprovals)
+    .where(and(
+      eq(changeApprovals.changeId, approval.changeId),
+      eq(changeApprovals.originalApproverId, approver.id),
+    ));
+  if (history.some(record => record.removedAt)) {
+    throw Object.assign(new Error("This CAB member was removed from the change and cannot be re-added"), {
+      code: "CAB_APPROVER_REMOVED",
+    });
+  }
+  if (history.length > 0) {
+    throw Object.assign(new Error("This CAB member is already assigned to the change"), {
+      code: "CAB_APPROVER_DUPLICATE",
+    });
+  }
+  const [created] = await tx.insert(changeApprovals).values({
+    ...approval,
+    originalApproverId: approver.id,
+    approverLabel,
+    reviewVersion: change.cabReviewVersion,
+    decisionHistory: [],
+  }).returning();
+  return created;
+}
 
 function deriveTicketPriority(impact?: string | null, urgency?: string | null, fallback?: string | null): string {
   if (impact && urgency && TICKET_PRIORITY_MATRIX[impact]?.[urgency]) {
@@ -2846,7 +2914,9 @@ export class MemStorage implements IStorage {
     return change ? this.withChangeDetails(change) : undefined;
   }
   async createChange(change: InsertChange, options?: ChangeSaveOptions): Promise<Change> {
-    if (options?.syncTargets) throw new Error("Transactional change targets require database storage");
+    if (options?.syncTargets || options?.initialApproverIds?.length) {
+      throw new Error("Transactional change targets and reviewers require database storage");
+    }
     const id = randomUUID(); const now = new Date();
     const created: Change = {
       ...change, id, changeNumber: `CHG-${String(++this.changeSequence).padStart(6, "0")}`,
@@ -4741,6 +4811,13 @@ export class DatabaseStorage implements IStorage {
       // Allocate in PostgreSQL even if an untyped internal caller supplies a number.
       const [created] = await tx.insert(changes).values({ ...change, changeNumber: sql`DEFAULT` }).returning();
       await options?.syncTargets?.(tx, created.id);
+      for (const approverId of options?.initialApproverIds ?? []) {
+        await createChangeApprovalWithinTransaction(tx, {
+          changeId: created.id,
+          approverId,
+          decision: "pending",
+        });
+      }
       return created;
     });
   }
@@ -5008,65 +5085,7 @@ export class DatabaseStorage implements IStorage {
     return db.select().from(changeApprovals).where(eq(changeApprovals.changeId, changeId));
   }
   async createChangeApproval(approval: InsertChangeApproval): Promise<ChangeApproval> {
-    if (!approval.approverId) throw new Error("An active user is required for a CAB assignment");
-    return db.transaction(async tx => {
-      // Serialize membership changes with votes on the parent. A vote that
-      // approves first makes this assignment fail; an assignment that wins
-      // first is visible to the vote's active-approval status calculation.
-      const [change] = await tx.select({
-        status: changes.status,
-        cabReviewVersion: changes.cabReviewVersion,
-      }).from(changes)
-        .where(eq(changes.id, approval.changeId)).for("update");
-      if (!change) throw new Error("Change not found");
-      if (change.status === "failed") {
-        throw Object.assign(new Error("CAB approvers cannot be added after a change has failed"), {
-          code: "CAB_CHANGE_FAILED",
-        });
-      }
-      if (change.status === "approved" || change.status === "in_progress") {
-        throw Object.assign(new Error("CAB approvers cannot be added after a change is approved or started"), {
-          code: "CAB_CHANGE_ALREADY_APPROVED",
-        });
-      }
-
-      const [approver] = await tx.select().from(users)
-        .where(eq(users.id, approval.approverId!))
-        .for("update");
-      if (!approver) throw new Error("CAB approver account not found");
-      if (!approver.isActive) {
-        throw Object.assign(new Error("Inactive accounts cannot be assigned as CAB approvers"), {
-          code: "CAB_APPROVER_INACTIVE",
-        });
-      }
-      const approverLabel = [approver.firstName, approver.lastName].filter(Boolean).join(" ") || approver.username;
-      // Keep both keys in this history lookup so the non-unique composite index
-      // narrows the scan without discarding duplicate audit records.
-      const history = await tx.select({ removedAt: changeApprovals.removedAt })
-        .from(changeApprovals)
-        .where(and(
-          eq(changeApprovals.changeId, approval.changeId),
-          eq(changeApprovals.originalApproverId, approver.id),
-        ));
-      if (history.some(record => record.removedAt)) {
-        throw Object.assign(new Error("This CAB member was removed from the change and cannot be re-added"), {
-          code: "CAB_APPROVER_REMOVED",
-        });
-      }
-      if (history.length > 0) {
-        throw Object.assign(new Error("This CAB member is already assigned to the change"), {
-          code: "CAB_APPROVER_DUPLICATE",
-        });
-      }
-      const result = await tx.insert(changeApprovals).values({
-        ...approval,
-        originalApproverId: approver.id,
-        approverLabel,
-        reviewVersion: change.cabReviewVersion,
-        decisionHistory: [],
-      }).returning();
-      return result[0];
-    });
+    return db.transaction(tx => createChangeApprovalWithinTransaction(tx, approval));
   }
   async updateChangeApproval(
     changeId: string,
