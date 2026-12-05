@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Cable, Check, CircleAlert, GitBranch, LoaderCircle, Network, Pencil, Plus, Shield, Trash2 } from "lucide-react";
+import { Cable, Check, CircleAlert, Download, GitBranch, LoaderCircle, Network, Pencil, Plus, Shield, Trash2 } from "lucide-react";
 import Header from "@/components/layout/header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,6 +31,11 @@ const blankForm: FormState = {};
 const noneValue = "none";
 const labelize = (value: string) => value.replaceAll("_", " ").replace(/\b\w/g, letter => letter.toUpperCase());
 const asNullable = (value: string) => value === noneValue || value === "" ? null : value;
+const csvCell = (value: unknown) => {
+  const raw = value == null ? "" : String(value);
+  const safe = /^[\s]*[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
 const todayIso = () => {
   const today = new Date();
   return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
@@ -50,7 +55,7 @@ export default function NetworkTopologyPage() {
 
   const { data: zones = [], isLoading: zonesLoading } = useQuery<Zone[]>({ queryKey: ["/api/network-topology/zones"] });
   const { data: devices = [], isLoading: devicesLoading } = useQuery<Device[]>({ queryKey: ["/api/network-topology/devices"] });
-  const { data: links = [], isLoading: linksLoading } = useQuery<Link[]>({ queryKey: ["/api/network-topology/links"] });
+  const { data: links = [], isLoading: linksLoading, isError: linksError } = useQuery<Link[]>({ queryKey: ["/api/network-topology/links"] });
   const { data: rules = [], isLoading: rulesLoading } = useQuery<Rule[]>({ queryKey: ["/api/network-topology/firewall-rules"] });
   const { data: options = { zones: [], devices: [], owners: [] } } = useQuery<Options>({ queryKey: ["/api/network-topology/options"], enabled: canManage });
 
@@ -62,13 +67,16 @@ export default function NetworkTopologyPage() {
     });
     return linkedDeviceIds;
   }, [links]);
+  const linksReady = !linksLoading && !linksError;
   const searchFilteredDevices = useMemo(
     () => devices.filter(device => JSON.stringify(device).toLowerCase().includes(search.toLowerCase())),
     [devices, search],
   );
   const devicesWithoutDocumentedLinks = useMemo(
-    () => searchFilteredDevices.filter(device => !devicesWithDocumentedLinks.has(device.id)),
-    [searchFilteredDevices, devicesWithDocumentedLinks],
+    () => linksReady
+      ? searchFilteredDevices.filter(device => !devicesWithDocumentedLinks.has(device.id))
+      : [],
+    [linksReady, searchFilteredDevices, devicesWithDocumentedLinks],
   );
   const filteredDevices = deviceLinkFilter === "no-links-documented"
     ? devicesWithoutDocumentedLinks
@@ -76,6 +84,7 @@ export default function NetworkTopologyPage() {
   const filteredZones = useMemo(() => zones.filter(zone => JSON.stringify(zone).toLowerCase().includes(search.toLowerCase())), [zones, search]);
   const filteredLinks = useMemo(() => links.filter(link => JSON.stringify(link).toLowerCase().includes(search.toLowerCase())), [links, search]);
   const filteredRules = useMemo(() => rules.filter(rule => JSON.stringify(rule).toLowerCase().includes(search.toLowerCase())), [rules, search]);
+  const zoneCodeById = useMemo(() => new Map(zones.map(zone => [zone.id, zone.code])), [zones]);
   const overdueRules = rules.filter(rule => rule.status === "active" && rule.nextReviewDueAt && rule.nextReviewDueAt < todayIso()).length;
   const reviewDueSoon = rules.filter(rule => {
     if (rule.status !== "active" || !rule.nextReviewDueAt) return false;
@@ -179,7 +188,40 @@ export default function NetworkTopologyPage() {
 
   const setField = (name: string, value: string | boolean) => setForm(current => ({ ...current, [name]: value }));
   const field = (name: string) => String(form[name] ?? "");
-  const loading = activeTab === "devices" ? devicesLoading : activeTab === "zones" ? zonesLoading : activeTab === "topology" ? linksLoading : rulesLoading;
+  const loading = activeTab === "devices"
+    ? devicesLoading || linksLoading
+    : activeTab === "zones" ? zonesLoading : activeTab === "topology" ? linksLoading : rulesLoading;
+
+  const exportDevicesWithoutDocumentedLinks = () => {
+    if (!linksReady || devicesWithoutDocumentedLinks.length === 0) return;
+    const columns = [
+      "Device name", "Device type", "Hostname", "Management IP", "Serial number",
+      "Manufacturer", "Model", "Firmware version", "Zone name", "Zone code",
+      "Device status", "Topology link status", "Interpretation",
+    ];
+    const rows = devicesWithoutDocumentedLinks.map(device => [
+      device.name,
+      labelize(device.deviceType),
+      device.hostname,
+      device.managementIp,
+      device.serialNumber,
+      device.manufacturer,
+      device.model,
+      device.firmwareVersion,
+      device.zoneName || "Unassigned",
+      device.zoneId ? zoneCodeById.get(device.zoneId) ?? "" : "",
+      labelize(device.status),
+      "No links documented",
+      "No topology link is recorded; real-world connectivity is unknown.",
+    ]);
+    const csv = `\uFEFF${[columns, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n")}`;
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `devices-no-links-documented-${new Date().toISOString().slice(0, 10)}.csv`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
 
   return <div className="min-h-screen bg-muted/20">
     <Header title="Network Topology & Firewall Governance" description="Manage network assets, zones, topology links, and firewall review evidence." />
@@ -208,16 +250,25 @@ export default function NetworkTopologyPage() {
           <Input className="max-w-sm" aria-label="Search network records" placeholder="Search device, IP, zone, rule, or justification…" value={search} onChange={event => setSearch(event.target.value)} />
           {activeTab === "devices" && <>
             <Select value={deviceLinkFilter} onValueChange={value => setDeviceLinkFilter(value as typeof deviceLinkFilter)}>
-              <SelectTrigger className="w-56" aria-label="Device connection filter"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-56" aria-label="Device connection filter" disabled={!linksReady}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All devices</SelectItem>
                 <SelectItem value="no-links-documented">No links documented</SelectItem>
               </SelectContent>
             </Select>
             <div className="flex flex-col text-xs" aria-live="polite">
-              <span className="font-medium">No links documented: {devicesWithoutDocumentedLinks.length}</span>
+              <span className="font-medium">No links documented: {linksReady ? devicesWithoutDocumentedLinks.length : "—"}</span>
               <span className="text-muted-foreground">Only recorded links are counted; a missing link does not prove physical disconnection.</span>
             </div>
+            <Button
+              type="button"
+              variant="outline"
+              aria-label="Export devices with no links documented as CSV"
+              onClick={exportDevicesWithoutDocumentedLinks}
+              disabled={!linksReady || devicesWithoutDocumentedLinks.length === 0}
+            >
+              <Download className="mr-2 h-4 w-4" />Export CSV
+            </Button>
           </>}
         </div>
         <span className="text-xs text-muted-foreground">Rule reviews and topology changes are recorded in the audit log.</span>
@@ -230,14 +281,16 @@ export default function NetworkTopologyPage() {
           <TabsTrigger value="zones">Zones ({zones.length})</TabsTrigger>
           <TabsTrigger value="rules">Firewall rules ({rules.length})</TabsTrigger>
         </TabsList>
-        <TabsContent value="devices"><DataPanel loading={loading} empty={!filteredDevices.length} emptyText={deviceLinkFilter === "no-links-documented" ? "No devices match this search and link filter." : "No network devices found."}>
+        <TabsContent value="devices"><DataPanel loading={loading} empty={!filteredDevices.length} emptyText={linksError && deviceLinkFilter === "no-links-documented" ? "Link status is unavailable; no-links devices cannot be identified." : deviceLinkFilter === "no-links-documented" ? "No devices match this search and link filter." : "No network devices found."}>
           <Table><TableHeader><TableRow><TableHead>Device</TableHead><TableHead>Type</TableHead><TableHead>Management address</TableHead><TableHead>Firmware</TableHead><TableHead>Zone</TableHead><TableHead>Documented connections</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>
             {filteredDevices.map(device => <TableRow key={device.id}>
               <TableCell><div className="font-medium">{device.name}</div><div className="text-xs text-muted-foreground">{device.hostname || device.serialNumber || "No hostname"}</div></TableCell>
               <TableCell>{labelize(device.deviceType)}</TableCell><TableCell>{device.managementIp || "—"}</TableCell><TableCell>{device.firmwareVersion || "—"}</TableCell><TableCell>{device.zoneName || "Unassigned"}</TableCell>
-              <TableCell>{devicesWithDocumentedLinks.has(device.id)
-                ? <Badge variant="secondary">Links documented</Badge>
-                : <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">No links documented</Badge>}</TableCell>
+              <TableCell>{!linksReady
+                ? <span className="text-muted-foreground">{linksError ? "Link status unavailable" : "Loading links…"}</span>
+                : devicesWithDocumentedLinks.has(device.id)
+                  ? <Badge variant="secondary">Links documented</Badge>
+                  : <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">No links documented</Badge>}</TableCell>
               <TableCell><Badge variant={device.status === "active" ? "secondary" : "outline"}>{labelize(device.status)}</Badge></TableCell>
               <TableCell className="text-right">{canManage && <Button size="sm" variant="ghost" onClick={() => openDialog("device", device)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Edit</Button>}</TableCell>
             </TableRow>)}

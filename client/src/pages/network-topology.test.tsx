@@ -2,6 +2,9 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+
 const fixtures = vi.hoisted(() => ({
   zones: [{
     id: "zone-edge",
@@ -80,7 +83,23 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = () => undefined;
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  if (originalCreateObjectURL) Object.defineProperty(URL, "createObjectURL", originalCreateObjectURL);
+  else Reflect.deleteProperty(URL, "createObjectURL");
+  if (originalRevokeObjectURL) Object.defineProperty(URL, "revokeObjectURL", originalRevokeObjectURL);
+  else Reflect.deleteProperty(URL, "revokeObjectURL");
+});
+
+function readBlob(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+}
 
 describe("network topology inventory", () => {
   it("labels missing documented links separately from device operating status", () => {
@@ -114,5 +133,35 @@ describe("network topology inventory", () => {
     await user.type(search, "lobby");
     expect(screen.getByText("No links documented: 1")).toBeTruthy();
     expect(screen.getByRole("row", { name: /Lobby Access Point/ })).toBeTruthy();
+  });
+
+  it("exports only search-matching devices with zone and careful connectivity details", async () => {
+    const user = userEvent.setup();
+    let exportedBlob: Blob | undefined;
+    const createObjectURL = vi.fn((blob: Blob) => {
+      exportedBlob = blob;
+      return "blob:network-devices";
+    });
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    render(<NetworkTopologyPage />);
+    await user.type(screen.getByRole("textbox", { name: "Search network records" }), "lobby");
+    await user.click(screen.getByRole("button", { name: "Export devices with no links documented as CSV" }));
+
+    expect(exportedBlob).toBeInstanceOf(Blob);
+    const csv = await readBlob(exportedBlob!);
+    expect(csv).toContain('"Device name","Device type","Hostname","Management IP"');
+    expect(csv).toContain('"Zone name","Zone code"');
+    expect(csv).toContain('"Lobby Access Point"');
+    expect(csv).toContain('"Edge network","EDGE"');
+    expect(csv).toContain('"No links documented"');
+    expect(csv).toContain('"No topology link is recorded; real-world connectivity is unknown."');
+    expect(csv).not.toContain("Edge Router");
+    expect(anchorClick).toHaveBeenCalledOnce();
+    expect(createObjectURL).toHaveBeenCalledOnce();
+    expect(revokeObjectURL).toHaveBeenCalledOnce();
   });
 });
