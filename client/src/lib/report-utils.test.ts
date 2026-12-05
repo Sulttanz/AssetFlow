@@ -24,6 +24,7 @@ const reportUtils = import("./report-utils");
 describe("change report file generation", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    window.localStorage.clear();
     createPdf.mockClear();
     autoTable.mockClear();
     pdfDocument.setFontSize.mockClear();
@@ -99,6 +100,19 @@ describe("change report file generation", () => {
         Reflect.deleteProperty(window.URL, "revokeObjectURL");
       }
     }
+  });
+
+  it.each([
+    ["malformed JSON", "{not-json"],
+    ["unsupported field keys", JSON.stringify(["changeNumber", "unknownField"])],
+    ["duplicate field keys", JSON.stringify(["title", "title"])],
+    ["empty field list", JSON.stringify([])],
+    ["non-list JSON", JSON.stringify(null)],
+  ])("uses the Excel field preset for %s saved data", async (_label, savedValue) => {
+    const { CHANGE_REPORT_EXPORT_PRESETS, getSavedChangeReportExportFieldKeys } = await reportUtils;
+    window.localStorage.setItem("change-report-export-fields:viewer-1", savedValue);
+
+    expect(getSavedChangeReportExportFieldKeys("viewer-1")).toEqual(CHANGE_REPORT_EXPORT_PRESETS.Excel);
   });
 
   it("creates a PDF with the expected filename, headings, filters, and change values", async () => {
