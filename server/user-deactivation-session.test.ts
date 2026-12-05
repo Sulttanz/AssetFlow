@@ -22,6 +22,7 @@ const authTestState = vi.hoisted(() => ({
   lookupGate: null as null | { username: string; entered: () => void; wait: Promise<void> },
   sessionSaveGate: null as null | { entered: () => void; wait: Promise<void>; saved: () => void },
   lockAcquireError: null as Error | null,
+  lockReleaseError: null as Error | null,
   lockWaitEntered: null as null | (() => void),
   clients: [] as Array<{ query: any; release: any }>,
   advisoryLocks: new Map<string, { locked: boolean; waiters: Array<() => void> }>(),
@@ -156,13 +157,19 @@ vi.mock("./db", () => ({
             return { rows: [{ pg_advisory_lock: true }] };
           }
           if (sql.includes("pg_advisory_unlock(")) {
-            if (!heldLocks.delete(key)) throw new Error(`Connection does not hold lock ${key}`);
+            if (!heldLocks.has(key)) throw new Error(`Connection does not hold lock ${key}`);
+            if (authTestState.lockReleaseError) throw authTestState.lockReleaseError;
+            heldLocks.delete(key);
             authTestState.releaseAdvisoryLock(key);
             return { rows: [{ pg_advisory_unlock: true }] };
           }
           throw new Error(`Unexpected client query: ${sql}`);
         }),
-        release: vi.fn(),
+        release: vi.fn((error?: Error) => {
+          if (!error) return;
+          for (const key of heldLocks) authTestState.releaseAdvisoryLock(key);
+          heldLocks.clear();
+        }),
       };
       authTestState.clients.push(client);
       return client;
@@ -209,7 +216,7 @@ vi.mock("connect-pg-simple", () => ({
     },
 }));
 
-import { hashPassword } from "./auth";
+import { hashPassword, withUserSessionLock } from "./auth";
 import { registerRoutes } from "./routes";
 
 describe("user deactivation session revocation", () => {
@@ -247,6 +254,7 @@ describe("user deactivation session revocation", () => {
     authTestState.auditLogs.length = 0;
     authTestState.advisoryLocks.clear();
     authTestState.lockAcquireError = null;
+    authTestState.lockReleaseError = null;
     authTestState.lookupGate = null;
     authTestState.sessionSaveGate = null;
     authTestState.lockWaitEntered = null;
@@ -740,6 +748,40 @@ describe("user deactivation session revocation", () => {
       ["user-session:target"],
     );
     expect(successfulLockClient.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards an unlock-failed client and allows a later same-account operation", async () => {
+    const unlockError = new Error("Advisory unlock unavailable");
+    const firstOperation = vi.fn(async () => "completed before unlock");
+    authTestState.lockReleaseError = unlockError;
+
+    await expect(withUserSessionLock("target", firstOperation)).rejects.toBe(unlockError);
+    expect(firstOperation).toHaveBeenCalledTimes(1);
+    const discardedClient = authTestState.clients.at(-1)!;
+    expect(discardedClient.query).toHaveBeenCalledWith(
+      "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+      ["user-session:target"],
+    );
+    expect(discardedClient.release).toHaveBeenCalledTimes(1);
+    expect(discardedClient.release).toHaveBeenCalledWith(unlockError);
+    expect(authTestState.advisoryLocks.has("user-session:target")).toBe(false);
+
+    authTestState.lockReleaseError = null;
+    const retryOperation = vi.fn(async () => "retry succeeded");
+    await expect(withUserSessionLock("target", retryOperation)).resolves.toBe("retry succeeded");
+    expect(retryOperation).toHaveBeenCalledTimes(1);
+    const retryClient = authTestState.clients.at(-1)!;
+    expect(retryClient).not.toBe(discardedClient);
+    expect(retryClient.query).toHaveBeenCalledWith(
+      "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+      ["user-session:target"],
+    );
+    expect(retryClient.query).toHaveBeenCalledWith(
+      "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+      ["user-session:target"],
+    );
+    expect(retryClient.release).toHaveBeenCalledTimes(1);
+    expect(authTestState.advisoryLocks.has("user-session:target")).toBe(false);
   });
 
   it("does not persist a sign-in that looked up the account before deactivation", async () => {
