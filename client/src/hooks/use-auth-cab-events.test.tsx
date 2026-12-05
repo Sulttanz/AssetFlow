@@ -1460,6 +1460,74 @@ it("reopens the CAB stream after ITSM is restored without retrying while disable
   expect(screen.getByTestId("cab-pause-state").textContent).toBe("none");
 });
 
+it("restores one CAB stream and refreshes both views in each open tab", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  queryClient.setQueryData(["/api/user"], { id: "alice", isActive: true });
+  let moduleStatusRequestCount = 0;
+  const fetchAccess = vi.fn((url: RequestInfo | URL) => {
+    if (String(url) === "/api/user") {
+      return Promise.resolve(response(200, { id: "alice", isActive: true }));
+    }
+    if (String(url) === "/api/module-settings") {
+      moduleStatusRequestCount += 1;
+      return Promise.resolve(response(200, [{
+        key: "itsm",
+        enabled: moduleStatusRequestCount > 2,
+      }]));
+    }
+    return Promise.resolve(response(200, {}));
+  });
+  vi.stubGlobal("fetch", fetchAccess);
+  const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider><div>Tab one</div></AuthProvider>
+      <AuthProvider><div>Tab two</div></AuthProvider>
+    </QueryClientProvider>,
+  );
+  expect(FakeEventSource.instances).toHaveLength(2);
+
+  const firstCabStream = FakeEventSource.instances[0];
+  const secondCabStream = FakeEventSource.instances[1];
+  firstCabStream.dispatchEvent(new Event("error"));
+  await flushAsyncWork();
+  secondCabStream.dispatchEvent(new Event("error"));
+  await flushAsyncWork();
+  const firstAccessStream = FakeEventSource.instances[2];
+  const secondAccessStream = FakeEventSource.instances[3];
+  expect(firstAccessStream.url).toBe("/api/module-settings/events");
+  expect(secondAccessStream.url).toBe("/api/module-settings/events");
+  expect(firstCabStream.close).toHaveBeenCalledOnce();
+  expect(secondCabStream.close).toHaveBeenCalledOnce();
+
+  act(() => {
+    firstAccessStream.dispatchEvent(new Event("itsm-enabled"));
+    secondAccessStream.dispatchEvent(new Event("itsm-enabled"));
+  });
+  await flushAsyncWork();
+
+  expect(firstAccessStream.close).toHaveBeenCalledOnce();
+  expect(secondAccessStream.close).toHaveBeenCalledOnce();
+  const recoveredCabStreams = FakeEventSource.instances.slice(4);
+  expect(recoveredCabStreams).toHaveLength(2);
+  expect(recoveredCabStreams.map((stream) => stream.url)).toEqual([
+    "/api/changes/events",
+    "/api/changes/events",
+  ]);
+  expect(recoveredCabStreams.every((stream) => !stream.close.mock.calls.length)).toBe(true);
+
+  act(() => {
+    recoveredCabStreams[0].dispatchEvent(new Event("open"));
+    recoveredCabStreams[1].dispatchEvent(new Event("open"));
+  });
+  expect(invalidate.mock.calls.map(([options]) => options?.queryKey)).toEqual([
+    ["/api/changes"],
+    ["/api/alerts"],
+    ["/api/changes"],
+    ["/api/alerts"],
+  ]);
+});
+
 it("distinguishes reconnecting from prolonged access-check failures and clears on stream recovery", async () => {
   vi.useFakeTimers();
   const fetchAccess = vi.fn().mockRejectedValue(new Error("temporary access check failure"));

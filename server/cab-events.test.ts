@@ -549,25 +549,35 @@ describe("CAB stream connection limits", () => {
 
 it("sends ITSM restoration signals only to paused access streams", async () => {
   const cabResponse = response();
-  const accessResponse = response();
+  const firstAccessResponse = response();
+  const secondAccessResponse = response();
   const releaseCab = await subscribe(cabResponse);
-  const accessStream = await subscribeToItsmAccessEvents(
-    accessResponse as unknown as Response,
+  const firstAccessStream = await subscribeToItsmAccessEvents(
+    firstAccessResponse as unknown as Response,
     "paused-user",
-    randomUUID(),
+    "paused-session-one",
   );
-  if (!accessStream) throw new Error("Unexpected access stream limit");
+  const secondAccessStream = await subscribeToItsmAccessEvents(
+    secondAccessResponse as unknown as Response,
+    "paused-user",
+    "paused-session-two",
+  );
+  if (!firstAccessStream || !secondAccessStream) throw new Error("Unexpected access stream limit");
 
   try {
     await publishItsmEnabled();
     expect(cabResponse.write).not.toHaveBeenCalled();
-    expect(accessResponse.write).toHaveBeenCalledWith(accessEvent);
+    expect(firstAccessResponse.write).toHaveBeenCalledWith(accessEvent);
+    expect(secondAccessResponse.write).toHaveBeenCalledWith(accessEvent);
+    expect(firstAccessResponse.write).toHaveBeenCalledOnce();
+    expect(secondAccessResponse.write).toHaveBeenCalledOnce();
     expect(mockDatabase.query).toHaveBeenCalledWith(
       "SELECT pg_notify($1, $2)",
       ["cab_access", expect.any(String)],
     );
   } finally {
     await releaseCab();
-    await accessStream();
+    await firstAccessStream();
+    await secondAccessStream();
   }
 });
