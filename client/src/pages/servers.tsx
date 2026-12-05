@@ -14,6 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
+import { useTablePageSizePreference } from "@/hooks/use-table-page-size-preference";
 import { formatDateDisplay } from "@/lib/date-utils";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { SearchableCombobox } from "@/components/ui/searchable-combobox";
@@ -136,7 +137,10 @@ export default function Servers() {
     const requested = new URLSearchParams(window.location.search).get("status");
     return ["online", "maintenance", "offline", "degraded"].includes(requested ?? "") ? requested! : "all";
   });
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useTablePageSizePreference({
+    userId: user?.id,
+    field: "serverPageSize",
+  });
   const [page, setPage] = useState(1);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<ServerRecord | null>(null);

@@ -4,6 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ConsumablesPage from "./consumables";
 
+vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: { id: "consumables-viewer" } }) }));
+vi.mock("@/hooks/use-table-page-size-preference", () => ({
+  useTablePageSizePreference: () => [20, vi.fn()],
+}));
+
 const location = {
   id: "wh-1", name: "Main Store", code: "MAIN", site: null, storageRoom: null,
   description: null, isActive: true,

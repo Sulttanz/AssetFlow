@@ -2344,6 +2344,13 @@ export class MemStorage implements IStorage {
       twoFactorSecret: user.twoFactorSecret ?? null,
       themePreference: user.themePreference ?? null,
       changeReportPageSize: user.changeReportPageSize ?? null,
+      maintenanceSchedulePageSize: user.maintenanceSchedulePageSize ?? null,
+      maintenanceRecordPageSize: user.maintenanceRecordPageSize ?? null,
+      vendorPageSize: user.vendorPageSize ?? null,
+      applicationPageSize: user.applicationPageSize ?? null,
+      consumablePageSize: user.consumablePageSize ?? null,
+      accessGovernancePageSize: user.accessGovernancePageSize ?? null,
+      serverPageSize: user.serverPageSize ?? null,
     };
     this.users.set(id, newUser);
     return newUser;

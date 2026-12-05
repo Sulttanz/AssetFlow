@@ -33,6 +33,9 @@ vi.mock("@tanstack/react-query", async importOriginal => {
   }), useMutation: () => ({ mutate: vi.fn(), isPending: false }) };
 });
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: { id: "manager" } }) }));
+vi.mock("@/hooks/use-table-page-size-preference", () => ({
+  useTablePageSizePreference: () => [20, vi.fn()],
+}));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 import VendorsPage from "./vendors";
 

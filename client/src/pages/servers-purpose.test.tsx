@@ -37,6 +37,9 @@ vi.mock("@tanstack/react-query", () => ({
   }),
 }));
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: { permissions: ["asset_update"] } }) }));
+vi.mock("@/hooks/use-table-page-size-preference", () => ({
+  useTablePageSizePreference: () => [20, vi.fn()],
+}));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@/components/layout/header", () => ({
   default: ({ title, showAddButton, onAddClick, addButtonText }: any) => (

@@ -1196,6 +1196,18 @@ export const maintenanceRecords = pgTable("maintenance_records", {
 });
 
 // User Management & Authentication Tables
+export const TABLE_PAGE_SIZE_PREFERENCE_FIELDS = [
+  "maintenanceSchedulePageSize",
+  "maintenanceRecordPageSize",
+  "vendorPageSize",
+  "applicationPageSize",
+  "consumablePageSize",
+  "accessGovernancePageSize",
+  "serverPageSize",
+] as const;
+export type TablePageSizePreferenceField = typeof TABLE_PAGE_SIZE_PREFERENCE_FIELDS[number];
+export const TABLE_PAGE_SIZE_OPTIONS = [20, 50] as const;
+
 export const users = pgTable("users", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   username: text("username").notNull().unique(),
@@ -1217,6 +1229,13 @@ export const users = pgTable("users", {
   twoFactorSecret: text("two_factor_secret"),
   themePreference: text("theme_preference"),
   changeReportPageSize: integer("change_report_page_size"),
+  maintenanceSchedulePageSize: integer("maintenance_schedule_page_size"),
+  maintenanceRecordPageSize: integer("maintenance_record_page_size"),
+  vendorPageSize: integer("vendor_page_size"),
+  applicationPageSize: integer("application_page_size"),
+  consumablePageSize: integer("consumable_page_size"),
+  accessGovernancePageSize: integer("access_governance_page_size"),
+  serverPageSize: integer("server_page_size"),
 }, table => [
   uniqueIndex("users_email_normalized_uidx")
     .on(sql`lower(btrim(${table.email}))`)

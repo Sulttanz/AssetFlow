@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
+import { useTablePageSizePreference } from "@/hooks/use-table-page-size-preference";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { formatDateDisplay } from "@/lib/date-utils";
 import { ContractEditor } from "@/components/vendors/contract-editor";
@@ -89,7 +90,10 @@ export default function Vendors() {
   const [contractStatus, setContractStatus] = useState("all");
   const [contractVendor, setContractVendor] = useState("all");
   const [contractType, setContractType] = useState("all");
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useTablePageSizePreference({
+    userId: user?.id,
+    field: "vendorPageSize",
+  });
   const [page, setPage] = useState(1);
   const [vendorEditorOpen, setVendorEditorOpen] = useState(false);
   const [editingVendor, setEditingVendor] = useState<VendorRow | null>(null);

@@ -1,6 +1,7 @@
 import type { Express, RequestHandler } from "express";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
+import { TABLE_PAGE_SIZE_PREFERENCE_FIELDS, TABLE_PAGE_SIZE_OPTIONS, type TablePageSizePreferenceField } from "@shared/schema";
 
 export type SelfProfileFields = {
   firstName: string;
@@ -19,6 +20,13 @@ export type SelfProfileView = SelfProfileFields & {
   roleLabels: string[];
   themePreference: string | null;
   changeReportPageSize: number | null;
+  maintenanceSchedulePageSize: number | null;
+  maintenanceRecordPageSize: number | null;
+  vendorPageSize: number | null;
+  applicationPageSize: number | null;
+  consumablePageSize: number | null;
+  accessGovernancePageSize: number | null;
+  serverPageSize: number | null;
 };
 
 const optionalContact = (maxLength: number) => z.preprocess(
@@ -69,6 +77,11 @@ export type ProfileRouteServices = {
   ) => Promise<SelfProfileView | null>;
   updateChangeReportPageSize: (
     userId: string,
+    pageSize: number,
+  ) => Promise<SelfProfileView | null>;
+  updateTablePageSizePreference: (
+    userId: string,
+    field: TablePageSizePreferenceField,
     pageSize: number,
   ) => Promise<SelfProfileView | null>;
   setPendingEmailVerification?: (
@@ -130,11 +143,21 @@ export function registerProfileRoutes(
   const pageSizePreferenceSchema = z.object({
     changeReportPageSize: z.union([z.literal(25), z.literal(50), z.literal(100)]),
   }).strict();
+  const tablePageSizePreferenceSchema = z.object({
+    key: z.enum(TABLE_PAGE_SIZE_PREFERENCE_FIELDS),
+    value: z.union(TABLE_PAGE_SIZE_OPTIONS.map(option => z.literal(option)) as [
+      z.ZodLiteral<20>,
+      z.ZodLiteral<50>,
+    ]),
+  }).strict();
   const preferencesUpdateSchema = z.object({
     themePreference: themePreferenceSchema.shape.themePreference.optional(),
     changeReportPageSize: pageSizePreferenceSchema.shape.changeReportPageSize.optional(),
+    tablePageSize: tablePageSizePreferenceSchema.optional(),
   }).strict().refine(preferences =>
-    (preferences.themePreference !== undefined) !== (preferences.changeReportPageSize !== undefined),
+    Number(preferences.themePreference !== undefined)
+      + Number(preferences.changeReportPageSize !== undefined)
+      + Number(preferences.tablePageSize !== undefined) === 1,
   );
 
   app.get("/api/profile/preferences", requireAuth, async (req: any, res) => {
@@ -146,6 +169,13 @@ export function registerProfileRoutes(
       return res.json({
         themePreference: profile.themePreference,
         changeReportPageSize: profile.changeReportPageSize,
+        maintenanceSchedulePageSize: profile.maintenanceSchedulePageSize,
+        maintenanceRecordPageSize: profile.maintenanceRecordPageSize,
+        vendorPageSize: profile.vendorPageSize,
+        applicationPageSize: profile.applicationPageSize,
+        consumablePageSize: profile.consumablePageSize,
+        accessGovernancePageSize: profile.accessGovernancePageSize,
+        serverPageSize: profile.serverPageSize,
       });
     } catch (error) {
       console.error("Failed to load user preferences:", error);
@@ -160,7 +190,7 @@ export function registerProfileRoutes(
       const parsed = preferencesUpdateSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({
-          message: "Choose a supported appearance theme or change report page size.",
+          message: "Choose one supported profile preference.",
           errors: parsed.error.issues,
         });
       }
@@ -168,7 +198,13 @@ export function registerProfileRoutes(
       if (!before) return res.status(404).json({ message: "Account not found" });
       const after = parsed.data.themePreference !== undefined
         ? await services.updateThemePreference(userId, parsed.data.themePreference)
-        : await services.updateChangeReportPageSize(userId, parsed.data.changeReportPageSize!);
+        : parsed.data.changeReportPageSize !== undefined
+          ? await services.updateChangeReportPageSize(userId, parsed.data.changeReportPageSize)
+          : await services.updateTablePageSizePreference(
+              userId,
+              parsed.data.tablePageSize!.key,
+              parsed.data.tablePageSize!.value,
+            );
       if (!after) return res.status(404).json({ message: "Account not found" });
       if (parsed.data.themePreference !== undefined) {
         await services.auditThemePreference?.(req, before.themePreference, after.themePreference);
@@ -179,6 +215,13 @@ export function registerProfileRoutes(
       return res.json({
         themePreference: after.themePreference,
         changeReportPageSize: after.changeReportPageSize,
+        maintenanceSchedulePageSize: after.maintenanceSchedulePageSize,
+        maintenanceRecordPageSize: after.maintenanceRecordPageSize,
+        vendorPageSize: after.vendorPageSize,
+        applicationPageSize: after.applicationPageSize,
+        consumablePageSize: after.consumablePageSize,
+        accessGovernancePageSize: after.accessGovernancePageSize,
+        serverPageSize: after.serverPageSize,
       });
     } catch (error) {
       console.error("Failed to save user preferences:", error);

@@ -14,6 +14,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { formatDateDisplay } from "@/lib/date-utils";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
+import { useTablePageSizePreference } from "@/hooks/use-table-page-size-preference";
 import { useLanguage } from "@/hooks/use-language";
 import Header from "@/components/layout/header";
 import { SearchablePicker, type PickerOption } from "@/components/access-governance/searchable-picker";
@@ -215,7 +216,10 @@ export default function AccessGovernance() {
   const [expiryAfter, setExpiryAfter] = useState("");
   const [expiryBefore, setExpiryBefore] = useState("");
   const [search, setSearch] = useState(initialParams.get("search") ?? "");
-  const [pageSize, setPageSize] = useState<PageSize>(20);
+  const [pageSize, setPageSize] = useTablePageSizePreference({
+    userId: user?.id,
+    field: "accessGovernancePageSize",
+  });
   const [page, setPage] = useState(1);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [actionState, setActionState] = useState<ActionState>(null);

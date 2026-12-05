@@ -4,6 +4,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import Maintenance from "./maintenance";
 
+vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: { id: "maintenance-viewer" } }) }));
+vi.mock("@/hooks/use-table-page-size-preference", () => ({
+  useTablePageSizePreference: () => [20, vi.fn()],
+}));
+
 class TestResizeObserver {
   observe() {}
   unobserve() {}

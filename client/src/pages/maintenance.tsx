@@ -1,6 +1,8 @@
 import { toDateInputValue as appInputDate, formatDateDisplay } from "@/lib/date-utils";
 import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
+import { useAuth } from "@/hooks/use-auth";
+import { useTablePageSizePreference } from "@/hooks/use-table-page-size-preference";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@/lib/zod-resolver";
 import { z } from "zod";
@@ -101,6 +103,7 @@ interface MaintenanceRecordOptions {
 }
 
 export default function Maintenance() {
+  const { user } = useAuth();
   const [scheduleCreateOpen, setScheduleCreateOpen] = useState(false);
   const [recordCreateOpen, setRecordCreateOpen] = useState(false);
   const [scheduleEditOpen, setScheduleEditOpen] = useState(false);
@@ -114,9 +117,15 @@ export default function Maintenance() {
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [overdueOnly, setOverdueOnly] = useState(() => new URLSearchParams(window.location.search).get("overdue") === "true");
   const [schedulePage, setSchedulePage] = useState(1);
-  const [schedulePageSize, setSchedulePageSize] = useState(20);
+  const [schedulePageSize, setSchedulePageSize] = useTablePageSizePreference({
+    userId: user?.id,
+    field: "maintenanceSchedulePageSize",
+  });
   const [recordPage, setRecordPage] = useState(1);
-  const [recordPageSize, setRecordPageSize] = useState(20);
+  const [recordPageSize, setRecordPageSize] = useTablePageSizePreference({
+    userId: user?.id,
+    field: "maintenanceRecordPageSize",
+  });
   useEffect(() => {
     setSchedulePage(1);
     setRecordPage(1);

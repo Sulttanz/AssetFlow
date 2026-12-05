@@ -64,6 +64,7 @@
 - [Route import recovery](route-import-recovery.md) — contain page-download failures locally; keep retries bounded and full reloads user-controlled to protect unsaved forms.
 - [Protected reference data](protected-reference-data.md) — protect built-ins without overwriting customer settings; preserve text identities and distinct legacy condition values.
 - [Session lifetime policy](session-lifetime-policy.md) — one active login per account; shared configurable eight-hour idle default and authoritative store expiry.
+- [Independent page-size preferences](table-page-size-preferences.md) — store separately updated table sizes independently to avoid concurrent preference writes overwriting each other.
 - [Disposable test resources](disposable-test-resources.md) — RAM-backed temporary PostgreSQL clusters can starve verification after interrupted runs.
 - [Readiness deadline coverage](readiness-deadline-coverage.md) — health-check timeouts must include waiting for a PostgreSQL connection, not just the query after connection setup.
 - [Asset handover custody](asset-handover-custody.md) — scope recipient receipts to linked employee accounts and retain missing issued accessories in return receipt notes.

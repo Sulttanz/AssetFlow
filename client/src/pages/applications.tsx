@@ -14,6 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
+import { useTablePageSizePreference } from "@/hooks/use-table-page-size-preference";
 import { useModules } from "@/hooks/use-modules";
 import { formatDateDisplay } from "@/lib/date-utils";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -101,7 +102,10 @@ export default function Applications() {
   const [hostingType, setHostingType] = useState("all");
   const [status, setStatus] = useState("all");
   const [criticalOnly, setCriticalOnly] = useState(false);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useTablePageSizePreference({
+    userId: user?.id,
+    field: "applicationPageSize",
+  });
   const [page, setPage] = useState(1);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<ApplicationRecord | null>(null);

@@ -4,7 +4,7 @@ import { ensureDropdownIntegrity } from "./dropdown-integrity";
 import { DropdownProtectionError } from "./dropdown-governance";
 import { ensureBuiltinDropdowns } from "./builtin-dropdowns";
 import { dropdownIdentity, normalizeLookupKey } from "@shared/dropdown-utils";
-import type { DropdownOption } from "@shared/schema";
+import type { DropdownOption, TablePageSizePreferenceField, User as UserRecord } from "@shared/schema";
 import { getRoleDisplayName, getStandardRoleKey, STANDARD_ROLE_DEFINITIONS } from "@shared/role-catalog";
 import { formatDateDisplay, formatExportValue, toDateInputValue, toSpreadsheetDateInput } from "@shared/date-format";
 import { getBlackoutOverlapDates } from "@shared/change-blackout";
@@ -1024,6 +1024,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // USER MANAGEMENT ROUTES
   // --------------------
 
+  const profilePreferences = (user: Pick<UserRecord,
+    | "themePreference"
+    | "changeReportPageSize"
+    | "maintenanceSchedulePageSize"
+    | "maintenanceRecordPageSize"
+    | "vendorPageSize"
+    | "applicationPageSize"
+    | "consumablePageSize"
+    | "accessGovernancePageSize"
+    | "serverPageSize"
+  >) => ({
+    themePreference: user.themePreference ?? null,
+    changeReportPageSize: user.changeReportPageSize ?? null,
+    maintenanceSchedulePageSize: user.maintenanceSchedulePageSize ?? null,
+    maintenanceRecordPageSize: user.maintenanceRecordPageSize ?? null,
+    vendorPageSize: user.vendorPageSize ?? null,
+    applicationPageSize: user.applicationPageSize ?? null,
+    consumablePageSize: user.consumablePageSize ?? null,
+    accessGovernancePageSize: user.accessGovernancePageSize ?? null,
+    serverPageSize: user.serverPageSize ?? null,
+  });
+
   registerProfileRoutes(app, requireAuth, {
     getProfile: async (userId) => {
       const user = await storage.getUser(userId);
@@ -1050,8 +1072,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         department: employee?.department ?? employee?.legacyDepartment ?? "",
         status: user.isActive === false ? "Inactive" : "Active",
         roleLabels: userRoles.map(role => getRoleDisplayName(role.name)),
-        themePreference: user.themePreference ?? null,
-        changeReportPageSize: user.changeReportPageSize ?? null,
+        ...profilePreferences(user),
       };
     },
     updateProfile: async (userId, fields) => {
@@ -1079,8 +1100,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         department: employee?.department ?? employee?.legacyDepartment ?? "",
         status: updated.isActive === false ? "Inactive" : "Active",
         roleLabels: userRoles.map(role => getRoleDisplayName(role.name)),
-        themePreference: updated.themePreference ?? null,
-        changeReportPageSize: updated.changeReportPageSize ?? null,
+        ...profilePreferences(updated),
       };
     },
     updateThemePreference: async (userId, themePreference) => {
@@ -1098,8 +1118,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         department: "",
         status: updated.isActive === false ? "Inactive" : "Active",
         roleLabels: (await storage.getUserRoles(userId)).map(role => getRoleDisplayName(role.name)),
-        themePreference: updated.themePreference ?? null,
-        changeReportPageSize: updated.changeReportPageSize ?? null,
+        ...profilePreferences(updated),
       };
     },
     updateChangeReportPageSize: async (userId, changeReportPageSize) => {
@@ -1117,8 +1136,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
         department: "",
         status: updated.isActive === false ? "Inactive" : "Active",
         roleLabels: (await storage.getUserRoles(userId)).map(role => getRoleDisplayName(role.name)),
-        themePreference: updated.themePreference ?? null,
-        changeReportPageSize: updated.changeReportPageSize ?? null,
+        ...profilePreferences(updated),
+      };
+    },
+    updateTablePageSizePreference: async (userId, field: TablePageSizePreferenceField, pageSize) => {
+      const updated = await storage.updateUser(userId, { [field]: pageSize });
+      if (!updated) return null;
+      return {
+        id: updated.id,
+        username: updated.username,
+        email: updated.email ?? "",
+        pendingEmail: updated.pendingEmail ?? null,
+        firstName: updated.firstName,
+        lastName: updated.lastName,
+        phone: updated.phone ?? null,
+        jobTitle: updated.jobTitle ?? null,
+        department: "",
+        status: updated.isActive === false ? "Inactive" : "Active",
+        roleLabels: (await storage.getUserRoles(userId)).map(role => getRoleDisplayName(role.name)),
+        ...profilePreferences(updated),
       };
     },
     changePassword: async (userId, currentPassword, newPassword, currentSessionId, currentSession) =>

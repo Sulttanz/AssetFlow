@@ -5,6 +5,8 @@ import { AlertTriangle, ArrowLeftRight, ArrowUpDown, Boxes, MapPin, PackagePlus,
 import { formatDateDisplay } from "@/lib/date-utils";
 import { apiRequest, getQueryFn, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/hooks/use-auth";
+import { useTablePageSizePreference } from "@/hooks/use-table-page-size-preference";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -41,13 +43,17 @@ function InventoryDialog({ open, onOpenChange, title, description, children }: {
 }
 
 export default function ConsumablesPage() {
+  const { user } = useAuth();
   const { toast } = useToast();
   const [view, setView] = useState<"inventory" | "locations">("inventory");
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [lowOnly, setLowOnly] = useState(false);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<20 | 50>(20);
+  const [pageSize, setPageSize] = useTablePageSizePreference({
+    userId: user?.id,
+    field: "consumablePageSize",
+  });
   const [itemDialog, setItemDialog] = useState(false);
   const [editing, setEditing] = useState<Consumable | null>(null);
   const [draft, setDraft] = useState<ConsumableDraft>(emptyDraft);

@@ -6,6 +6,7 @@ import {
   registerProfileRoutes,
   type SelfProfileView,
 } from "./profile-routes";
+import { TABLE_PAGE_SIZE_PREFERENCE_FIELDS, type TablePageSizePreferenceField } from "@shared/schema";
 
 const baseProfile: SelfProfileView = {
   id: "user-1",
@@ -21,6 +22,13 @@ const baseProfile: SelfProfileView = {
   roleLabels: ["End User"],
   themePreference: null,
   changeReportPageSize: null,
+  maintenanceSchedulePageSize: null,
+  maintenanceRecordPageSize: null,
+  vendorPageSize: null,
+  applicationPageSize: null,
+  consumablePageSize: null,
+  accessGovernancePageSize: null,
+  serverPageSize: null,
 };
 
 describe("self profile routes", () => {
@@ -111,6 +119,11 @@ describe("self profile routes", () => {
       updateChangeReportPageSize: async (userId, changeReportPageSize) => {
         if (userId !== profile.id) return null;
         profile = { ...profile, changeReportPageSize };
+        return profile;
+      },
+      updateTablePageSizePreference: async (userId, field: TablePageSizePreferenceField, pageSize) => {
+        if (userId !== profile.id) return null;
+        profile = { ...profile, [field]: pageSize };
         return profile;
       },
       changePassword: async (userId, currentPassword, newPassword) => {
@@ -371,7 +384,7 @@ describe("self profile routes", () => {
       body: JSON.stringify({ themePreference: "hybrid-navy" }),
     });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ themePreference: "hybrid-navy", changeReportPageSize: null });
+    expect(await response.json()).toMatchObject({ themePreference: "hybrid-navy", changeReportPageSize: null });
     expect(auditThemePreference).toHaveBeenCalledWith(expect.anything(), null, "hybrid-navy");
 
     const invalid = await request("/api/profile/preferences", {
@@ -390,6 +403,13 @@ describe("self profile routes", () => {
     expect(await savedPageSize.json()).toEqual({
       themePreference: "hybrid-navy",
       changeReportPageSize: 25,
+      maintenanceSchedulePageSize: null,
+      maintenanceRecordPageSize: null,
+      vendorPageSize: null,
+      applicationPageSize: null,
+      consumablePageSize: null,
+      accessGovernancePageSize: null,
+      serverPageSize: null,
     });
     expect(auditChangeReportPageSize).toHaveBeenCalledWith(expect.anything(), null, 25);
     expect(await (await request("/api/profile/preferences", {
@@ -397,6 +417,13 @@ describe("self profile routes", () => {
     })).json()).toEqual({
       themePreference: "hybrid-navy",
       changeReportPageSize: 25,
+      maintenanceSchedulePageSize: null,
+      maintenanceRecordPageSize: null,
+      vendorPageSize: null,
+      applicationPageSize: null,
+      consumablePageSize: null,
+      accessGovernancePageSize: null,
+      serverPageSize: null,
     });
 
     for (const unsupported of [10, 75, 101, "25"]) {
@@ -413,6 +440,56 @@ describe("self profile routes", () => {
       body: JSON.stringify({ themePreference: "daylight", changeReportPageSize: 100 }),
     });
     expect(conflictingPreferences.status).toBe(400);
+  });
+
+  it("stores supported table page sizes per profile field and rejects unsupported values", async () => {
+    const { request } = await startApi();
+    for (const field of TABLE_PAGE_SIZE_PREFERENCE_FIELDS) {
+      const response = await request("/api/profile/preferences", {
+        method: "PATCH",
+        headers: { "x-user-id": "user-1" },
+        body: JSON.stringify({ tablePageSize: { key: field, value: 50 } }),
+      });
+      expect(response.status).toBe(200);
+      expect((await response.json())[field]).toBe(50);
+    }
+
+    const savedPreferences = await (await request("/api/profile/preferences", {
+      headers: { "x-user-id": "user-1" },
+    })).json();
+    expect(savedPreferences).toMatchObject({
+      maintenanceSchedulePageSize: 50,
+      maintenanceRecordPageSize: 50,
+      vendorPageSize: 50,
+      applicationPageSize: 50,
+      consumablePageSize: 50,
+      accessGovernancePageSize: 50,
+      serverPageSize: 50,
+    });
+
+    for (const value of [10, 25, 75, "50"]) {
+      const invalid = await request("/api/profile/preferences", {
+        method: "PATCH",
+        headers: { "x-user-id": "user-1" },
+        body: JSON.stringify({ tablePageSize: { key: "vendorPageSize", value } }),
+      });
+      expect(invalid.status).toBe(400);
+    }
+    const invalidKey = await request("/api/profile/preferences", {
+      method: "PATCH",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({ tablePageSize: { key: "unknownPageSize", value: 50 } }),
+    });
+    expect(invalidKey.status).toBe(400);
+    const multipleFields = await request("/api/profile/preferences", {
+      method: "PATCH",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({
+        changeReportPageSize: 50,
+        tablePageSize: { key: "vendorPageSize", value: 50 },
+      }),
+    });
+    expect(multipleFields.status).toBe(400);
   });
 
   it("allows authenticated personas to use only the signed-in profile endpoints", () => {
