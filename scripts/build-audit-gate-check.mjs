@@ -34,9 +34,15 @@ assert.match(pullRequestTrigger, /^\s{6}-\s*"?package\.json"?\s*$/m, "pull reque
 assert.match(pullRequestTrigger, /^\s{6}-\s*"?package-lock\.json"?\s*$/m, "pull request audit must cover package-lock.json changes");
 assert.match(
   scheduledAudit,
-  /^\s+run: npm run audit:security:all\s*$/m,
-  "dependency audit workflow must invoke the full locked-dependency audit",
+  /^\s+run: npm run --silent audit:security:all -- --json > dependency-audit\.json\s*$/m,
+  "dependency audit workflow must capture JSON from the full locked-dependency audit",
 );
+assert.match(scheduledAudit, /^\s{8}continue-on-error: true\s*$/m, "audit output must still be processed when advisories fail the audit");
+assert.match(scheduledAudit, /^\s{2}security-events:\s*write\s*$/m, "SARIF upload must have permission to publish security alerts");
+assert.match(scheduledAudit, /^\s{8}uses: github\/codeql-action\/upload-sarif@v4\s*$/m, "dependency advisories must upload through GitHub's SARIF action");
+assert.match(scheduledAudit, /^\s{8}if: always\(\) && hashFiles\('dependency-audit\.sarif'\) != ''\s*$/m, "upload must run after audit failure when a report exists");
+assert.match(scheduledAudit, /^\s{10}AUDIT_OUTCOME: \$\{\{ steps\.audit\.outcome \}\}\s*$/m, "workflow must retain the audit outcome after SARIF upload");
+assert.match(scheduledAudit, /echo "::error::Dependency audit failed\./, "workflow must fail with an actionable audit status after uploading advisories");
 
 function getDeploymentCommands(configText) {
   let currentTable = [];

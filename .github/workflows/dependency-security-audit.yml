@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  security-events: write
 
 jobs:
   audit:
@@ -25,4 +26,24 @@ jobs:
           node-version: "20"
           cache: npm
       - name: Audit all locked dependencies
-        run: npm run audit:security:all
+        id: audit
+        continue-on-error: true
+        run: npm run --silent audit:security:all -- --json > dependency-audit.json
+      - name: Convert advisories to SARIF
+        if: always()
+        run: node scripts/npm-audit-to-sarif.mjs dependency-audit.json dependency-audit.sarif
+      - name: Upload dependency advisories
+        if: always() && hashFiles('dependency-audit.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: dependency-audit.sarif
+          category: npm-dependency-audit
+      - name: Preserve audit failure status
+        if: always()
+        env:
+          AUDIT_OUTCOME: ${{ steps.audit.outcome }}
+        run: |
+          if [ "$AUDIT_OUTCOME" = "failure" ]; then
+            echo "::error::Dependency audit failed. Review the audit output and uploaded SARIF findings."
+            exit 1
+          fi
