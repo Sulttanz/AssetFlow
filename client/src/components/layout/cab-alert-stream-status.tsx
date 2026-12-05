@@ -3,10 +3,25 @@ import { useAuth } from "@/hooks/use-auth";
 import { useLanguage } from "@/hooks/use-language";
 
 export default function CabAlertStreamStatus() {
-  const { cabAlertsPaused } = useAuth();
+  const { cabAlertStatus } = useAuth();
   const { t } = useLanguage();
 
-  if (!cabAlertsPaused) return null;
+  if (cabAlertStatus === "none") return null;
+
+  const message = {
+    paused: {
+      title: "CAB alerts are paused",
+      description: "ITSM is disabled. Updates will resume after it is enabled and the CAB alert stream reconnects.",
+    },
+    reconnecting: {
+      title: "CAB alerts are reconnecting",
+      description: "The CAB alert stream has not reconnected yet. Alerts are not live until it reconnects.",
+    },
+    "access-check-unavailable": {
+      title: "CAB alert access could not be verified",
+      description: "We cannot confirm ITSM access right now. CAB alerts may be out of date while access checks retry.",
+    },
+  }[cabAlertStatus];
 
   return (
     <div
@@ -17,9 +32,9 @@ export default function CabAlertStreamStatus() {
     >
       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
       <div>
-        <p className="text-sm font-semibold">{t("CAB alerts are paused")}</p>
+        <p className="text-sm font-semibold">{t(message.title)}</p>
         <p className="mt-1 text-sm">
-          {t("ITSM is disabled. Updates will resume after it is enabled and the CAB alert stream reconnects.")}
+          {t(message.description)}
         </p>
       </div>
     </div>

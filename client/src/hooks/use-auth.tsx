@@ -18,11 +18,12 @@ import { installIdleLogout } from "@/lib/idle-timeout";
 import { DEFAULT_SESSION_IDLE_TIMEOUT_MS } from "@shared/session-policy";
 
 type AuthenticatedUser = UserWithDetails & { sessionIdleTimeoutMs?: number };
+type CabAlertStatus = "none" | "paused" | "reconnecting" | "access-check-unavailable";
 type AuthContextType = {
   user: AuthenticatedUser | null;
   isLoading: boolean;
   error: Error | null;
-  cabAlertsPaused: boolean;
+  cabAlertStatus: CabAlertStatus;
   loginMutation: UseMutationResult<AuthenticatedUser, Error, LoginData>;
   logoutMutation: UseMutationResult<void, Error, void>;
   registerMutation: UseMutationResult<SelectUser, Error, InsertUser>;
@@ -32,12 +33,14 @@ type LoginData = Pick<InsertUser, "username" | "password">;
 
 const ITSM_ACCESS_RECHECK_INTERVAL_MS = 30_000;
 const AUTH_SESSION_RECHECK_INTERVAL_MS = 5 * 60_000;
+const CAB_RECONNECT_NOTICE_DELAY_MS = 5_000;
+const CAB_ACCESS_FAILURE_NOTICE_DELAY_MS = 60_000;
 
 export const AuthContext = createContext<AuthContextType | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { toast } = useToast();
-  const [cabAlertsPaused, setCabAlertsPaused] = useState(false);
+  const [cabAlertStatus, setCabAlertStatus] = useState<CabAlertStatus>("none");
   const {
     data: user,
     error,
@@ -162,7 +165,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!user?.id) {
-      setCabAlertsPaused(false);
+      setCabAlertStatus("none");
       return;
     }
     let disposed = false;
@@ -172,9 +175,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let events: EventSource | null = null;
     let accessEvents: EventSource | null = null;
     let accessRecheckTimer: ReturnType<typeof setTimeout> | undefined;
+    let reconnectNoticeTimer: ReturnType<typeof setTimeout> | undefined;
+    let accessFailureNoticeTimer: ReturnType<typeof setTimeout> | undefined;
+    let accessFailureNoticeVisible = false;
+    let connectionGeneration = 0;
     const refreshCab = () => {
       queryClient.invalidateQueries({ queryKey: ["/api/changes"] });
       queryClient.invalidateQueries({ queryKey: ["/api/alerts"] });
+    };
+
+    const clearReconnectNoticeTimer = () => {
+      if (reconnectNoticeTimer) clearTimeout(reconnectNoticeTimer);
+      reconnectNoticeTimer = undefined;
+    };
+
+    const clearAccessFailureNoticeTimer = () => {
+      if (accessFailureNoticeTimer) clearTimeout(accessFailureNoticeTimer);
+      accessFailureNoticeTimer = undefined;
+      const wasVisible = accessFailureNoticeVisible;
+      accessFailureNoticeVisible = false;
+      return wasVisible;
+    };
+
+    const clearRecoveryNoticeTimers = () => {
+      clearReconnectNoticeTimer();
+      clearAccessFailureNoticeTimer();
+    };
+
+    const scheduleReconnectNotice = () => {
+      if (disposed || reconnectNoticeTimer) return;
+      reconnectNoticeTimer = setTimeout(() => {
+        reconnectNoticeTimer = undefined;
+        if (!disposed && !itsmDisabled && !accessFailureNoticeVisible) {
+          setCabAlertStatus("reconnecting");
+        }
+      }, CAB_RECONNECT_NOTICE_DELAY_MS);
+    };
+
+    const scheduleAccessFailureNotice = () => {
+      if (disposed || accessFailureNoticeTimer) return;
+      accessFailureNoticeTimer = setTimeout(() => {
+        accessFailureNoticeTimer = undefined;
+        if (!disposed) {
+          accessFailureNoticeVisible = true;
+          setCabAlertStatus("access-check-unavailable");
+        }
+      }, CAB_ACCESS_FAILURE_NOTICE_DELAY_MS);
     };
 
     const fetchCurrentUser = async () => {
@@ -205,7 +251,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
 
     function handleEventsOpen() {
-      if (!itsmDisabled) setCabAlertsPaused(false);
+      connectionGeneration += 1;
+      clearRecoveryNoticeTimers();
+      if (!itsmDisabled) setCabAlertStatus("none");
       refreshCab();
     }
 
@@ -251,6 +299,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (disposed || !itsmDisabled) return;
         const itsmModule = modules.find((module) => module.key === "itsm");
         if (!itsmModule?.enabled) {
+          clearRecoveryNoticeTimers();
+          setCabAlertStatus("paused");
           scheduleAccessRecheck();
           startAccessEvents();
           return;
@@ -262,17 +312,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (disposed || !itsmDisabled) return;
         if (!currentUser || !currentUser.isActive || currentUser.id !== user.id) {
           itsmDisabled = false;
-          setCabAlertsPaused(false);
+          clearRecoveryNoticeTimers();
+          setCabAlertStatus("none");
           closeAccessEvents();
           return;
         }
 
         itsmDisabled = false;
+        clearReconnectNoticeTimer();
+        clearAccessFailureNoticeTimer();
+        setCabAlertStatus("reconnecting");
         closeAccessEvents();
         startEvents();
       } catch {
         // Keep checking at a low frequency if the access endpoint is temporarily
         // unavailable; do not leave EventSource reconnecting while ITSM is off.
+        scheduleAccessFailureNotice();
         scheduleAccessRecheck();
       } finally {
         checkingAccess = false;
@@ -287,6 +342,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const reconcileAccess = async (source: EventSource) => {
       if (checkingAccess || disposed || source !== events) return;
+      const generation = connectionGeneration;
       checkingAccess = true;
       try {
         // The normal auth query is cached for five minutes; a failed stream needs
@@ -294,7 +350,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const currentUser = await fetchCurrentUser();
         if (disposed || source !== events) return;
         if (!currentUser || !currentUser.isActive || currentUser.id !== user.id) {
-          setCabAlertsPaused(false);
+          clearRecoveryNoticeTimers();
+          setCabAlertStatus("none");
           closeEvents();
           return;
         }
@@ -302,27 +359,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           queryKey: ["/api/module-settings"],
           staleTime: 0,
         });
+        if (disposed || source !== events || generation !== connectionGeneration) return;
+        const wasAccessFailureVisible = clearAccessFailureNoticeTimer();
         if (
           !disposed &&
           source === events &&
           modules.some((module) => module.key === "itsm" && !module.enabled)
         ) {
           itsmDisabled = true;
-          setCabAlertsPaused(true);
+          clearRecoveryNoticeTimers();
+          setCabAlertStatus("paused");
           closeEvents();
           scheduleAccessRecheck();
           startAccessEvents();
+        } else if (!disposed && source === events && wasAccessFailureVisible) {
+          clearReconnectNoticeTimer();
+          setCabAlertStatus("reconnecting");
         }
       } catch {
         // A failed access check can be a network outage; keep EventSource's
         // automatic reconnect so an authorized user recovers when it clears.
+        if (!disposed && source === events && generation === connectionGeneration) {
+          scheduleAccessFailureNotice();
+        }
       } finally {
         checkingAccess = false;
       }
     };
 
     function handleError() {
-      if (events) void reconcileAccess(events);
+      if (events) {
+        scheduleReconnectNotice();
+        void reconcileAccess(events);
+      }
     }
 
     function startEvents() {
@@ -338,7 +407,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     startEvents();
     return () => {
       disposed = true;
-      setCabAlertsPaused(false);
+      clearRecoveryNoticeTimers();
+      setCabAlertStatus("none");
       if (accessRecheckTimer) clearTimeout(accessRecheckTimer);
       closeEvents();
       closeAccessEvents();
@@ -445,7 +515,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user: user ?? null,
         isLoading,
         error,
-        cabAlertsPaused,
+        cabAlertStatus,
         loginMutation,
         logoutMutation,
         registerMutation,
