@@ -6,7 +6,7 @@
   "license": "MIT",
   "scripts": {
     "dev": "NODE_ENV=development tsx server/index.ts",
-    "test": "npm run test:vitest-workers && npm run test:full-vitest-skip-audit && node scripts/run-full-vitest.mjs",
+    "test": "npm run test:vitest-workers && npm run test:full-vitest-skip-audit && npm run test:dependency-overrides && node scripts/run-full-vitest.mjs",
     "test:vitest-workers": "node --test scripts/vitest-workers.test.mjs",
     "test:full-vitest-skip-audit": "node --test scripts/run-full-vitest-skip-audit.test.mjs",
     "test:seed-comprehensive": "RUN_COMPREHENSIVE_SEED_TESTS=1 node scripts/run-full-vitest.mjs server/comprehensive-sample-data.test.ts",
@@ -18,6 +18,7 @@
     "migrate:backup-evidence": "tsx scripts/migrate-backup-evidence.ts",
     "test:build-audit-gate": "node scripts/build-audit-gate-check.mjs && node --test scripts/check-production-bundle.test.mjs scripts/npm-audit-to-sarif.test.mjs",
     "test:dependency-security-validation": "node --test scripts/dependency-security-validation.test.mjs",
+    "test:dependency-overrides": "node --test scripts/check-dependency-overrides.test.mjs",
     "test:production-bundle": "node --test scripts/check-production-bundle.test.mjs",
     "test:production-startup": "npm run build && node scripts/test-production-startup.mjs",
     "check:production-bundle": "node scripts/check-production-bundle.mjs",

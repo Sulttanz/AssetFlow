@@ -151,7 +151,7 @@ it("disables self-approval with a bilingual tooltip unless policy explicitly all
   expect(approve.disabled).toBe(true);
   const tooltipTrigger = screen.getByLabelText("يجب أن يعتمد مسؤول آخر الطلبات التي قدمتها.");
   await user.hover(tooltipTrigger);
-  expect(await screen.findByText("يجب أن يعتمد مسؤول آخر الطلبات التي قدمتها.")).toBeTruthy();
+  expect((await screen.findByRole("tooltip")).textContent).toBe("يجب أن يعتمد مسؤول آخر الطلبات التي قدمتها.");
   expect(screen.getByTestId("access-governance-page").getAttribute("dir")).toBe("rtl");
   client.clear();
 });

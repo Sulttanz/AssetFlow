@@ -45,7 +45,7 @@ describe("Enterprise sidebar navigation", () => {
     state.user = { ...state.user!, employeeId: "employee-1" };
     render(<Sidebar />);
     expect(screen.getAllByTestId(/^section-toggle-/).map(element => element.textContent)).toEqual([
-      "Overview", "Employee Support", "My Assets", "Asset Management", "CMDB & Infrastructure",
+      "Overview", "Employee Support", "My Assets", "Asset Management", "Identity & Access", "CMDB & Infrastructure",
       "Organization", "Vendors Management", "Financial", "Project Management", "Operations", "IT Service Management", "Risk Management & Compliance",
       "Analytics & Reports", "Tools", "Administration", "System",
     ]);

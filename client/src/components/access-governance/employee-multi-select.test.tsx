@@ -43,7 +43,7 @@ describe("EmployeeMultiSelect", () => {
     );
 
     await user.click(screen.getByRole("combobox", { name: "Choose employees" }));
-    const search = screen.getByRole("textbox", { name: "Search employees" });
+    const search = screen.getByRole("combobox", { name: "Search employees" });
     await user.type(search, "maha@example.test");
     expect(screen.getByRole("option", { name: /Maha Test/ })).toBeTruthy();
     expect(screen.queryByRole("option", { name: /Employee1 Test/ })).toBeNull();
@@ -83,7 +83,7 @@ describe("EmployeeMultiSelect", () => {
     expect(screen.getAllByRole("option")).toHaveLength(50);
     expect(screen.getByText("Showing the first 50 matches. Keep typing to narrow the list.")).toBeTruthy();
 
-    await user.type(screen.getByRole("textbox", { name: "Search employees" }), "EMP-0026");
+    await user.type(screen.getByRole("combobox", { name: "Search employees" }), "EMP-0026");
     expect(screen.getByRole("option", { name: /Employee26 Test/ }).getAttribute("data-disabled")).toBe("true");
     await user.keyboard("{ArrowDown}{Enter}");
     expect(onChange).not.toHaveBeenCalled();
