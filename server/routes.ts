@@ -12225,10 +12225,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const getChangeImpactSummaries = async (changeIds: string[]) => {
     const uniqueChangeIds = Array.from(new Set(changeIds));
     const summaries = new Map(uniqueChangeIds.map(id => [id, { services: [] as string[], assets: [] as string[] }]));
-    if (!uniqueChangeIds.length || !await isFeatureEnabled("cmdb")) return summaries;
-    const assetManagementEnabled = await isFeatureEnabled("asset_management");
+    if (!uniqueChangeIds.length) return summaries;
+    const [cmdbEnabled, assetManagementEnabled] = await Promise.all([
+      isFeatureEnabled("cmdb"), isFeatureEnabled("asset_management"),
+    ]);
+    if (!cmdbEnabled && !assetManagementEnabled) return summaries;
     const [ciRows, assetRows] = await Promise.all([
-      db.select({
+      cmdbEnabled ? db.select({
         changeId: changeCiLinks.changeRequestId,
         applicationId: changeCiLinks.applicationId,
         serverId: changeCiLinks.serverId,
@@ -12237,7 +12240,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }).from(changeCiLinks)
         .leftJoin(cmdbApplications, eq(cmdbApplications.id, changeCiLinks.applicationId))
         .leftJoin(servers, eq(servers.id, changeCiLinks.serverId))
-        .where(inArray(changeCiLinks.changeRequestId, uniqueChangeIds)),
+        .where(inArray(changeCiLinks.changeRequestId, uniqueChangeIds)) : Promise.resolve([]),
       assetManagementEnabled ? db.select({
         changeId: changeAssetLinks.changeRequestId,
         assetId: changeAssetLinks.assetId,
@@ -12291,9 +12294,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
     }
-    const directlyLinkedAssets = assetRows.length
-      ? assetRows.map(row => ({ changeId: row.changeId, assetId: row.assetId }))
-      : [];
+    const directlyLinkedAssets = assetRows.map(row => ({ changeId: row.changeId, assetId: row.assetId }));
     const targetedAssetIds = Array.from(new Set(directlyLinkedAssets.map(row => row.assetId)));
     if (targetedAssetIds.length) {
       const relationships = await db.select().from(assetRelationships)
@@ -12336,10 +12337,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
   };
 
   const getChangeImpactAnalysis = async (changeId: string, executor: any = db) => {
-    if (!await isFeatureEnabled("cmdb")) {
+    const [cmdbEnabled, assetManagementEnabled] = await Promise.all([
+      isFeatureEnabled("cmdb"), isFeatureEnabled("asset_management"),
+    ]);
+    if (!cmdbEnabled && !assetManagementEnabled) {
       return { selectedApplicationIds: [], selectedServerIds: [], selectedAssetIds: [], applications: [], servers: [], assets: [], affectedOwners: [] };
     }
-    const employeeDirectoryEnabled = await isFeatureEnabled("asset_management");
+    const employeeDirectoryEnabled = assetManagementEnabled;
     const applicationFields = {
       id: cmdbApplications.id,
       name: cmdbApplications.name,
@@ -12385,13 +12389,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       applicationsHostedOnTargetServers,
       selectedAssetLinks,
     ] = await Promise.all([
-      executor.select(applicationFields).from(changeCiLinks)
+      cmdbEnabled ? executor.select(applicationFields).from(changeCiLinks)
         .innerJoin(cmdbApplications, eq(cmdbApplications.id, changeCiLinks.applicationId))
-        .where(eq(changeCiLinks.changeRequestId, changeId)),
-      executor.select(serverFields).from(changeCiLinks)
+        .where(eq(changeCiLinks.changeRequestId, changeId)) : Promise.resolve([]),
+      cmdbEnabled ? executor.select(serverFields).from(changeCiLinks)
         .innerJoin(servers, eq(servers.id, changeCiLinks.serverId))
-        .where(eq(changeCiLinks.changeRequestId, changeId)),
-      executor.select({
+        .where(eq(changeCiLinks.changeRequestId, changeId)) : Promise.resolve([]),
+      cmdbEnabled ? executor.select({
         ...serverFields,
         targetApplicationId: cmdbApplications.id,
         targetApplicationName: cmdbApplications.name,
@@ -12399,8 +12403,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .innerJoin(applicationServerLinks, eq(applicationServerLinks.applicationId, changeCiLinks.applicationId))
         .innerJoin(servers, eq(servers.id, applicationServerLinks.serverId))
         .innerJoin(cmdbApplications, eq(cmdbApplications.id, changeCiLinks.applicationId))
-        .where(eq(changeCiLinks.changeRequestId, changeId)),
-      executor.select({
+        .where(eq(changeCiLinks.changeRequestId, changeId)) : Promise.resolve([]),
+      cmdbEnabled ? executor.select({
         ...applicationFields,
         targetServerId: servers.id,
         targetServerHostname: servers.hostname,
@@ -12408,8 +12412,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .innerJoin(applicationServerLinks, eq(applicationServerLinks.serverId, changeCiLinks.serverId))
         .innerJoin(cmdbApplications, eq(cmdbApplications.id, applicationServerLinks.applicationId))
         .innerJoin(servers, eq(servers.id, changeCiLinks.serverId))
-        .where(eq(changeCiLinks.changeRequestId, changeId)),
-      employeeDirectoryEnabled ? executor.select({
+        .where(eq(changeCiLinks.changeRequestId, changeId)) : Promise.resolve([]),
+      assetManagementEnabled ? executor.select({
         id: assets.id,
         name: assets.name,
         assetTag: assets.assetTag,

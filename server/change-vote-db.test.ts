@@ -306,6 +306,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     });
     const permissions = vi.spyOn(storage, "getUserPermissions")
       .mockResolvedValue(["system_admin", "change_manage", "risk_manage", "reports_view"]);
+    const disabledModules = new Set<string>();
+    const moduleSettings = vi.spyOn(storage, "getModuleSetting").mockImplementation(async moduleKey =>
+      disabledModules.has(moduleKey) ? { moduleKey, enabled: false } as any : undefined,
+    );
     const request = async (path: string, method = "GET", body?: unknown) => {
       const response = await fetch(`${baseUrl}${path}`, {
         method, headers: { "content-type": "application/json", "x-test-user": userId },
@@ -355,8 +359,66 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         title: "Linked exposure", category: "Service Delivery & ITSM", changeId: saved.id,
         likelihood: 2, impact: 3,
       });
+      let persistedCiLinks: unknown[] = [];
+      let persistedAssetLinks: unknown[] = [];
+      const assertLinksPersisted = async () => {
+        expect(await db.select().from(changeCiLinks).where(eq(changeCiLinks.changeRequestId, saved.id))).toEqual(persistedCiLinks);
+        expect(await db.select().from(changeAssetLinks).where(eq(changeAssetLinks.changeRequestId, saved.id))).toEqual(persistedAssetLinks);
+      };
+      const assertLinkedChangeSummary = async (expected: { services: string[]; assets: string[] }) => {
+        const tracker = await request("/api/changes?page=1&pageSize=100");
+        const report = await request("/api/reports/changes?page=1&pageSize=100");
+        const riskRows = await request("/api/risks");
+        const linkedRisk = riskRows.find((row: any) => row.changeId === saved.id);
+        expect(tracker.changes.find((row: any) => row.id === saved.id)?.impactSummary).toEqual(expected);
+        expect(report.changes.find((row: any) => row.id === saved.id)?.impactSummary).toEqual(expected);
+        expect(linkedRisk?.change.impactSummary).toEqual(expected);
+        expect((await request(`/api/risks/${linkedRisk.id}`)).change.impactSummary).toEqual(expected);
+      };
       await check();
       await request(`/api/changes/${saved.id}`, "PUT", { title: "Edited impact", ...targets });
+      await check();
+      persistedCiLinks = await db.select().from(changeCiLinks).where(eq(changeCiLinks.changeRequestId, saved.id));
+      persistedAssetLinks = await db.select().from(changeAssetLinks).where(eq(changeAssetLinks.changeRequestId, saved.id));
+      disabledModules.add("cmdb");
+      const cmdbDisabled = await request(`/api/changes/${saved.id}`);
+      expect(cmdbDisabled.impactAnalysis).toMatchObject({
+        selectedApplicationIds: [], selectedServerIds: [], selectedAssetIds: [assetId],
+        applications: [], servers: [],
+      });
+      expect(cmdbDisabled.impactAnalysis.assets.map((asset: any) => asset.id).sort()).toEqual([assetId, relatedAssetId].sort());
+      await assertLinkedChangeSummary({
+        services: [],
+        assets: ["IMP-01 — Impact Router", "IMP-02 — Impact Switch"],
+      });
+      await assertLinksPersisted();
+
+      disabledModules.delete("cmdb");
+      disabledModules.add("asset_management");
+      const assetsDisabled = await request(`/api/changes/${saved.id}`);
+      expect(assetsDisabled.impactAnalysis).toMatchObject({
+        selectedApplicationIds: [applicationId], selectedServerIds: [serverId], selectedAssetIds: [],
+        assets: [],
+      });
+      expect(assetsDisabled.impactAnalysis.applications.map((application: any) => application.id))
+        .toEqual(expect.arrayContaining([applicationId, hostedApplicationId]));
+      expect(assetsDisabled.impactAnalysis.servers.map((server: any) => server.id))
+        .toEqual(expect.arrayContaining([serverId, hostingServerId]));
+      await assertLinkedChangeSummary({
+        services: ["Impact Payroll", "Impact Reporting"],
+        assets: ["impact-direct-server", "impact-hosting-server"],
+      });
+      await assertLinksPersisted();
+
+      disabledModules.add("cmdb");
+      const bothDisabled = await request(`/api/changes/${saved.id}`);
+      expect(bothDisabled.impactAnalysis).toMatchObject({
+        selectedApplicationIds: [], selectedServerIds: [], selectedAssetIds: [],
+        applications: [], servers: [], assets: [],
+      });
+      await assertLinkedChangeSummary({ services: [], assets: [] });
+      await assertLinksPersisted();
+      disabledModules.clear();
       await check();
       await request(`/api/changes/${saved.id}`, "PUT", {
         targetApplicationIds: [], targetServerIds: [], targetAssetIds: [],
@@ -371,6 +433,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       await check();
     } finally {
       permissions.mockRestore();
+      moduleSettings.mockRestore();
     }
   });
 

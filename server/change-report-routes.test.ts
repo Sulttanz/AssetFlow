@@ -58,7 +58,7 @@ describe("change report and KPI endpoints", () => {
     store.getPermissions.mockResolvedValue([]);
     store.getRolesWithDetails.mockResolvedValue([]);
     store.getModuleSetting.mockImplementation(async (moduleKey: string) =>
-      moduleKey === "cmdb" ? { moduleKey, enabled: false } : undefined,
+      ["cmdb", "asset_management"].includes(moduleKey) ? { moduleKey, enabled: false } : undefined,
     );
     const app = express();
     app.use(express.json());
@@ -80,7 +80,7 @@ describe("change report and KPI endpoints", () => {
     store.getPermissions.mockResolvedValue([]);
     store.getRolesWithDetails.mockResolvedValue([]);
     store.getModuleSetting.mockImplementation(async (moduleKey: string) =>
-      moduleKey === "cmdb" ? { moduleKey, enabled: false } : undefined,
+      ["cmdb", "asset_management"].includes(moduleKey) ? { moduleKey, enabled: false } : undefined,
     );
     store.getTickets.mockResolvedValue([]);
     store.getAssets.mockResolvedValue([]);
