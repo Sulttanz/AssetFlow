@@ -1094,7 +1094,7 @@ describe("development SQL migration sync against PostgreSQL", () => {
       const migrationSql = [
         "-- replit: concurrent-index",
         "CREATE INDEX IF NOT EXISTS change_approvals_change_original_approver_idx",
-        `  ON ${schemaName}.change_approvals (change_id, lower(original_approver_id::text))`,
+        `  ON ${schemaName}.change_approvals (change_id, lower(original_approver_id))`,
         "  WHERE original_approver_id IS NOT NULL;",
       ].join("\n");
       const migrationChecksum = createHash("sha256").update(migrationSql).digest("hex");
@@ -1180,6 +1180,16 @@ describe("development SQL migration sync against PostgreSQL", () => {
           [schemaName],
         );
         expect(interruptedIndex?.indisvalid).toBe(false);
+        const { rows: [deparsedExpression] } = await observerClient.query(
+          `SELECT pg_get_indexdef(index_info.indexrelid, 2, true) AS key_definition
+           FROM pg_index AS index_info
+           JOIN pg_class AS index_class ON index_class.oid = index_info.indexrelid
+           JOIN pg_namespace AS index_namespace ON index_namespace.oid = index_class.relnamespace
+           WHERE index_namespace.nspname = $1
+             AND index_class.relname = 'change_approvals_change_original_approver_idx'`,
+          [schemaName],
+        );
+        expect(deparsedExpression?.key_definition).toMatch(/::text/i);
         const { rows: [unrecordedMigration] } = await observerClient.query(
           `SELECT migration_name
            FROM "${schemaName}".sql_migrations
@@ -1195,8 +1205,8 @@ describe("development SQL migration sync against PostgreSQL", () => {
         try {
           const mismatchedDefinitions = [
             migrationSql.replace(
-              "lower(original_approver_id::text)",
-              "lower(change_id::text)",
+              "lower(original_approver_id)",
+              "lower(change_id)",
             ),
             migrationSql.replace(
               "WHERE original_approver_id IS NOT NULL",

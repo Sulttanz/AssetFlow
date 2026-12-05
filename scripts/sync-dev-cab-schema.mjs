@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -213,6 +213,60 @@ function getConcurrentIndexMigration(sql, name) {
   };
 }
 
+function indexExpressionsMatch(actualKeys, actualPredicate, expected) {
+  return actualKeys?.length === expected.keys.length &&
+    actualKeys.every((key, index) =>
+      normalizeSqlExpression(key) === normalizeSqlExpression(expected.keys[index])) &&
+    (actualPredicate == null
+      ? expected.predicate == null
+      : expected.predicate != null &&
+        normalizeSqlExpression(actualPredicate) === normalizeSqlExpression(expected.predicate));
+}
+
+async function getPostgresCanonicalIndexExpressions(client, existing, definition) {
+  const suffix = randomUUID().replaceAll("-", "");
+  const tempTable = `cab_retry_target_${suffix}`;
+  const tempIndex = `cab_retry_index_${suffix}`;
+  const sourceTable =
+    `${quoteIdentifier(existing.schema_name)}.${quoteIdentifier(existing.table_name)}`;
+
+  // Let PostgreSQL resolve casts, operators, and function overloads against
+  // the real column types. The temporary table has no rows, and rollback
+  // removes both temporary objects without touching the source table.
+  await client.query("BEGIN");
+  try {
+    await client.query(
+      `CREATE TEMP TABLE ${quoteIdentifier(tempTable)} ON COMMIT DROP ` +
+      `AS SELECT * FROM ${sourceTable} WITH NO DATA`,
+    );
+    const predicateSql = definition.predicate ? ` WHERE ${definition.predicate}` : "";
+    await client.query(
+      `CREATE INDEX ${quoteIdentifier(tempIndex)} ON ${quoteIdentifier(tempTable)} ` +
+      `(${definition.keys.join(", ")})${predicateSql}`,
+    );
+    const { rows: [canonical] } = await client.query(`
+      SELECT ARRAY(
+        SELECT pg_get_indexdef(index_info.indexrelid, key.ordinal_position, true)
+        FROM pg_index AS index_info
+        CROSS JOIN LATERAL generate_series(1, index_info.indnkeyatts) AS key(ordinal_position)
+        WHERE index_info.indexrelid = index_class.oid
+        ORDER BY key.ordinal_position
+      )::text[] AS key_definitions,
+      pg_get_expr(index_info.indpred, index_info.indrelid, true) AS predicate
+      FROM pg_class AS index_class
+      JOIN pg_index AS index_info ON index_info.indexrelid = index_class.oid
+      WHERE index_class.relnamespace = pg_my_temp_schema()
+        AND index_class.relname = $1
+    `, [tempIndex]);
+    if (!canonical) {
+      throw new Error("PostgreSQL did not return the temporary index definition.");
+    }
+    return { keys: canonical.key_definitions, predicate: canonical.predicate };
+  } finally {
+    await client.query("ROLLBACK").catch(() => {});
+  }
+}
+
 async function prepareConcurrentIndexRetry(client, definition) {
   const { rows: [existing] } = await client.query(`
     SELECT table_namespace.nspname AS schema_name,
@@ -242,19 +296,27 @@ async function prepareConcurrentIndexRetry(client, definition) {
 
   if (!existing || existing.relkind == null) return true;
 
-  const matchesDefinition =
+  const matchesIndexShape =
     existing.relkind === "i" &&
     existing.table_name === definition.tableName &&
     existing.indisunique === false &&
     existing.has_no_included_columns === true &&
-    existing.access_method === "btree" &&
-    existing.key_definitions?.length === definition.keys.length &&
-    existing.key_definitions.every((key, index) =>
-      normalizeSqlExpression(key) === normalizeSqlExpression(definition.keys[index])) &&
-    (existing.predicate == null
-      ? definition.predicate == null
-      : definition.predicate != null &&
-        normalizeSqlExpression(existing.predicate) === normalizeSqlExpression(definition.predicate));
+    existing.access_method === "btree";
+  let expressionsMatch = matchesIndexShape &&
+    indexExpressionsMatch(existing.key_definitions, existing.predicate, definition);
+  if (matchesIndexShape && !expressionsMatch) {
+    const canonicalExpected = await getPostgresCanonicalIndexExpressions(
+      client,
+      existing,
+      definition,
+    );
+    expressionsMatch = indexExpressionsMatch(
+      existing.key_definitions,
+      existing.predicate,
+      canonicalExpected,
+    );
+  }
+  const matchesDefinition = matchesIndexShape && expressionsMatch;
   if (!matchesDefinition) {
     const relationKind = {
       r: "table",
