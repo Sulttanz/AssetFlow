@@ -61,6 +61,32 @@ function renderMap(search = "") {
   );
 }
 
+function smallOutlierTopology() {
+  const gateway = { ...devices[0], id: "gateway-1", name: "Core Gateway", hostname: "core-gateway" };
+  const leaves = Array.from({ length: 4 }, (_, index) => ({
+    ...devices[2],
+    id: `leaf-${index + 1}`,
+    name: `Leaf ${index + 1}`,
+    hostname: `leaf-${index + 1}`,
+  }));
+  const isolated = [
+    { ...devices[2], id: "isolated-1", name: "Isolated One", hostname: "isolated-1" },
+    { ...devices[2], id: "isolated-2", name: "Isolated Two", hostname: "isolated-2" },
+  ];
+  const registeredLinks = leaves.map((leaf, index) => ({
+    ...links[0],
+    id: `gateway-link-${index + 1}`,
+    sourceDeviceId: gateway.id,
+    targetDeviceId: leaf.id,
+    sourceName: gateway.name,
+    sourceHostname: gateway.hostname,
+    targetName: leaf.name,
+    targetHostname: leaf.hostname,
+    sourceInterface: `ge-0/0/${index + 1}`,
+  }));
+  return { devices: [gateway, ...leaves, ...isolated], links: registeredLinks };
+}
+
 afterEach(cleanup);
 
 describe("network topology map", () => {
@@ -186,6 +212,108 @@ describe("network topology map", () => {
     expect(screen.getByText("HIGH LINKS · 8")).toBeTruthy();
     expect(screen.getByText("Higher documented connections: 1")).toBeTruthy();
     expect(screen.getByText(/not traffic analysis and does not establish a bottleneck/)).toBeTruthy();
+  });
+
+  it("counts a self-link once for the device", () => {
+    const selfLinkedDevice = { ...devices[0], id: "self-linked", name: "Self-linked Node" };
+    const selfLink = {
+      ...links[0],
+      id: "self-link",
+      sourceDeviceId: selfLinkedDevice.id,
+      targetDeviceId: selfLinkedDevice.id,
+      sourceName: selfLinkedDevice.name,
+      targetName: selfLinkedDevice.name,
+    };
+    render(
+      <NetworkTopologyMap
+        zones={zones}
+        devices={[selfLinkedDevice]}
+        links={[selfLink]}
+        search=""
+        onSearchChange={vi.fn()}
+        selectedDeviceId={selfLinkedDevice.id}
+        onSelectDevice={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("1", { selector: "dd" })).toBeTruthy();
+    expect(screen.getByText("Higher documented connections: 0")).toBeTruthy();
+  });
+
+  it("classifies a single high outlier correctly with small and zero-link baselines", () => {
+    const topology = smallOutlierTopology();
+    render(
+      <NetworkTopologyMap
+        zones={zones}
+        devices={topology.devices}
+        links={topology.links}
+        search=""
+        onSearchChange={vi.fn()}
+        selectedDeviceId={null}
+        onSelectDevice={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("No links documented: 2")).toBeTruthy();
+    expect(screen.getByText("Higher documented connections: 1")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Core Gateway.*4 documented connections.*above the relative registered-connection threshold/ })).toBeTruthy();
+  });
+
+  it("does not flag devices tied at a small documented-link baseline", () => {
+    const tiedDevices = ["pair-a", "pair-b", "pair-c", "pair-d", "isolated"]
+      .map(id => ({ ...devices[2], id, name: id === "isolated" ? "Isolated" : `Pair ${id}` }));
+    const tiedLinks = [
+      { ...links[0], id: "pair-link-ab", sourceDeviceId: "pair-a", targetDeviceId: "pair-b" },
+      { ...links[0], id: "pair-link-cd", sourceDeviceId: "pair-c", targetDeviceId: "pair-d" },
+    ];
+    render(
+      <NetworkTopologyMap
+        zones={zones}
+        devices={tiedDevices}
+        links={tiedLinks}
+        search=""
+        onSearchChange={vi.fn()}
+        selectedDeviceId={null}
+        onSelectDevice={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("No links documented: 1")).toBeTruthy();
+    expect(screen.getByText("Higher documented connections: 0")).toBeTruthy();
+    expect(screen.queryByText(/HIGH LINKS/)).toBeNull();
+  });
+
+  it("keeps the whole-register baseline while search updates the visible high count", () => {
+    const topology = smallOutlierTopology();
+    const { rerender } = render(
+      <NetworkTopologyMap
+        zones={zones}
+        devices={topology.devices}
+        links={topology.links}
+        search="gateway"
+        onSearchChange={vi.fn()}
+        selectedDeviceId={null}
+        onSelectDevice={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Higher documented connections: 1")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Core Gateway.*4 documented connections.*above the relative registered-connection threshold/ })).toBeTruthy();
+
+    rerender(
+      <NetworkTopologyMap
+        zones={zones}
+        devices={topology.devices}
+        links={topology.links}
+        search="isolated"
+        onSearchChange={vi.fn()}
+        selectedDeviceId={null}
+        onSelectDevice={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Higher documented connections: 0")).toBeTruthy();
+    expect(screen.getByText("No links documented: 2")).toBeTruthy();
   });
 
   it("supports selecting devices by keyboard and exposes recorded details", () => {
