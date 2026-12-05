@@ -13497,6 +13497,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const approval = await storage.createChangeApproval({ changeId: req.params.id, approverId, decision: "pending" });
+      // Audit writes are best-effort: once the assignment is persisted, keep its
+      // success response and notify CAB subscribers. A retry is rejected as a duplicate.
       await logAudit(user.id, "CREATE", "change_approvals", approval.id,
         `CAB approver ${approverId} on change ${req.params.id}`,
         null, { changeId: approval.changeId, approverId: approval.approverId, decision: approval.decision }, req);

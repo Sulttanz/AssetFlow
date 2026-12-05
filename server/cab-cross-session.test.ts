@@ -770,6 +770,61 @@ describe("CAB route notifications across signed-in sessions", () => {
     expect(notify.mock.calls.some(([sql]) => String(sql).includes("pg_notify"))).toBe(false);
   });
 
+  it("keeps a saved assignment successful after audit failure and makes retries duplicate-safe", async () => {
+    const manager = await login("manager");
+    const alice = await login("alice");
+    const aliceStream = await openStream(alice);
+    const auditErrorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    notify.mockClear();
+    store.createAuditLog.mockRejectedValueOnce(new Error("simulated CAB audit write failure"));
+
+    try {
+      const response = await request(
+        `/api/changes/${change.id}/approvals`,
+        manager,
+        "POST",
+        { approverId: "alice" },
+      );
+
+      expect(response.status).toBe(201);
+      expect(await response.json()).toMatchObject({
+        id: "approval-1",
+        changeId: change.id,
+        approverId: "alice",
+        decision: "pending",
+      });
+      expect(approvals).toHaveLength(1);
+      expect(store.createAuditLog).toHaveBeenCalledTimes(1);
+      expect(auditErrorLog).toHaveBeenCalledWith(
+        "Failed to create audit log:",
+        expect.objectContaining({ message: "simulated CAB audit write failure" }),
+      );
+
+      await aliceStream.next();
+      expect(aliceStream.count).toBe(1);
+      const retryResponse = await request(
+        `/api/changes/${change.id}/approvals`,
+        manager,
+        "POST",
+        { approverId: "alice" },
+      );
+      expect(retryResponse.status).toBe(409);
+      expect(await retryResponse.json()).toEqual({
+        message: "This CAB member is already assigned to the change.",
+        code: "CAB_APPROVER_DUPLICATE",
+      });
+      expect(approvals).toHaveLength(1);
+      expect(store.createChangeApproval).toHaveBeenCalledTimes(2);
+      expect(store.createAuditLog).toHaveBeenCalledTimes(1);
+      expect(notify.mock.calls.filter(([sql]) => String(sql).includes("pg_notify"))).toHaveLength(1);
+      expect(aliceStream.count).toBe(1);
+    } finally {
+      aliceStream.abort();
+      await aliceStream.closed;
+      await vi.waitFor(() => expect(cabLeases).toHaveLength(0));
+    }
+  });
+
   it("returns one duplicate conflict when concurrent assignments hit the database uniqueness fallback", async () => {
     const manager = await login("manager");
     const secondManager = await login("bob");
