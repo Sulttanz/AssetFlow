@@ -25,6 +25,7 @@ let neonWebSocketProxy;
 const STALLED_DATABASE_HEALTH_BOUND_MS = 7_000;
 // Exceed the default 10-connection PostgreSQL pool to exercise queued probes.
 const CONCURRENT_HEALTH_CHECK_COUNT = 12;
+const REPEATED_STALLED_PROBE_BURST_COUNT = 3;
 
 function testEnvironment(extra = {}) {
   const env = {};
@@ -284,6 +285,33 @@ async function assertUnavailableConcurrentlyWithin(port, timeoutMs) {
   );
 }
 
+async function assertRepeatedUnavailableBurstsStayBounded(port, timeoutMs) {
+  for (let burst = 1; burst <= REPEATED_STALLED_PROBE_BURST_COUNT; burst += 1) {
+    const checks = assertUnavailableConcurrentlyWithin(port, timeoutMs);
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const stateResponse = await fetch(`http://127.0.0.1:${port}/api/health/test/probe-state`);
+    const state = await stateResponse.json().catch(() => null);
+    assert.equal(stateResponse.status, 200, `Could not inspect readiness probe state during burst ${burst}.`);
+    assert.ok(
+      state?.pendingReadinessProbes <= 1,
+      `Burst ${burst} queued ${state?.pendingReadinessProbes} readiness database probes instead of sharing one.`,
+    );
+    assert.ok(
+      state?.waitingPoolRequests <= 1,
+      `Burst ${burst} queued ${state?.waitingPoolRequests} database pool requests instead of sharing one.`,
+    );
+    assert.ok(
+      state?.pendingReadinessProbes === 1 || state?.waitingPoolRequests === 1,
+      `Burst ${burst} did not leave a stalled readiness probe pending.`,
+    );
+    await checks;
+  }
+  console.log(
+    `${REPEATED_STALLED_PROBE_BURST_COUNT} repeated bursts of ${CONCURRENT_HEALTH_CHECK_COUNT} health checks kept pending readiness database work bounded during the stalled database query.`,
+  );
+}
+
 async function stopApp() {
   if (!appProcess || appExit) return;
   const exited = new Promise(resolve => appProcess.once("exit", (code, signal) => {
@@ -376,7 +404,7 @@ try {
   await waitForHealthStatus(assignedPort, 200, "ok", 90_000, "startup", true);
   postgresProxy.setStalled(true);
   try {
-    await assertUnavailableConcurrentlyWithin(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
+    await assertRepeatedUnavailableBurstsStayBounded(assignedPort, STALLED_DATABASE_HEALTH_BOUND_MS);
   } finally {
     postgresProxy.setStalled(false);
   }
@@ -438,7 +466,7 @@ try {
     neonWebSocketProxy.setStalled(false);
   }
   await waitForHealthStatus(assignedPort, 200, "ok", 30_000, "Neon WebSocket setup recovery");
-  console.log(`Production health smoke test passed: ${CONCURRENT_HEALTH_CHECK_COUNT} concurrent health requests returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during PostgreSQL connection stalls and Neon WebSocket setup stalls, health recovered after each condition was removed, and health also recovered after a full database outage on assigned PORT=${assignedPort}.`);
+  console.log(`Production health smoke test passed: ${CONCURRENT_HEALTH_CHECK_COUNT} concurrent health requests returned unavailable within ${STALLED_DATABASE_HEALTH_BOUND_MS / 1_000}s during PostgreSQL connection stalls and Neon WebSocket setup stalls, repeated stalled-query bursts kept readiness pool work bounded, health recovered after each condition was removed, and health also recovered after a full database outage on assigned PORT=${assignedPort}.`);
 } finally {
   await stopApp();
   try {

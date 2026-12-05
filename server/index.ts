@@ -62,6 +62,26 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
 
 const app = express();
 const HEALTH_CHECK_TIMEOUT_MS = 5_000;
+let readinessProbe: Promise<void> | undefined;
+let pendingReadinessProbeCount = 0;
+
+function getReadinessProbe(pool: { query: (query: { text: string; query_timeout: number }) => Promise<unknown> }) {
+  if (!readinessProbe) {
+    const probe = Promise.resolve()
+      .then(() => {
+        pendingReadinessProbeCount += 1;
+        return pool.query({ text: "SELECT 1", query_timeout: HEALTH_CHECK_TIMEOUT_MS });
+      })
+      .then(() => undefined)
+      .finally(() => {
+        pendingReadinessProbeCount -= 1;
+        if (readinessProbe === probe) readinessProbe = undefined;
+      });
+    readinessProbe = probe;
+  }
+  return readinessProbe;
+}
+
 app.use(securityHeaders);
 app.use("/api/report-exports/xlsx", express.json({ limit: "10mb" }));
 app.use(express.json());
@@ -109,6 +129,13 @@ if (process.env.READINESS_POOL_SATURATION_TEST === "1") {
     }
     res.json({ status: "released", connections: released });
   });
+  app.get("/api/health/test/probe-state", async (_req, res) => {
+    const { pool } = await import("./db");
+    res.json({
+      pendingReadinessProbes: pendingReadinessProbeCount,
+      waitingPoolRequests: pool.waitingCount,
+    });
+  });
 }
 app.use("/api", apiSecurityMiddleware());
 app.use("/api/data-migrations", dataMigrationRateLimit);
@@ -120,9 +147,8 @@ app.get("/api/health", async (_req, res) => {
     const { pool } = await import("./db");
     let timeout: NodeJS.Timeout | undefined;
     try {
-      const readinessQuery = { text: "SELECT 1", query_timeout: HEALTH_CHECK_TIMEOUT_MS };
       await Promise.race([
-        pool.query(readinessQuery),
+        getReadinessProbe(pool),
         new Promise<never>((_resolve, reject) => {
           timeout = setTimeout(() => reject(new Error("Health check deadline exceeded")), HEALTH_CHECK_TIMEOUT_MS);
         }),
