@@ -13578,8 +13578,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         userAgent: req.get("user-agent") || null,
       });
       if (!removed) return res.status(409).json({ message: "This CAB approval was already voted on or removed" });
-      await publishCabChange();
-      res.json({ success: true });
+      try {
+        await publishCabChange();
+      } catch (notificationError) {
+        // The removal and audit event have already committed. A failed
+        // notification must not make the manager retry a completed removal.
+        console.error("CAB approver was removed, but its update notification failed:", notificationError);
+      }
+      return res.json({ success: true });
     } catch (error) {
       console.error("Failed to remove approval:", error);
       if ((error as { code?: string })?.code === "CAB_AUDIT_UNAVAILABLE") {

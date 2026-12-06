@@ -816,6 +816,46 @@ describe("CAB route notifications across signed-in sessions", () => {
     expect(notify.mock.calls.some(([sql]) => String(sql).includes("pg_notify"))).toBe(false);
   });
 
+  it("reports success when the CAB notification fails after removal commits", async () => {
+    const manager = await login("manager");
+    const assignment: Approval = {
+      id: "approval-notification-failure",
+      changeId: change.id,
+      approverId: "alice",
+      originalApproverId: "alice",
+      decision: "pending",
+      removedAt: null,
+      removedById: null,
+      decidedAt: null,
+    };
+    approvals.push(assignment);
+    const publishSpy = vi.spyOn(await import("./cab-events"), "publishCabChange")
+      .mockRejectedValueOnce(new Error("simulated CAB notification failure"));
+    const notificationErrorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const response = await request(
+        `/api/changes/${change.id}/approvals/${assignment.id}`,
+        manager,
+        "DELETE",
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ success: true });
+      expect(assignment.removedAt).toBeInstanceOf(Date);
+      expect(assignment.removedById).toBe("manager");
+      expect(assignment.approverId).toBeNull();
+      expect(publishSpy).toHaveBeenCalledTimes(1);
+      expect(notificationErrorLog).toHaveBeenCalledWith(
+        "CAB approver was removed, but its update notification failed:",
+        expect.any(Error),
+      );
+    } finally {
+      publishSpy.mockRestore();
+      notificationErrorLog.mockRestore();
+    }
+  });
+
   it("keeps a saved assignment successful after audit failure and makes retries duplicate-safe", async () => {
     const manager = await login("manager");
     const alice = await login("alice");
