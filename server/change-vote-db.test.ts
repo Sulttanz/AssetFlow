@@ -6060,6 +6060,65 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("keeps a shared change submitted until the second reviewer votes after reactivation", async () => {
+    const approverIds = [randomUUID(), randomUUID()];
+    const changeId = randomUUID();
+    const approvalIds = [randomUUID(), randomUUID()];
+    await db.insert(users).values(approverIds.map((id, index) => ({
+      id, username: `shared-reactivated-${id}`, email: `${id}@example.invalid`,
+      password: "test-only", firstName: "CAB", lastName: `Approver ${index + 1}`,
+    })));
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Shared reactivated CAB review",
+      status: "submitted", cabRequired: true,
+    });
+    await db.insert(changeApprovals).values(approverIds.map((approverId, index) => ({
+      id: approvalIds[index], changeId, approverId, originalApproverId: approverId,
+      approverLabel: `CAB Approver ${index + 1}`, decision: "pending",
+    })));
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions")
+      .mockResolvedValue(["change_approve", "ticket_view_all"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const castVote = (index: number) => fetch(
+      `${baseUrl}/api/changes/${changeId}/approvals/${approvalIds[index]}`,
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": approverIds[index] },
+        body: JSON.stringify({ decision: "approved", comments: `Reviewer ${index + 1} approved` }),
+      },
+    );
+
+    try {
+      expect((await storage.updateUser(approverIds[0], { isActive: false }))?.isActive).toBe(false);
+      expect((await castVote(0)).status).toBe(409);
+      expect((await storage.updateUser(approverIds[0], { isActive: true }))?.isActive).toBe(true);
+
+      const firstVote = await castVote(0);
+      expect(firstVote.status).toBe(200);
+      expect(await firstVote.json()).toMatchObject({
+        id: approvalIds[0], decision: "approved", comments: "Reviewer 1 approved",
+      });
+      const [changeAfterFirstVote] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(changeAfterFirstVote).toMatchObject({ status: "submitted", approvedAt: null });
+      const [secondPendingVote] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalIds[1]));
+      expect(secondPendingVote).toMatchObject({
+        approverId: approverIds[1], decision: "pending", comments: null, decidedAt: null, removedAt: null,
+      });
+
+      const secondVote = await castVote(1);
+      expect(secondVote.status).toBe(200);
+      expect(await secondVote.json()).toMatchObject({
+        id: approvalIds[1], decision: "approved", comments: "Reviewer 2 approved",
+      });
+      const [changeAfterBothVotes] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(changeAfterBothVotes.status).toBe("approved");
+      expect(changeAfterBothVotes.approvedAt).toBeInstanceOf(Date);
+    } finally {
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+  });
+
   it("allows a reactivated approver to vote without changing other pending assignments", async () => {
     const approverId = randomUUID();
     const changeIds = [randomUUID(), randomUUID()];
