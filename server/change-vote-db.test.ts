@@ -5816,6 +5816,57 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("rolls back role removal when a database reference blocks account deletion", async () => {
+    const userId = randomUUID();
+    const roleId = randomUUID();
+    const blockerTable = `account_deletion_blocker_${randomUUID().replaceAll("-", "")}`;
+    const qualifiedBlockerTable = `"${schema}"."${blockerTable}"`;
+    let blockerCreated = false;
+
+    await db.insert(users).values({
+      id: userId,
+      username: `delete-atomic-${userId}`,
+      email: `${userId}@example.invalid`,
+      password: "test-only",
+      firstName: "Atomic",
+      lastName: "Delete",
+    });
+    await db.insert(roles).values({
+      id: roleId,
+      name: `delete-atomic-${roleId}`,
+      description: "Temporary role for account deletion test",
+      isSystemRole: false,
+    });
+    await db.insert(userRoles).values({ userId, roleId });
+
+    try {
+      await setupPool.query(`
+        CREATE TABLE ${qualifiedBlockerTable} (
+          user_id varchar NOT NULL REFERENCES "${schema}"."users"("id")
+        )
+      `);
+      blockerCreated = true;
+      await setupPool.query(`INSERT INTO ${qualifiedBlockerTable} (user_id) VALUES ($1)`, [userId]);
+
+      await expect(storage.deleteUser(userId)).rejects.toThrow();
+      expect(await db.select().from(users).where(eq(users.id, userId))).toHaveLength(1);
+      expect(await db.select().from(userRoles).where(eq(userRoles.userId, userId))).toMatchObject([
+        { userId, roleId },
+      ]);
+
+      await setupPool.query(`DROP TABLE ${qualifiedBlockerTable}`);
+      blockerCreated = false;
+      expect(await storage.deleteUser(userId)).toBe(true);
+      expect(await db.select().from(users).where(eq(users.id, userId))).toHaveLength(0);
+      expect(await db.select().from(userRoles).where(eq(userRoles.userId, userId))).toHaveLength(0);
+    } finally {
+      if (blockerCreated) await setupPool.query(`DROP TABLE IF EXISTS ${qualifiedBlockerTable}`);
+      await db.delete(userRoles).where(eq(userRoles.userId, userId));
+      await db.delete(users).where(eq(users.id, userId));
+      await db.delete(roles).where(eq(roles.id, roleId));
+    }
+  });
+
   it("does not commit a CAB vote after PostgreSQL commits account deletion first", async () => {
     const approverId = randomUUID();
     const changeId = randomUUID();

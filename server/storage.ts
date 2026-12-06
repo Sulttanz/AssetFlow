@@ -2376,6 +2376,7 @@ export class MemStorage implements IStorage {
   }
 
   async deleteUser(id: string): Promise<boolean> {
+    if (!this.users.has(id)) return false;
     // Remove user roles first
     const userRoleIds = Array.from(this.userRoles.values())
       .filter(ur => ur.userId === id)
@@ -3690,11 +3691,14 @@ export class DatabaseStorage implements IStorage {
   }
 
   async deleteUser(id: string): Promise<boolean> {
-    // Remove user roles first
-    await db.delete(userRoles).where(eq(userRoles.userId, id));
-    
-    const result = await db.delete(users).where(eq(users.id, id));
-    return result.rowCount !== null && result.rowCount > 0;
+    return db.transaction(async tx => {
+      // Keep the account and its role assignments together if another
+      // restrictive reference prevents the account from being deleted.
+      await tx.delete(userRoles).where(eq(userRoles.userId, id));
+
+      const result = await tx.delete(users).where(eq(users.id, id));
+      return result.rowCount !== null && result.rowCount > 0;
+    });
   }
 
   // Role Management Methods
