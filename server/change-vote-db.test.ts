@@ -9708,6 +9708,152 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("keeps pending CAB reads on the saved review after an escalation rollback and retry", async () => {
+    const managerId = randomUUID();
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    const triggerName = `fail_pending_cab_escalation_${randomUUID().replaceAll("-", "")}`;
+    const functionName = `${triggerName}_fn`;
+    await db.insert(users).values([
+      {
+        id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Manager",
+      },
+      {
+        id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Approver",
+      },
+    ]);
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Pending review after escalation retry",
+      type: "standard", risk: "low", status: "submitted", cabRequired: true,
+      cabReviewVersion: 1,
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId, changeId, approverId, originalApproverId: approverId,
+      approverLabel: "CAB Approver", decision: "pending", reviewVersion: 1,
+    });
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const readApproverState = async () => {
+      const [pendingResponse, alertResponse] = await Promise.all([
+        fetch(`${baseUrl}/api/changes/pending-votes`, { headers: { "x-test-user": approverId } }),
+        fetch(`${baseUrl}/api/alerts`, { headers: { "x-test-user": approverId } }),
+      ]);
+      expect(pendingResponse.status).toBe(200);
+      expect(alertResponse.status).toBe(200);
+      const pendingChanges = await pendingResponse.json();
+      const alerts = await alertResponse.json();
+      const pendingChange = pendingChanges.find((change: any) => change.id === changeId);
+      const cabAlerts = alerts.filter((alert: any) => alert.type === "cab" && alert.changeId === changeId);
+      return {
+        pendingReview: pendingChange ? {
+          reviewVersion: pendingChange.cabReviewVersion,
+          approvals: pendingChange.approvals.map((approval: any) => ({
+            id: approval.id,
+            decision: approval.decision,
+            reviewVersion: approval.reviewVersion,
+          })),
+        } : null,
+        alerts: cabAlerts.map((alert: any) => ({
+          changeId: alert.changeId,
+          title: alert.title,
+          link: alert.link,
+        })),
+      };
+    };
+    const escalate = () => fetch(`${baseUrl}/api/changes/${changeId}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-test-user": managerId },
+      body: JSON.stringify({ risk: "high" }),
+    });
+
+    try {
+      const beforeFailure = await readApproverState();
+      expect(beforeFailure).toEqual({
+        pendingReview: {
+          reviewVersion: 1,
+          approvals: [{ id: approvalId, decision: "pending", reviewVersion: 1 }],
+        },
+        alerts: [{
+          changeId,
+          title: `CAB Vote Pending: TEST-${changeId}`,
+          link: `/changes?approval=${encodeURIComponent(changeId)}`,
+        }],
+      });
+
+      await setupPool.query(`
+        CREATE FUNCTION "${schema}"."${functionName}"() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        DECLARE
+          reset_approvals integer;
+        BEGIN
+          IF NEW.id = '${changeId}' AND NEW.risk = 'high' THEN
+            SELECT COUNT(*)::int INTO reset_approvals
+            FROM "${schema}".change_approvals
+            WHERE change_id = '${changeId}'
+              AND removed_at IS NULL
+              AND decision = 'pending'
+              AND review_version = 2;
+            IF reset_approvals <> 1 THEN
+              RAISE EXCEPTION 'fixture did not reach the pending review reset';
+            END IF;
+            RAISE EXCEPTION 'fixture escalation transaction failure';
+          END IF;
+          RETURN NEW;
+        END
+        $$
+      `);
+      await setupPool.query(`
+        CREATE TRIGGER "${triggerName}"
+        BEFORE UPDATE OF risk ON "${schema}".changes
+        FOR EACH ROW EXECUTE FUNCTION "${schema}"."${functionName}"()
+      `);
+
+      const failedResponse = await escalate();
+      expect(failedResponse.status).toBe(500);
+      expect(await readApproverState()).toEqual(beforeFailure);
+
+      await setupPool.query(`DROP TRIGGER "${triggerName}" ON "${schema}".changes`);
+      const retryResponse = await escalate();
+      expect(retryResponse.status).toBe(200);
+      expect(await retryResponse.json()).toMatchObject({
+        risk: "high", status: "submitted", cabRequired: true,
+        cabReviewVersion: 2, cabReviewReset: true,
+      });
+
+      const afterRetry = await readApproverState();
+      expect(afterRetry).toEqual({
+        pendingReview: {
+          reviewVersion: 2,
+          approvals: [{ id: approvalId, decision: "pending", reviewVersion: 2 }],
+        },
+        alerts: [{
+          changeId,
+          title: `CAB Vote Pending: TEST-${changeId}`,
+          link: `/changes?approval=${encodeURIComponent(changeId)}`,
+        }],
+      });
+      expect(afterRetry.alerts).toHaveLength(1);
+
+      const detailResponse = await fetch(`${baseUrl}/api/changes/${changeId}`, {
+        headers: { "x-test-user": approverId },
+      });
+      expect(detailResponse.status).toBe(200);
+      expect(await detailResponse.json()).toMatchObject({
+        id: changeId, risk: "high", cabReviewVersion: 2,
+        approvals: [expect.objectContaining({ id: approvalId, reviewVersion: 2, decision: "pending" })],
+      });
+    } finally {
+      await setupPool.query(`DROP TRIGGER IF EXISTS "${triggerName}" ON "${schema}".changes`);
+      await setupPool.query(`DROP FUNCTION IF EXISTS "${schema}"."${functionName}"()`);
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+  }, 15_000);
+
   it("keeps chained CAB reviews independent after a later rejection", async () => {
     const managerId = randomUUID();
     const approverIds = [randomUUID(), randomUUID()];
