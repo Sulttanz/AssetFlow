@@ -10,6 +10,10 @@ import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import ExcelJS from "exceljs";
 import * as s from "@shared/schema";
+import {
+  DEFAULT_PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS,
+  PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS_SETTING_KEY,
+} from "@shared/project-management";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" && process.env.VITEST_NATIVE_PG === "1";
@@ -378,13 +382,13 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
         await db.delete(s.projects).where(eq(s.projects.id, id));
       }
     });
-    const seed = async () => {
+    const seed = async (reviewDate = "2031-01-31") => {
       const id = randomUUID();
       await db.insert(s.projects).values({ id, name: `Reminder fixture ${id}`, title: "Reminder fixture" });
       fixtureProjects.push(id);
       await db.insert(s.projectTeamMembers).values({ projectId: id, userId: member });
       const [risk] = await db.insert(s.projectRisks).values({
-        projectId: id, title: "Review cutover", ownerId: member, reviewDate: "2031-01-31", probability: 3, impact: 3,
+        projectId: id, title: "Review cutover", ownerId: member, reviewDate, probability: 3, impact: 3,
       }).returning();
       return { projectId: id, risk };
     };
@@ -410,6 +414,61 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
       expect(await reminders(projectId, manager)).toEqual([]);
       expect(await reminders(projectId, admin)).toEqual([]);
       expect(await reminders(projectId, other)).toEqual([]);
+    });
+
+    it("uses the configured lead time consistently for owner alerts and the shared review queue", async () => {
+      const queueNow = new Date();
+      queueNow.setUTCHours(12, 0, 0, 0);
+      const reviewDateIn = (days: number) => {
+        const date = new Date(queueNow);
+        date.setUTCDate(date.getUTCDate() + days);
+        return date.toISOString().slice(0, 10);
+      };
+      const { projectId, risk } = await seed(reviewDateIn(7));
+      const settingKey = PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS_SETTING_KEY;
+      const previousSetting = await storage.getSystemSetting(settingKey);
+      const setLeadDays = async (days: number) => db.insert(s.systemSettings).values({
+        key: settingKey,
+        value: String(days),
+        description: "Project risk review reminder lead time",
+        category: "project_management",
+      }).onConflictDoUpdate({
+        target: s.systemSettings.key,
+        set: { value: String(days) },
+      });
+      const queue = async () => {
+        const response = await request("/api/projects/risk-reviews/queue?filter=all", "GET", undefined, member);
+        expect(response.status).toBe(200);
+        return response.json() as Promise<{
+          reminderLeadDays: number;
+          reviews: { id: string; projectId: string }[];
+        }>;
+      };
+
+      try {
+        expect(await reminders(projectId, member, queueNow)).toHaveLength(1);
+        const defaultQueue = await queue();
+        expect(defaultQueue.reminderLeadDays).toBe(DEFAULT_PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS);
+        expect(defaultQueue.reviews.some(review => review.id === risk.id)).toBe(true);
+
+        await setLeadDays(6);
+        expect(await reminders(projectId, member, queueNow)).toEqual([]);
+        const shorterQueue = await queue();
+        expect(shorterQueue.reminderLeadDays).toBe(6);
+        expect(shorterQueue.reviews.some(review => review.id === risk.id)).toBe(false);
+
+        await db.update(s.projectRisks).set({ reviewDate: reviewDateIn(6) }).where(eq(s.projectRisks.id, risk.id));
+        expect(await reminders(projectId, member, queueNow)).toHaveLength(1);
+        const dueWithinLeadTime = await queue();
+        expect(dueWithinLeadTime.reminderLeadDays).toBe(6);
+        expect(dueWithinLeadTime.reviews.some(review => review.id === risk.id)).toBe(true);
+      } finally {
+        if (previousSetting) {
+          await db.update(s.systemSettings).set({ value: previousSetting.value }).where(eq(s.systemSettings.key, settingKey));
+        } else {
+          await db.delete(s.systemSettings).where(eq(s.systemSettings.key, settingKey));
+        }
+      }
     });
 
     it("immediately reconciles resolved risks, review changes, reassignment and account deactivation", async () => {

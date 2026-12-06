@@ -22,6 +22,9 @@ import {
 } from "@shared/schema";
 import {
   PROJECT_CHANGE_STATUSES,
+  DEFAULT_PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS,
+  PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS_SETTING_KEY,
+  parseProjectRiskReviewReminderLeadDays,
   projectChangeInputSchema,
   projectChangeStatusSchema,
   projectChangeUpdateSchema,
@@ -138,10 +141,19 @@ async function accessibleProjectIds(userId: string, globalViewer: boolean) {
   return rows.map(project => project.id);
 }
 
-function riskReviewWindow(now: Date) {
+function riskReviewWindow(now: Date, leadDays = DEFAULT_PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS) {
   const through = new Date(now);
-  through.setUTCDate(through.getUTCDate() + 30);
-  return { todayDate: now.toISOString().slice(0, 10), dueSoonThrough: through.toISOString().slice(0, 10) };
+  through.setUTCDate(through.getUTCDate() + leadDays);
+  return {
+    todayDate: now.toISOString().slice(0, 10),
+    dueSoonThrough: through.toISOString().slice(0, 10),
+    reminderLeadDays: leadDays,
+  };
+}
+
+async function configuredRiskReviewWindow(now: Date) {
+  const setting = await storage.getSystemSetting(PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS_SETTING_KEY);
+  return riskReviewWindow(now, parseProjectRiskReviewReminderLeadDays(setting?.value));
 }
 
 // Like pending CAB alerts, derive reminders from live state rather than storing
@@ -151,7 +163,7 @@ export async function getProjectRiskReviewAlerts(userId: string, now = new Date(
   if (!isPersonaApiAllowed(rights.roles.map(role => role.name), rights.permissions, "/projects", "GET")) return [];
   const projectIds = await accessibleProjectIds(userId, rights.globalViewer);
   if (!projectIds.length) return [];
-  const { todayDate, dueSoonThrough } = riskReviewWindow(now);
+  const { todayDate, dueSoonThrough } = await configuredRiskReviewWindow(now);
   const risks = await db.select({
     id: projectRisks.id,
     projectId: projectRisks.projectId,
@@ -291,9 +303,8 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
       const query = z.object({ filter: z.enum(["all", "due-soon", "overdue"]).default("all") }).parse(req.query);
       const rights = await access(userId);
       const projectIds = await accessibleProjectIds(userId, rights.globalViewer);
-      if (!projectIds.length) return res.json({ dueSoonCount: 0, overdueCount: 0, reviews: [] });
-
-      const { todayDate, dueSoonThrough } = riskReviewWindow(new Date());
+      const { todayDate, dueSoonThrough, reminderLeadDays } = await configuredRiskReviewWindow(new Date());
+      if (!projectIds.length) return res.json({ dueSoonCount: 0, overdueCount: 0, reviews: [], reminderLeadDays });
       const dueRisks = await db.select({
         ...getTableColumns(projectRisks),
         projectTitle: projects.title,
@@ -314,7 +325,7 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
         query.filter === "all" ||
         (query.filter === "overdue" ? risk.reviewDate! < todayDate : risk.reviewDate! >= todayDate),
       );
-      res.json({ dueSoonCount, overdueCount, reviews });
+      res.json({ dueSoonCount, overdueCount, reviews, reminderLeadDays });
     } catch (error) { sendError(error, res); }
   });
 

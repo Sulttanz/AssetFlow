@@ -72,6 +72,7 @@ const risk = {
 const queueReviews = {
   dueSoonCount: 1,
   overdueCount: 1,
+  reminderLeadDays: 30,
   reviews: [{
     id: "review-risk-1",
     projectId: "project-2",
@@ -109,7 +110,15 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.startsWith("/api/projects/risk-reviews/queue")) {
-      return response(url.includes("filter=overdue") ? { ...queueReviews, reviews: [] } : queueReviews);
+      if (url.includes("filter=overdue")) return response({ ...queueReviews, reviews: [] });
+      if (url.includes("filter=due-soon")) return response({
+        ...queueReviews,
+        dueSoonCount: 0,
+        overdueCount: 0,
+        reminderLeadDays: 14,
+        reviews: [],
+      });
+      return response(queueReviews);
     }
     return response(rows[url] ?? []);
   }));
@@ -156,8 +165,12 @@ describe("Project command center", () => {
     await user.click(overdue);
     expect(overdue.getAttribute("aria-pressed")).toBe("true");
     expect(await screen.findByText("No overdue risk reviews.")).toBeTruthy();
+    const dueSoon = screen.getByRole("button", { name: "Due soon 1" });
+    await user.click(dueSoon);
+    expect(await screen.findByText("No risk reviews due in the next 14 days.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Due soon 0" })).toBeTruthy();
     expect(vi.mocked(fetch)).toHaveBeenCalledWith(
-      "/api/projects/risk-reviews/queue?filter=overdue",
+      "/api/projects/risk-reviews/queue?filter=due-soon",
       expect.objectContaining({ credentials: "include" }),
     );
   });

@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
+import { useLanguage } from "@/hooks/use-language";
 import { projectApi } from "@/lib/project-management-api";
 import { formatDateDisplay, toDateInputValue } from "@/lib/date-utils";
 import { ProjectBaselinePanel } from "./project-baseline-panel";
@@ -21,6 +22,7 @@ type RiskReviewQueueItem = Pick<ProjectRiskRecord,
 type RiskReviewQueueResponse = {
   dueSoonCount: number;
   overdueCount: number;
+  reminderLeadDays: number;
   reviews: RiskReviewQueueItem[];
 };
 
@@ -43,6 +45,7 @@ function ratio(value: number | null) {
 export function ProjectOverviewTab({ project, canManage, assetsAvailable = true }: { project: ProjectRecord; canManage: boolean; assetsAvailable?: boolean }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { t } = useLanguage();
   const [riskReviewFilter, setRiskReviewFilter] = useState<"all" | "due-soon" | "overdue">("all");
   const tasksQuery = useQuery<ProjectTaskRecord[]>({
     queryKey: ["/api/projects", project.id, "tasks"],
@@ -162,7 +165,11 @@ export function ProjectOverviewTab({ project, canManage, assetsAvailable = true 
           ))}
           {!riskReviewsQuery.isLoading && !riskReviewsQuery.isError && !riskReviewsQuery.data?.reviews.length &&
             <p className="rounded-md bg-slate-50 p-4 text-center text-sm text-muted-foreground">
-              {riskReviewFilter === "overdue" ? "No overdue risk reviews." : riskReviewFilter === "due-soon" ? "No risk reviews due in the next 30 days." : "No risk reviews are due soon or overdue."}
+              {riskReviewFilter === "overdue"
+                ? t("No overdue risk reviews.")
+                : riskReviewFilter === "due-soon"
+                  ? <>{t("No risk reviews due in the next")} {riskReviewsQuery.data?.reminderLeadDays ?? 30} {t("days.")}</>
+                  : t("No risk reviews are due soon or overdue.")}
             </p>}
         </CardContent>
       </Card>

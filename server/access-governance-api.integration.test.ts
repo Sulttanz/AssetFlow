@@ -237,7 +237,11 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   it("uses strict default approval policy and restricts policy changes to administrators", async () => {
     const defaults = await request(adminId, "/api/system-settings", "GET", undefined, "system_admin");
     expect(defaults.response.status, JSON.stringify(defaults.data)).toBe(200);
-    expect(defaults.data).toMatchObject({ requireAccessApproval: true, allowSelfApproval: false });
+    expect(defaults.data).toMatchObject({
+      requireAccessApproval: true,
+      allowSelfApproval: false,
+      riskReviewReminderLeadDays: 30,
+    });
 
     const policyForApprovers = await request(requesterId, "/api/access-governance/approval-policy");
     expect(policyForApprovers.response.status).toBe(200);
@@ -257,6 +261,24 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     expect(updated.data).toMatchObject({ requireAccessApproval: false, allowSelfApproval: true });
     const restored = await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false });
     expect(restored.data).toMatchObject({ requireAccessApproval: true, allowSelfApproval: false });
+  });
+
+  it("validates and persists the project risk-review reminder lead time", async () => {
+    const saveLeadDays = (riskReviewReminderLeadDays: number) => request(adminId, "/api/system-settings", "PUT", {
+      assetIdPrefix: "AST",
+      assetIdStartingNumber: 1000,
+      dateFormat: "DD-MM-YYYY",
+      riskReviewReminderLeadDays,
+    }, "system_admin");
+
+    const saved = await saveLeadDays(14);
+    expect(saved.response.status, JSON.stringify(saved.data)).toBe(200);
+    expect(saved.data.riskReviewReminderLeadDays).toBe(14);
+    for (const invalidLeadDays of [0, 366, 14.5]) {
+      expect((await saveLeadDays(invalidLeadDays)).response.status).toBe(400);
+    }
+    const restored = await saveLeadDays(30);
+    expect(restored.data.riskReviewReminderLeadDays).toBe(30);
   });
 
   it("keeps requests inactive through approval and activates only after evidence is recorded", async () => {

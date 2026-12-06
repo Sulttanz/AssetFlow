@@ -28,6 +28,27 @@ function openDialog() {
   fireEvent.click(screen.getByTestId("button-clear-data"));
 }
 describe("System Settings reset API wiring", () => {
+  it("defaults project risk reminders to 30 days and validates the configured lead time", async () => {
+    mocks.request.mockResolvedValue({ json: async () => ({}) });
+    const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    render(<QueryClientProvider client={queryClient}><SystemSettings /></QueryClientProvider>);
+
+    const leadDays = screen.getByTestId("input-risk-review-reminder-lead-days") as HTMLInputElement;
+    expect(leadDays.value).toBe("30");
+    fireEvent.change(screen.getByTestId("input-asset-prefix"), { target: { value: "AST" } });
+    fireEvent.change(leadDays, { target: { value: "0" } });
+    fireEvent.click(screen.getByTestId("button-save-settings"));
+    expect(mocks.request).not.toHaveBeenCalled();
+
+    fireEvent.change(leadDays, { target: { value: "14" } });
+    fireEvent.click(screen.getByTestId("button-save-settings"));
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledWith(
+      "PUT",
+      "/api/system-settings",
+      expect.objectContaining({ riskReviewReminderLeadDays: 14 }),
+    ));
+  });
+
   it("shows strict access approval defaults and saves both administrator policies", async () => {
     mocks.request.mockResolvedValue({ json: async () => ({}) });
     const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });

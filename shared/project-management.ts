@@ -10,6 +10,15 @@ export const PROJECT_RISK_CATEGORIES = ["Technical", "Financial", "Operational",
 export const PROJECT_RISK_STATUSES = ["Identified", "Mitigated", "Accepted", "Closed"] as const;
 export const PROJECT_CHANGE_STATUSES = ["Draft", "Submitted", "Approved", "Rejected", "Implemented"] as const;
 export const PROJECT_DOCUMENT_CATEGORIES = ["Charter", "SOW", "Architecture", "Handover", "Other"] as const;
+export const DEFAULT_PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS = 30;
+export const PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS_SETTING_KEY = "project_risk_review_reminder_lead_days";
+export const projectRiskReviewReminderLeadDaysSchema = z.number().int().min(1).max(365);
+
+export function parseProjectRiskReviewReminderLeadDays(value: unknown) {
+  const normalized = typeof value === "string" ? Number(value) : value;
+  const parsed = projectRiskReviewReminderLeadDaysSchema.safeParse(normalized);
+  return parsed.success ? parsed.data : DEFAULT_PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS;
+}
 
 const projectDate = z.string().trim().min(1).refine(value => {
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {

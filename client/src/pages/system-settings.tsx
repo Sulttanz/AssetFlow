@@ -16,6 +16,10 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useLanguage } from "@/hooks/use-language";
 import { Settings, Save, RotateCcw, Info, Trash2, AlertTriangle, RefreshCw } from "lucide-react";
 import { DEFAULT_RESET_OPTIONS } from "@shared/system-data-reset";
+import {
+  DEFAULT_PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS,
+  projectRiskReviewReminderLeadDaysSchema,
+} from "@shared/project-management";
 import { SystemResetOptions } from "@/components/system-reset-options";
 import { DocumentStorageCard } from "@/components/system-settings/document-storage-card";
 import { OutboundEmailSettingsCard } from "@/components/system-settings/outbound-email-settings-card";
@@ -27,6 +31,7 @@ const systemSettingsSchema = z.object({
   dateFormat: z.literal("DD-MM-YYYY"),
   requireAccessApproval: z.boolean(),
   allowSelfApproval: z.boolean(),
+  riskReviewReminderLeadDays: projectRiskReviewReminderLeadDaysSchema,
 });
 
 type SystemSettingsFormData = z.infer<typeof systemSettingsSchema>;
@@ -37,6 +42,7 @@ interface SystemSettings {
   dateFormat: "DD-MM-YYYY";
   requireAccessApproval: boolean;
   allowSelfApproval: boolean;
+  riskReviewReminderLeadDays: number;
 }
 
 export default function SystemSettings() {
@@ -150,6 +156,7 @@ export default function SystemSettings() {
       dateFormat: "DD-MM-YYYY" as const,
       requireAccessApproval: true,
       allowSelfApproval: false,
+      riskReviewReminderLeadDays: DEFAULT_PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS,
     },
   });
   const [startingNumberDraft, setStartingNumberDraft] = useState("1000");
@@ -171,6 +178,7 @@ export default function SystemSettings() {
       queryClient.invalidateQueries({ queryKey: ["/api/system-settings"] });
       queryClient.invalidateQueries({ queryKey: ["/api/access-governance"] });
       queryClient.invalidateQueries({ queryKey: ["/api/access-governance/approval-policy"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/projects/risk-reviews/queue"] });
       toast({
         title: "Settings Updated",
         description: "System settings have been successfully updated.",
@@ -227,6 +235,7 @@ export default function SystemSettings() {
       dateFormat: "DD-MM-YYYY",
       requireAccessApproval: true,
       allowSelfApproval: false,
+      riskReviewReminderLeadDays: DEFAULT_PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS,
     });
     setStartingNumberDraft("1000");
   };
@@ -345,6 +354,37 @@ export default function SystemSettings() {
                   </div>
                 </div>
               </div>
+            </CardContent>
+          </Card>
+
+          <Card data-testid="card-project-risk-reminders" dir={language === "ar" ? "rtl" : "ltr"}>
+            <CardHeader>
+              <CardTitle>{t("Project risk review reminders")}</CardTitle>
+              <CardDescription>{t("Choose how many days before a risk review it appears in reminders and the shared queue. Overdue reviews remain visible.")}</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <FormField
+                control={form.control}
+                name="riskReviewReminderLeadDays"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t("Reminder lead time in days")}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={365}
+                        step={1}
+                        value={field.value}
+                        onChange={event => field.onChange(event.target.value === "" ? Number.NaN : Number(event.target.value))}
+                        data-testid="input-risk-review-reminder-lead-days"
+                      />
+                    </FormControl>
+                    <FormDescription>{t("Enter a whole number from 1 to 365. The default is 30 days.")}</FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
             </CardContent>
           </Card>
 

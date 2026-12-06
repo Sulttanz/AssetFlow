@@ -50,6 +50,11 @@ import { MODULE_REGISTRY, isValidModuleKey, getModuleDefinition } from "@shared/
 import { isFeatureEnabled, sendFeatureNotEnabled } from "./module-access";
 import { calculateDocumentTotals, ProcurementPricingError } from "@shared/procurement-pricing";
 import { canTransitionPurchaseOrder } from "@shared/purchase-order-lifecycle";
+import {
+  PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS_SETTING_KEY,
+  parseProjectRiskReviewReminderLeadDays,
+  projectRiskReviewReminderLeadDaysSchema,
+} from "@shared/project-management";
 import { db, pool } from "./db";
 import { eq, and, inArray, isNull, isNotNull, sql, or, ilike, desc, asc, gte, lt, lte } from "drizzle-orm";
 import {
@@ -3781,6 +3786,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         assetIdPrefix: allSettings.find(s => s.key === 'asset_id_prefix')?.value || "AST",
         assetIdStartingNumber: parseInt(allSettings.find(s => s.key === 'asset_id_starting_number')?.value || "1000"),
         dateFormat: "DD-MM-YYYY",
+        riskReviewReminderLeadDays: parseProjectRiskReviewReminderLeadDays(
+          allSettings.find(s => s.key === PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS_SETTING_KEY)?.value,
+        ),
         ...approvalPolicy,
       };
       
@@ -3798,6 +3806,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         dateFormat: z.literal("DD-MM-YYYY"),
         requireAccessApproval: z.boolean().optional(),
         allowSelfApproval: z.boolean().optional(),
+        riskReviewReminderLeadDays: projectRiskReviewReminderLeadDaysSchema.optional(),
       }).parse(req.body);
       
       const userId = (req.user as any)?.id;
@@ -3847,12 +3856,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
           );
         }
       }
+
+      if (validatedData.riskReviewReminderLeadDays !== undefined) {
+        const key = PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS_SETTING_KEY;
+        const value = String(validatedData.riskReviewReminderLeadDays);
+        const description = "Days before a project risk review date to send reminders and include it in the shared queue.";
+        const priorValue = currentPolicyRows.find(row => row.key === key)?.value ?? null;
+        await db.insert(systemSettings).values({
+          key,
+          value,
+          description,
+          category: "project_management",
+          updatedBy: userId ?? null,
+        }).onConflictDoUpdate({
+          target: systemSettings.key,
+          set: {
+            value,
+            updatedAt: new Date(),
+            updatedBy: userId ?? null,
+          },
+        });
+        if (priorValue !== value) {
+          await logAudit(
+            userId,
+            "UPDATE",
+            "system_settings",
+            key,
+            description,
+            priorValue === null ? null : { value: priorValue },
+            { value },
+            req,
+          );
+        }
+      }
       
+      const updatedSettings = await storage.getSystemSettings();
       res.json({
         assetIdPrefix: validatedData.assetIdPrefix,
         assetIdStartingNumber: validatedData.assetIdStartingNumber,
         dateFormat: validatedData.dateFormat,
-        ...resolveAccessApprovalPolicy(await storage.getSystemSettings()),
+        riskReviewReminderLeadDays: parseProjectRiskReviewReminderLeadDays(
+          updatedSettings.find(s => s.key === PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS_SETTING_KEY)?.value,
+        ),
+        ...resolveAccessApprovalPolicy(updatedSettings),
       });
     } catch (error) {
       if (error instanceof z.ZodError) {
