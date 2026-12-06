@@ -187,9 +187,8 @@ export async function getApplicationBaseUrl(): Promise<string | null> {
 }
 
 export async function getProfileEmailDeliveryBaseUrl(): Promise<string | null> {
-  const settings = await getEffectiveSettings();
-  const url = validateBaseUrl(settings.applicationBaseUrl);
-  if (!settings.enabled || !hasSmtpConfiguration(settings) || !url) return null;
+  const url = validateBaseUrl(process.env.PUBLIC_APP_URL?.trim() ?? "");
+  if (!process.env.RESEND_API_KEY?.trim() || !process.env.RESEND_FROM_EMAIL?.trim() || !url) return null;
   return url.toString().replace(/\/$/, "");
 }
 
@@ -407,21 +406,32 @@ function bilingualMessage(input: {
 }
 
 export async function sendProfileEmailVerification(email: string, confirmationUrl: string) {
-  const settings = await getEffectiveSettings();
-  const baseUrl = validateBaseUrl(settings.applicationBaseUrl);
-  if (!settings.enabled) throw new OutboundEmailError("disabled", "Email delivery is disabled in system settings.");
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const from = process.env.RESEND_FROM_EMAIL?.trim();
+  const baseUrl = validateBaseUrl(process.env.PUBLIC_APP_URL?.trim() ?? "");
+  if (!apiKey || !from) throw new OutboundEmailError("not_configured", "Resend email delivery is not configured.");
   if (!baseUrl) throw new OutboundEmailError("invalid_base_url", "The application base URL is not configured.");
   const safeUrl = new URL(confirmationUrl);
   if (safeUrl.origin !== baseUrl.origin || safeUrl.pathname !== "/profile/email-verification") {
     throw new OutboundEmailError("invalid_base_url", "The verification URL is invalid.");
   }
   const url = escapeHtml(safeUrl.toString());
-  await sendSmtpMessage(settings, {
-    to: email,
-    subject: "Verify your email address · تحقق من بريدك الإلكتروني",
-    text: `Confirm this address for your profile:\n${safeUrl}\n\nقم بتأكيد هذا البريد الإلكتروني لملفك الشخصي:\n${safeUrl}`,
-    html: `<main style="font-family:Arial,sans-serif;color:#172033;line-height:1.65"><section lang="en" dir="ltr"><h2>Verify your email address</h2><p>Use this link to confirm the new email address for your profile. Your current email remains active until verification is complete.</p><p><a href="${url}">Verify email address</a></p></section><hr style="border:0;border-top:1px solid #dbe3ef;margin:24px 0"><section lang="ar" dir="rtl" style="text-align:right"><h2>تحقق من بريدك الإلكتروني</h2><p>استخدم هذا الرابط لتأكيد عنوان البريد الإلكتروني الجديد لملفك الشخصي. سيظل بريدك الحالي نشطاً حتى اكتمال التحقق.</p><p><a href="${url}">تأكيد البريد الإلكتروني</a></p></section></main>`,
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from,
+      to: email,
+      subject: "Verify your email address · تحقق من بريدك الإلكتروني",
+      text: `Confirm this address for your profile:\n${safeUrl}\n\nقم بتأكيد هذا البريد الإلكتروني لملفك الشخصي:\n${safeUrl}`,
+      html: `<main style="font-family:Arial,sans-serif;color:#172033;line-height:1.65"><section lang="en" dir="ltr"><h2>Verify your email address</h2><p>Use this link to confirm the new email address for your profile. Your current email remains active until verification is complete.</p><p><a href="${url}">Verify email address</a></p></section><hr style="border:0;border-top:1px solid #dbe3ef;margin:24px 0"><section lang="ar" dir="rtl" style="text-align:right"><h2>تحقق من بريدك الإلكتروني</h2><p>استخدم هذا الرابط لتأكيد عنوان البريد الإلكتروني الجديد لملفك الشخصي. سيظل بريدك الحالي نشطاً حتى اكتمال التحقق.</p><p><a href="${url}">تأكيد البريد الإلكتروني</a></p></section></main>`,
+    }),
+    signal: AbortSignal.timeout(15_000),
   });
+  if (!response.ok) throw new OutboundEmailError("delivery_failed", "Resend could not accept the verification message.");
 }
 
 export async function testOutboundEmail(recipient: string) {

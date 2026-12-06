@@ -34,11 +34,13 @@ const baseProfile: SelfProfileView = {
 describe("self profile routes", () => {
   let server: Server | undefined;
   let originalPublicAppUrl: string | undefined;
+  let failVerificationDelivery = false;
 
   afterEach(async () => {
     if (originalPublicAppUrl === undefined) delete process.env.PUBLIC_APP_URL;
     else process.env.PUBLIC_APP_URL = originalPublicAppUrl;
     originalPublicAppUrl = undefined;
+    failVerificationDelivery = false;
     if (server) {
       await new Promise<void>((resolve, reject) => {
         server!.close((error) => error ? reject(error) : resolve());
@@ -110,6 +112,7 @@ describe("self profile routes", () => {
       },
       getProfileEmailDeliveryBaseUrl: async () => process.env.PUBLIC_APP_URL ?? null,
       sendProfileEmailVerification: async (_email, url) => {
+        if (failVerificationDelivery) throw new Error("provider unavailable");
         sentVerificationUrls.push(url);
       },
       updateThemePreference: async (userId, themePreference) => {
@@ -162,6 +165,8 @@ describe("self profile routes", () => {
       expirePendingToken: () => {
         if (pendingExpiresAt) pendingExpiresAt = new Date(0);
       },
+      setVerificationDeliveryFailure: (failed: boolean) => { failVerificationDelivery = failed; },
+      getPendingTokenHash: () => pendingTokenHash,
     };
   }
 
@@ -308,6 +313,24 @@ describe("self profile routes", () => {
     expect((await response.json()).message).toMatch(/delivery is not configured/i);
     expect(await (await request("/api/profile", { headers: { "x-user-id": "user-1" } })).json())
       .toMatchObject({ email: "alex@example.test", pendingEmail: null });
+  });
+
+  it("keeps the active email and clears the unsent pending token when delivery fails", async () => {
+    originalPublicAppUrl = process.env.PUBLIC_APP_URL;
+    process.env.PUBLIC_APP_URL = "https://workspace.example.test";
+    const api = await startApi();
+    api.setVerificationDeliveryFailure(true);
+    const response = await api.request("/api/profile/email-verification", {
+      method: "POST",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({ email: "new@example.test" }),
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "email_delivery_failed" });
+    expect(await (await api.request("/api/profile", { headers: { "x-user-id": "user-1" } })).json())
+      .toMatchObject({ email: "alex@example.test", pendingEmail: null });
+    expect(api.getPendingTokenHash()).toBeNull();
   });
 
   it("rejects expired verification links and attempts to claim another account's email", async () => {
