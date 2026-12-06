@@ -6,7 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Pool } from "pg";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import ExcelJS from "exceljs";
 import * as s from "@shared/schema";
@@ -45,6 +45,36 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
   const prefix = `/api/projects/${project}`;
+  const createReviewRaceRisk = async (title: string, ownerId: string | null = member) => {
+    const [risk] = await db.insert(s.projectRisks).values({
+      projectId: project,
+      title,
+      probability: 4,
+      impact: 3,
+      residualProbability: 4,
+      residualImpact: 3,
+      ownerId,
+    }).returning();
+    return risk;
+  };
+  const waitForProjectRiskRowWaiters = async (expected: number) => {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const result = await appPool.query<{ waiting: number }>(`
+        SELECT count(*)::int AS waiting
+        FROM pg_stat_activity
+        WHERE pid <> pg_backend_pid()
+          AND datname = current_database()
+          AND state = 'active'
+          AND wait_event_type = 'Lock'
+          AND query ILIKE '%project_risks%'
+          AND (query ILIKE '%FOR UPDATE%' OR query ILIKE 'UPDATE%')
+      `);
+      if ((result.rows[0]?.waiting ?? 0) >= expected) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error(`Expected ${expected} project risk operation(s) waiting on the held row lock.`);
+  };
 
   beforeAll(async () => {
     if (!originalUrl) throw new Error("A disposable test database is required.");
@@ -393,6 +423,178 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
       await db.update(s.users).set({ firstName: "Project user 1" }).where(eq(s.users.id, member));
     }
   });
+
+  it("waits for a manager exposure edit and snapshots the committed risk state", async () => {
+    const risk = await createReviewRaceRisk(`Exposure race ${randomUUID()}`);
+    const lockClient = await appPool.connect();
+    let transactionOpen = false;
+    const pendingRequests: Promise<Response>[] = [];
+    try {
+      await lockClient.query("BEGIN");
+      transactionOpen = true;
+      await lockClient.query('SELECT "id" FROM "project_risks" WHERE "id" = $1 FOR UPDATE', [risk.id]);
+
+      const managerEdit = request(`${prefix}/risks/${risk.id}`, "PATCH", { probability: 2, impact: 5 }, manager);
+      pendingRequests.push(managerEdit);
+      await waitForProjectRiskRowWaiters(1);
+
+      const completion = request(`${prefix}/risks/${risk.id}/reviews`, "POST", {
+        residualProbability: 1,
+        residualImpact: 2,
+      }, member);
+      pendingRequests.push(completion);
+      await waitForProjectRiskRowWaiters(2);
+
+      await lockClient.query("COMMIT");
+      transactionOpen = false;
+      const [managerResponse, reviewResponse] = await Promise.all(pendingRequests);
+      expect(managerResponse.status).toBe(200);
+      expect(reviewResponse.status).toBe(201);
+      const review = await reviewResponse.json();
+      expect(review).toMatchObject({
+        riskId: risk.id,
+        probability: 2,
+        impact: 5,
+        residualProbability: 1,
+        residualImpact: 2,
+      });
+      const [committedRisk] = await db.select().from(s.projectRisks).where(eq(s.projectRisks.id, risk.id));
+      expect(committedRisk).toMatchObject({
+        probability: 2,
+        impact: 5,
+        residualProbability: 1,
+        residualImpact: 2,
+      });
+    } finally {
+      if (transactionOpen) await lockClient.query("ROLLBACK").catch(() => {});
+      await Promise.allSettled(pendingRequests);
+      lockClient.release();
+      await db.delete(s.auditLogs).where(eq(s.auditLogs.recordId, risk.id));
+      await db.delete(s.projectRisks).where(eq(s.projectRisks.id, risk.id));
+    }
+  }, 15_000);
+
+  it("rechecks risk ownership after a manager reassignment commits ahead of review completion", async () => {
+    const risk = await createReviewRaceRisk(`Ownership race ${randomUUID()}`);
+    const lockClient = await appPool.connect();
+    let transactionOpen = false;
+    const pendingRequests: Promise<Response>[] = [];
+    try {
+      await lockClient.query("BEGIN");
+      transactionOpen = true;
+      await lockClient.query('SELECT "id" FROM "project_risks" WHERE "id" = $1 FOR UPDATE', [risk.id]);
+
+      const managerEdit = request(`${prefix}/risks/${risk.id}`, "PATCH", { ownerId: manager }, manager);
+      pendingRequests.push(managerEdit);
+      await waitForProjectRiskRowWaiters(1);
+
+      const completion = request(`${prefix}/risks/${risk.id}/reviews`, "POST", {}, member);
+      pendingRequests.push(completion);
+      await waitForProjectRiskRowWaiters(2);
+
+      await lockClient.query("COMMIT");
+      transactionOpen = false;
+      const [managerResponse, reviewResponse] = await Promise.all(pendingRequests);
+      expect(managerResponse.status).toBe(200);
+      expect(reviewResponse.status).toBe(403);
+      const [updatedRisk] = await db.select().from(s.projectRisks).where(eq(s.projectRisks.id, risk.id));
+      expect(updatedRisk.ownerId).toBe(manager);
+      expect(await db.select().from(s.projectRiskReviews).where(eq(s.projectRiskReviews.riskId, risk.id))).toEqual([]);
+      expect(await db.select().from(s.auditLogs).where(and(
+        eq(s.auditLogs.recordId, risk.id),
+        eq(s.auditLogs.action, "COMPLETE_REVIEW"),
+      ))).toEqual([]);
+    } finally {
+      if (transactionOpen) await lockClient.query("ROLLBACK").catch(() => {});
+      await Promise.allSettled(pendingRequests);
+      lockClient.release();
+      await db.delete(s.auditLogs).where(eq(s.auditLogs.recordId, risk.id));
+      await db.delete(s.projectRisks).where(eq(s.projectRisks.id, risk.id));
+    }
+  }, 15_000);
+
+  it("rolls back risk changes if inserting a completed review fails", async () => {
+    const risk = await createReviewRaceRisk(`Review insert failure ${randomUUID()}`);
+    await appPool.query(`
+      CREATE OR REPLACE FUNCTION test_reject_project_review_insert()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'test review snapshot insert failure';
+      END;
+      $$
+    `);
+    await appPool.query(`
+      CREATE TRIGGER test_reject_project_review_insert
+      BEFORE INSERT ON project_risk_reviews
+      FOR EACH ROW EXECUTE FUNCTION test_reject_project_review_insert()
+    `);
+    try {
+      const response = await request(`${prefix}/risks/${risk.id}/reviews`, "POST", {
+        residualProbability: 1,
+        residualImpact: 2,
+        status: "Mitigated",
+      }, member);
+      expect(response.status).toBe(500);
+      const [unchangedRisk] = await db.select().from(s.projectRisks).where(eq(s.projectRisks.id, risk.id));
+      expect(unchangedRisk).toMatchObject({
+        probability: 4,
+        impact: 3,
+        residualProbability: 4,
+        residualImpact: 3,
+        status: "Identified",
+      });
+      expect(await db.select().from(s.projectRiskReviews).where(eq(s.projectRiskReviews.riskId, risk.id))).toEqual([]);
+      expect(await db.select().from(s.auditLogs).where(eq(s.auditLogs.recordId, risk.id))).toEqual([]);
+    } finally {
+      await appPool.query("DROP TRIGGER IF EXISTS test_reject_project_review_insert ON project_risk_reviews");
+      await appPool.query("DROP FUNCTION IF EXISTS test_reject_project_review_insert()");
+      await db.delete(s.auditLogs).where(eq(s.auditLogs.recordId, risk.id));
+      await db.delete(s.projectRisks).where(eq(s.projectRisks.id, risk.id));
+    }
+  }, 15_000);
+
+  it("rolls back risk changes and the review snapshot if writing its audit record fails", async () => {
+    const risk = await createReviewRaceRisk(`Review audit failure ${randomUUID()}`);
+    await appPool.query(`
+      CREATE OR REPLACE FUNCTION test_reject_project_review_audit()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.action = 'COMPLETE_REVIEW' AND NEW.table_name = 'project_risks' THEN
+          RAISE EXCEPTION 'test review audit failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$
+    `);
+    await appPool.query(`
+      CREATE TRIGGER test_reject_project_review_audit
+      BEFORE INSERT ON audit_logs
+      FOR EACH ROW EXECUTE FUNCTION test_reject_project_review_audit()
+    `);
+    try {
+      const response = await request(`${prefix}/risks/${risk.id}/reviews`, "POST", {
+        residualProbability: 1,
+        residualImpact: 2,
+        status: "Mitigated",
+      }, member);
+      expect(response.status).toBe(500);
+      const [unchangedRisk] = await db.select().from(s.projectRisks).where(eq(s.projectRisks.id, risk.id));
+      expect(unchangedRisk).toMatchObject({
+        probability: 4,
+        impact: 3,
+        residualProbability: 4,
+        residualImpact: 3,
+        status: "Identified",
+      });
+      expect(await db.select().from(s.projectRiskReviews).where(eq(s.projectRiskReviews.riskId, risk.id))).toEqual([]);
+      expect(await db.select().from(s.auditLogs).where(eq(s.auditLogs.recordId, risk.id))).toEqual([]);
+    } finally {
+      await appPool.query("DROP TRIGGER IF EXISTS test_reject_project_review_audit ON audit_logs");
+      await appPool.query("DROP FUNCTION IF EXISTS test_reject_project_review_audit()");
+      await db.delete(s.auditLogs).where(eq(s.auditLogs.recordId, risk.id));
+      await db.delete(s.projectRisks).where(eq(s.projectRisks.id, risk.id));
+    }
+  }, 15_000);
 
   it("scopes review history to project viewers and completion to mutable managers or owners", async () => {
     const [risk] = await db.insert(s.projectRisks).values({
