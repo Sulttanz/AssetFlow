@@ -893,11 +893,21 @@ export default function Changes() {
       queryClient.invalidateQueries({ queryKey: ["/api/alerts"] });
       toast({ title: "CAB approver removed" });
     },
-    onError: (error: unknown) => toast({
-      title: "Unable to remove approver",
-      description: getMutationErrorMessage(error, "Failed to remove approver"),
-      variant: "destructive",
-    }),
+    onError: (error: unknown) => {
+      // A failed response may mean the server committed the removal but the
+      // reply was lost. Reconcile the open roster and alerts without claiming
+      // that the removal succeeded.
+      void queryClient.invalidateQueries({ queryKey: ["/api/changes"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/alerts"] });
+      if (selectedChange) {
+        void queryClient.invalidateQueries({ queryKey: ["/api/changes", selectedChange.id] });
+      }
+      toast({
+        title: "Unable to remove approver",
+        description: getMutationErrorMessage(error, "Failed to remove approver"),
+        variant: "destructive",
+      });
+    },
   });
 
   const pirMutation = useMutation({

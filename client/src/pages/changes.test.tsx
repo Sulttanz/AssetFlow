@@ -1330,6 +1330,57 @@ describe("change detail CAB approvals", () => {
     expect(within(panel).getByRole("button", { name: "Remove Bob Reviewer as CAB approver" })).toBeTruthy();
   });
 
+  it("refreshes the CAB roster after a committed removal response is lost", async () => {
+    auth.isAdmin = true;
+    auth.userId = "alice";
+    const pending = approval("Bob", "pending", "bob");
+    const { user, panel } = await openApprovals([pending]);
+    const removed = {
+      ...pending,
+      approverId: null,
+      approver: undefined,
+      removedAt: decidedAt,
+      removedById: "alice",
+      removedByLabel: "Alice Manager",
+    };
+    let serverChange = change([pending]);
+    let removalCommitted = false;
+    let detailRefreshesAfterCommit = 0;
+    const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      const requestUrl = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+      if (options?.method === "DELETE") {
+        // The server commits the removal, but the client never receives its response.
+        serverChange = change([], ["bob"], [removed]);
+        removalCommitted = true;
+        throw new TypeError("Network request failed after commit");
+      }
+      if (requestUrl === "/api/changes/change-1") {
+        if (removalCommitted) detailRefreshesAfterCommit += 1;
+        return { ok: true, json: async () => serverChange } as Response;
+      }
+      if (requestUrl.startsWith("/api/changes?")) {
+        return { ok: true, json: async () => ({ changes: [serverChange], total: 1 }) } as Response;
+      }
+      return normalFetch(url, options);
+    });
+
+    await user.click(within(panel).getByRole("button", { name: "Remove Bob Reviewer as CAB approver" }));
+    await user.click(screen.getByRole("button", { name: "Remove Approver" }));
+
+    await waitFor(() => {
+      expect(within(panel).getByRole("region", { name: "Removed CAB assignments" }).textContent).toContain("Bob Reviewer");
+      expect(within(panel).queryByRole("button", { name: "Remove Bob Reviewer as CAB approver" })).toBeNull();
+      expect(detailRefreshesAfterCommit).toBeGreaterThan(0);
+    });
+    expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Unable to remove approver",
+      description: "Network request failed after commit",
+      variant: "destructive",
+    }));
+    expect(toastSpy).not.toHaveBeenCalledWith(expect.objectContaining({ title: "CAB approver removed" }));
+  });
+
   it.each([
     ["pending", "Approve", "approved"],
     [null, "Reject", "rejected"],
