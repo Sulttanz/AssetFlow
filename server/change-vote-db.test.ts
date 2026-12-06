@@ -6879,6 +6879,84 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("rolls back manual approval and its timestamp when PostgreSQL rejects the project task", async () => {
+    const projectId = randomUUID();
+    const changeId = randomUUID();
+    await db.insert(projects).values({
+      id: projectId,
+      name: `Manual approval task project ${projectId}`,
+      title: "Manual approval task project",
+    });
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Manual approval task rollback",
+      type: "standard",
+      risk: "low",
+      status: "submitted",
+      cabRequired: false,
+      projectId,
+    });
+    const [initialChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+
+    try {
+      await setupPool.query(`
+        CREATE FUNCTION "${schema}".fail_manual_approval_task_creation() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.change_request_id = '${changeId}' THEN
+            IF NOT EXISTS (
+              SELECT 1 FROM "${schema}".changes
+              WHERE id = '${changeId}' AND status = 'approved' AND approved_at IS NOT NULL
+            ) THEN
+              RAISE EXCEPTION 'fixture did not reach task creation after manual approval';
+            END IF;
+            RAISE EXCEPTION 'fixture manual approval project task failure';
+          END IF;
+          RETURN NEW;
+        END
+        $$
+      `);
+      await setupPool.query(`
+        CREATE TRIGGER fail_manual_approval_task_creation
+        BEFORE INSERT ON "${schema}".project_tasks
+        FOR EACH ROW EXECUTE FUNCTION "${schema}".fail_manual_approval_task_creation()
+      `);
+
+      let taskWriteFailure: unknown;
+      try {
+        await storage.updateChangeWithCabStatusGuard(changeId, { status: "approved" });
+      } catch (error) {
+        taskWriteFailure = error;
+      }
+      expect(taskWriteFailure).toMatchObject({
+        query: expect.stringContaining('insert into "project_tasks"'),
+        cause: expect.objectContaining({
+          message: expect.stringContaining("fixture manual approval project task failure"),
+        }),
+      });
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange).toMatchObject({
+        status: "submitted",
+        approvedAt: null,
+        updatedAt: initialChange?.updatedAt,
+      });
+      expect(await db.select().from(projectTasks)
+        .where(eq(projectTasks.changeRequestId, changeId))).toHaveLength(0);
+    } finally {
+      await setupPool.query(`
+        DROP TRIGGER IF EXISTS fail_manual_approval_task_creation ON "${schema}".project_tasks
+      `);
+      await setupPool.query(`
+        DROP FUNCTION IF EXISTS "${schema}".fail_manual_approval_task_creation()
+      `);
+      await db.delete(projectTasks).where(eq(projectTasks.changeRequestId, changeId));
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(projects).where(eq(projects.id, projectId));
+    }
+  });
+
   it("rolls back a CAB vote and parent status when PostgreSQL rejects the approved-change task", async () => {
     const approverId = randomUUID();
     const changeId = randomUUID();
