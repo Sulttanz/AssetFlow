@@ -13,6 +13,8 @@ const store = vi.hoisted(() => ({
   getModuleSetting: vi.fn(),
   getUserPermissions: vi.fn(),
   getUserRoles: vi.fn(),
+  getUser: vi.fn(),
+  getAuditLogs: vi.fn(),
   getChanges: vi.fn(),
   getChangesPage: vi.fn(),
   getPendingCabAlertChanges: vi.fn(),
@@ -165,6 +167,8 @@ describe("CAB route notifications across signed-in sessions", () => {
     );
     store.getUserPermissions.mockImplementation(async (id: string) => id === "manager" ? ["change_manage", "ticket_view_all"] : ["ticket_view_all"]);
     store.getUserRoles.mockResolvedValue([]);
+    store.getUser.mockResolvedValue(undefined);
+    store.getAuditLogs.mockResolvedValue([]);
     store.createAuditLog.mockResolvedValue({});
     notify.mockImplementation(async (sql: string, parameters: any[] = []) => {
       const statement = sql.replace(/\s+/g, " ").trim();
@@ -700,6 +704,56 @@ describe("CAB route notifications across signed-in sessions", () => {
     return { alerts: (await alerts.json()) as Array<{ type: string; changeId: string; link: string }>,
       changes: ((await changes.json()) as { changes: Array<{ status: string; approvals: Approval[] }> }).changes };
   }
+
+  it("returns captured actor names for deleted users and leaves unknown legacy actors unnamed", async () => {
+    const manager = await login("manager");
+    store.getAuditLogs.mockResolvedValue([
+      {
+        id: "deleted-actor-log",
+        userId: null,
+        actorName: "Former Audit Actor",
+        action: "UPDATE",
+        tableName: "users",
+        recordId: "target-user",
+        recordName: "target",
+        oldValues: null,
+        newValues: null,
+        timestamp: new Date("2026-01-01T00:00:00Z"),
+        ipAddress: null,
+        userAgent: null,
+      },
+      {
+        id: "unknown-legacy-actor-log",
+        userId: null,
+        actorName: null,
+        action: "DELETE",
+        tableName: "users",
+        recordId: "older-user",
+        recordName: "older",
+        oldValues: null,
+        newValues: null,
+        timestamp: new Date("2025-01-01T00:00:00Z"),
+        ipAddress: null,
+        userAgent: null,
+      },
+    ] as never);
+
+    const response = await request("/api/audit-logs", manager);
+    expect(response.status).toBe(200);
+    const logs = await response.json();
+    expect(logs[0]).toMatchObject({
+      userId: null,
+      actorName: "Former Audit Actor",
+      userFullName: "Former Audit Actor",
+      username: null,
+    });
+    expect(logs[1]).toMatchObject({
+      userId: null,
+      actorName: null,
+      userFullName: null,
+      username: null,
+    });
+  });
 
   it("keeps removed CAB assignments as their own conflict without writing or publishing", async () => {
     const manager = await login("manager");

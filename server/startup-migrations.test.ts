@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Pool } from "pg";
+import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 import {
   applyStartupMigrations,
   assertCabStreamLeasesTable,
@@ -107,6 +108,42 @@ async function withIsolatedCabLeaseDatabase(
   }
 }
 
+async function withIsolatedApplicationSchema(
+  run: (pool: Pool) => Promise<void>,
+): Promise<void> {
+  if (!cabLeaseTestDatabaseUrl) {
+    throw new Error("VITEST_TEST_DATABASE_URL is required for application schema verification.");
+  }
+
+  const schema = `test_audit_actor_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const setupPool = new Pool({ connectionString: cabLeaseTestDatabaseUrl });
+  let schemaInitialized = false;
+  let applicationPool: Pool | undefined;
+  try {
+    const client = await setupPool.connect();
+    try {
+      await initializeTestSchema(client, schema);
+      schemaInitialized = true;
+    } finally {
+      client.release();
+    }
+    applicationPool = new Pool({
+      connectionString: testDatabaseUrlForSchema(cabLeaseTestDatabaseUrl, schema),
+    });
+    await run(applicationPool);
+  } finally {
+    try {
+      await applicationPool?.end();
+    } finally {
+      try {
+        if (schemaInitialized) await setupPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      } finally {
+        await setupPool.end();
+      }
+    }
+  }
+}
+
 describe("on-prem startup migrations", () => {
   it("formats plain objects and nested aggregate connection failures readably", () => {
     expect(safeFailureDetail({
@@ -206,6 +243,60 @@ describe("on-prem startup migrations", () => {
     expect(() => assertAdditiveMigration(alignment.replace("GREATEST(", "LEAST("),
       "20270106_change_number_sequence_alignment.sql")).toThrow();
   });
+
+  it("allows only the audited actor-name snapshot triggers", async () => {
+    const filename = "20270112_audit_log_actor_name_snapshot.sql";
+    const migration = await readFile(`migrations/onprem/${filename}`, "utf8");
+    expect(() => assertAdditiveMigration(migration, filename)).not.toThrow();
+    expect(migration).toMatch(/ADD COLUMN IF NOT EXISTS actor_name text/i);
+    expect(() => assertAdditiveMigration(
+      migration.replace("BEFORE DELETE ON users", "AFTER DELETE ON users"),
+      filename,
+    )).toThrow(/non-additive or unsupported statement/);
+  });
+
+  it.skipIf(!cabLeaseDatabaseIntegrationEnabled)(
+    "captures audit actor names and preserves them when an account is deleted",
+    async () => {
+      await withIsolatedApplicationSchema(async pool => {
+        const suffix = randomUUID();
+        const actorId = randomUUID();
+        await pool.query(
+          `INSERT INTO users (id, username, email, password, first_name, last_name)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [actorId, `audit-actor-${suffix}`, `audit-actor-${suffix}@example.invalid`, "test-only", "Audit", "Actor"],
+        );
+
+        const inserted = await pool.query(
+          `INSERT INTO audit_logs (user_id, action, table_name, record_id)
+           VALUES ($1, 'UPDATE', 'users', $2)
+           RETURNING actor_name`,
+          [actorId, actorId],
+        );
+        expect(inserted.rows[0]?.actor_name).toBe("Audit Actor");
+
+        const legacy = await pool.query(
+          `INSERT INTO audit_logs (user_id, action, table_name, record_id)
+           VALUES ($1, 'DELETE', 'users', $2)
+           RETURNING id`,
+          [actorId, actorId],
+        );
+        await pool.query("UPDATE audit_logs SET actor_name = NULL WHERE id = $1", [legacy.rows[0].id]);
+        await pool.query("DELETE FROM users WHERE id = $1", [actorId]);
+
+        const history = await pool.query(
+          "SELECT user_id, actor_name FROM audit_logs WHERE record_id = $1",
+          [actorId],
+        );
+        expect(history.rows).toHaveLength(2);
+        expect(history.rows).toEqual(expect.arrayContaining([
+          { user_id: null, actor_name: "Audit Actor" },
+          { user_id: null, actor_name: "Audit Actor" },
+        ]));
+      });
+    },
+    120_000,
+  );
 
   it("reports a blocked migration with a credential-safe startup failure signal", async () => {
     tempDirectory = await mkdtemp(path.join(os.tmpdir(), "onprem-migration-failure-test-"));

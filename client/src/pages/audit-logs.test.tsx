@@ -29,6 +29,24 @@ const ordinaryAccountUpdate = {
   newValues: JSON.stringify({ firstName: "Alexander" }),
 };
 
+const deletedActorLog = {
+  ...blockedDeactivation,
+  id: "deleted-actor",
+  userId: null,
+  actorName: "Morgan Audit Actor",
+  username: null,
+  userFullName: null,
+};
+
+const unknownActorLog = {
+  ...blockedDeactivation,
+  id: "unknown-actor",
+  userId: null,
+  actorName: null,
+  username: null,
+  userFullName: null,
+};
+
 describe("audit logs", () => {
   let queryClient: QueryClient;
 
@@ -37,7 +55,7 @@ describe("audit logs", () => {
       defaultOptions: {
         queries: {
           retry: false,
-          queryFn: async () => [blockedDeactivation, ordinaryAccountUpdate],
+          queryFn: async () => [blockedDeactivation, ordinaryAccountUpdate, deletedActorLog, unknownActorLog],
         },
       },
     });
@@ -66,5 +84,20 @@ describe("audit logs", () => {
     });
     expect(within(ordinaryRow).getByText("UPDATE")).toBeTruthy();
     expect(within(ordinaryRow).queryByText("Deactivation blocked")).toBeNull();
+  });
+
+  it("shows captured names after account deletion and does not invent a name for older unknown events", async () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuditLogs />
+      </QueryClientProvider>,
+    );
+
+    const deletedActorRow = await screen.findByTestId("audit-log-deleted-actor");
+    expect(within(deletedActorRow).getByText("Morgan Audit Actor")).toBeTruthy();
+
+    const unknownActorRow = await screen.findByTestId("audit-log-unknown-actor");
+    expect(within(unknownActorRow).getByText("Unknown actor")).toBeTruthy();
+    expect(within(unknownActorRow).queryByText("System")).toBeNull();
   });
 });

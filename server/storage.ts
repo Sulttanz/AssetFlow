@@ -2761,11 +2761,16 @@ export class MemStorage implements IStorage {
 
   async createAuditLog(log: InsertAuditLog): Promise<AuditLog> {
     const id = randomUUID();
+    const actor = log.userId ? this.users.get(log.userId) : undefined;
+    const actorName = log.actorName ?? (actor
+      ? `${actor.firstName ?? ""} ${actor.lastName ?? ""}`.trim() || actor.username
+      : null);
     const newLog: AuditLog = {
       ...log,
       id,
       timestamp: new Date(),
       userId: log.userId ?? null,
+      actorName,
       recordName: log.recordName ?? null,
       oldValues: log.oldValues ?? null,
       newValues: log.newValues ?? null,

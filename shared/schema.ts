@@ -1439,6 +1439,7 @@ export const outboundEmailDeliveries = pgTable("outbound_email_deliveries", {
 export const auditLogs = pgTable("audit_logs", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   userId: varchar("user_id").references(() => users.id, { onDelete: "set null" }), // Who performed the action
+  actorName: text("actor_name"), // Snapshot of the actor's display name so history survives account deletion
   action: text("action").notNull(), // CREATE, UPDATE, DELETE, VIEW
   tableName: text("table_name").notNull(), // Which table was affected
   recordId: text("record_id").notNull(), // ID of the affected record

@@ -11391,6 +11391,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Enrich logs with user information
       const enrichedLogs = await Promise.all(logs.map(async (log) => {
+        const actorName = typeof log.actorName === "string" ? log.actorName.trim() || null : null;
         if (log.userId) {
           const user = await storage.getUser(log.userId);
           if (user) {
@@ -11401,15 +11402,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
             
             return {
               ...log,
+              actorName,
               username: user.username,
-              userFullName: fullName
+              userFullName: actorName ?? fullName
             };
           }
         }
         return {
           ...log,
+          actorName,
           username: null,
-          userFullName: null
+          userFullName: actorName
         };
       }));
       

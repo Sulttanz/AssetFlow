@@ -228,7 +228,9 @@ export default function AuditLogs() {
                           <TableCell className="w-[135px]">
                             <div className="flex items-center gap-1">
                               <User className="h-3 w-3 text-muted-foreground flex-shrink-0" />
-                              <span className="text-xs truncate">{log.username || "System"}</span>
+                               <span className="text-xs truncate">
+                                 {log.actorName?.trim() || log.userFullName?.trim() || log.username?.trim() || "Unknown actor"}
+                               </span>
                             </div>
                           </TableCell>
                         </TableRow>
