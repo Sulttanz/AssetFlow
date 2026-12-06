@@ -1314,8 +1314,9 @@ describe("change detail CAB approvals", () => {
     expect(userListRequests).toHaveBeenCalledTimes(2);
   });
 
-  it("hides cached CAB candidates after a failed refresh and restores them only after retry succeeds", async () => {
-    auth.isAdmin = true;
+  async function verifyCabCandidateRecoveryForRole(role: "administrator" | "change manager") {
+    auth.isAdmin = role === "administrator";
+    auth.isChangeManager = role === "change manager";
     const cachedUsers = [
       { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
       { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
@@ -1389,7 +1390,12 @@ describe("change detail CAB approvals", () => {
     fireEvent.click(screen.getByRole("option", { name: "Fresh Reviewer" }));
     expect(addButton.disabled).toBe(false);
     expect(userListRequests).toBe(3);
-  });
+  }
+
+  it.each(["administrator", "change manager"] as const)(
+    "hides cached CAB candidates after refresh failures and restores them only after retry succeeds for a %s",
+    verifyCabCandidateRecoveryForRole,
+  );
 
   it("removes a disabled account from an open picker and disables its selected assignment", async () => {
     auth.isAdmin = true;
