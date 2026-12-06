@@ -2338,7 +2338,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
-  it("clears the current finish time on reopen and records a fresh time on re-completion", async () => {
+  it("rejects a manual reopen and preserves the saved finish time in reports", async () => {
     const userId = randomUUID();
     const changeId = randomUUID();
     const previousActualEnd = new Date("2024-04-15T09:30:00.000Z");
@@ -2363,58 +2363,34 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         headers: { "content-type": "application/json", "x-test-user": userId },
         body: JSON.stringify({ status: "in_progress" }),
       });
-      expect(reopenResponse.status).toBe(200);
-      const reopened = await reopenResponse.json() as { status: string; actualEnd: string | null };
-      expect(reopened).toMatchObject({ status: "in_progress", actualEnd: null });
+      expect(reopenResponse.status).toBe(409);
+      expect(await reopenResponse.json()).toMatchObject({ code: "CHANGE_STATUS_CLOSED" });
 
-      const [afterReopen] = await db.select().from(changes).where(eq(changes.id, changeId));
-      expect(afterReopen.actualEnd).toBeNull();
-      const [reopenAudit] = await db.select().from(auditLogs)
-        .where(and(eq(auditLogs.tableName, "changes"), eq(auditLogs.recordId, changeId)));
-      expect(JSON.parse(reopenAudit.oldValues ?? "{}")).toMatchObject({
-        status: "completed",
-        actualEnd: previousActualEnd.toISOString(),
-      });
-      expect(JSON.parse(reopenAudit.newValues ?? "{}")).toMatchObject({
-        status: "in_progress",
-        actualEnd: null,
-        lifecycleEvent: "reopened",
-        previousActualEnd: previousActualEnd.toISOString(),
-      });
+      const [afterRejectedReopen] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(afterRejectedReopen.status).toBe("completed");
+      expect(afterRejectedReopen.actualEnd?.getTime()).toBe(previousActualEnd.getTime());
 
-      const reportAfterReopenResponse = await fetch(
+      const reportResponse = await fetch(
         `${baseUrl}/api/reports/changes?page=1&pageSize=100&cursorPaging=true&exportChangeIds=${changeId}`,
         { headers: { "x-test-user": userId } },
       );
-      expect(reportAfterReopenResponse.status).toBe(200);
-      const reportAfterReopen = await reportAfterReopenResponse.json() as {
+      expect(reportResponse.status).toBe(200);
+      const report = await reportResponse.json() as {
         changes: Array<{ status: string; actualEnd: string | null }>;
       };
-      expect(reportAfterReopen.changes[0]).toMatchObject({ status: "in_progress", actualEnd: null });
+      expect(report.changes[0]).toMatchObject({
+        status: "completed",
+        actualEnd: previousActualEnd.toISOString(),
+      });
 
       const completeResponse = await fetch(`${baseUrl}/api/changes/${changeId}/complete`, {
         method: "POST",
         headers: { "x-test-user": userId },
       });
-      expect(completeResponse.status).toBe(200);
-      const completed = await completeResponse.json() as { status: string; actualEnd: string };
-      expect(completed.status).toBe("completed");
-      expect(new Date(completed.actualEnd).getTime()).toBeGreaterThan(previousActualEnd.getTime());
-
-      const [afterRecompletion] = await db.select().from(changes).where(eq(changes.id, changeId));
-      expect(afterRecompletion.actualEnd?.getTime()).toBe(new Date(completed.actualEnd).getTime());
-      const reportAfterCompletionResponse = await fetch(
-        `${baseUrl}/api/reports/changes?page=1&pageSize=100&cursorPaging=true&exportChangeIds=${changeId}`,
-        { headers: { "x-test-user": userId } },
-      );
-      expect(reportAfterCompletionResponse.status).toBe(200);
-      const reportAfterCompletion = await reportAfterCompletionResponse.json() as {
-        changes: Array<{ status: string; actualEnd: string | null }>;
-      };
-      expect(reportAfterCompletion.changes[0]).toMatchObject({
-        status: "completed",
-        actualEnd: completed.actualEnd,
-      });
+      expect(completeResponse.status).toBe(400);
+      const [afterRejectedCompletion] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(afterRejectedCompletion.status).toBe("completed");
+      expect(afterRejectedCompletion.actualEnd?.getTime()).toBe(previousActualEnd.getTime());
     } finally {
       await db.delete(auditLogs).where(eq(auditLogs.recordId, changeId));
       await db.delete(changes).where(eq(changes.id, changeId));
@@ -2759,6 +2735,130 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         allowAction.cancel();
         await Promise.allSettled(Object.values(requests));
         guardSpy.mockRestore();
+        await db.delete(changes).where(eq(changes.id, changeId));
+        await db.delete(users).where(eq(users.id, managerId));
+      }
+    },
+    15_000,
+  );
+
+  it.each([
+    { terminalAction: "complete", firstOperation: "terminal" },
+    { terminalAction: "complete", firstOperation: "manual" },
+    { terminalAction: "cancel", firstOperation: "terminal" },
+    { terminalAction: "cancel", firstOperation: "manual" },
+  ] as const)(
+    "does not let a manual status edit reopen a change when $terminalAction commits $firstOperation",
+    async ({ terminalAction, firstOperation }) => {
+      const managerId = randomUUID();
+      const changeId = randomUUID();
+      const submittedAt = new Date("2026-10-01T10:00:00.000Z");
+      const actualStart = new Date("2026-10-02T10:00:00.000Z");
+
+      await db.insert(users).values({
+        id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "Change", lastName: "Manager",
+      });
+      await db.insert(changes).values({
+        id: changeId,
+        changeNumber: `TEST-${changeId}`,
+        title: "Concurrent manual status and closure",
+        type: "standard",
+        status: "in_progress",
+        risk: "low",
+        submittedAt,
+        actualStart,
+        actualEnd: null,
+        cancelledAt: null,
+      });
+
+      type Operation = "manual" | "terminal";
+      const reached: Record<Operation, () => void> = { manual: () => {}, terminal: () => {} };
+      const release: Record<Operation, () => void> = { manual: () => {}, terminal: () => {} };
+      const committed: Record<Operation, () => void> = { manual: () => {}, terminal: () => {} };
+      const reachedPromises = {
+        manual: new Promise<void>(resolve => { reached.manual = resolve; }),
+        terminal: new Promise<void>(resolve => { reached.terminal = resolve; }),
+      };
+      const releasePromises = {
+        manual: new Promise<void>(resolve => { release.manual = resolve; }),
+        terminal: new Promise<void>(resolve => { release.terminal = resolve; }),
+      };
+      const committedPromises = {
+        manual: new Promise<void>(resolve => { committed.manual = resolve; }),
+        terminal: new Promise<void>(resolve => { committed.terminal = resolve; }),
+      };
+      const originalGuard = storage.updateChangeWithCabStatusGuard.bind(storage);
+      const guardSpy = vi.spyOn(storage, "updateChangeWithCabStatusGuard")
+        .mockImplementation(async (id, update, options) => {
+          if (id !== changeId) return originalGuard(id, update, options);
+          const operation: Operation = update.status === "in_progress" ? "manual" : "terminal";
+          reached[operation]();
+          await releasePromises[operation];
+          try {
+            return await originalGuard(id, update, options);
+          } finally {
+            committed[operation]();
+          }
+        });
+
+      const manualRequest = fetch(`${baseUrl}/api/changes/${changeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": managerId },
+        body: JSON.stringify({ status: "in_progress", title: "Stale manual edit" }),
+      });
+      const terminalRequest = terminalAction === "complete"
+        ? fetch(`${baseUrl}/api/changes/${changeId}/complete`, {
+            method: "POST",
+            headers: { "x-test-user": managerId },
+          })
+        : fetch(`${baseUrl}/api/changes/${changeId}/cancel`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-test-user": managerId },
+            body: JSON.stringify({ reason: "The change is no longer needed." }),
+          });
+
+      try {
+        await Promise.all([reachedPromises.manual, reachedPromises.terminal]);
+        const first: Operation = firstOperation;
+        const second: Operation = first === "manual" ? "terminal" : "manual";
+
+        release[first]();
+        const firstResponse = first === "manual" ? await manualRequest : await terminalRequest;
+        expect(firstResponse.status).toBe(200);
+        await firstResponse.json();
+        await committedPromises[first];
+
+        release[second]();
+        const secondResponse = second === "manual" ? await manualRequest : await terminalRequest;
+        if (second === "manual") {
+          expect(secondResponse.status).toBe(409);
+          expect(await secondResponse.json()).toMatchObject({ code: "CHANGE_STATUS_CLOSED" });
+        } else {
+          expect(secondResponse.status).toBe(200);
+          await secondResponse.json();
+        }
+        await committedPromises[second];
+
+        const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+        const expectedStatus = terminalAction === "complete" ? "completed" : "cancelled";
+        expect(savedChange.status).toBe(expectedStatus);
+        expect(savedChange.submittedAt).toEqual(submittedAt);
+        expect(savedChange.actualStart).toEqual(actualStart);
+        expect(savedChange.title).toBe(first === "manual" ? "Stale manual edit" : "Concurrent manual status and closure");
+        if (terminalAction === "complete") {
+          expect(savedChange.actualEnd).toBeInstanceOf(Date);
+          expect(savedChange.cancelledAt).toBeNull();
+        } else {
+          expect(savedChange.actualEnd).toBeNull();
+          expect(savedChange.cancelledAt).toBeInstanceOf(Date);
+        }
+      } finally {
+        release.manual();
+        release.terminal();
+        await Promise.allSettled([manualRequest, terminalRequest]);
+        guardSpy.mockRestore();
+        await db.delete(auditLogs).where(eq(auditLogs.recordId, changeId));
         await db.delete(changes).where(eq(changes.id, changeId));
         await db.delete(users).where(eq(users.id, managerId));
       }

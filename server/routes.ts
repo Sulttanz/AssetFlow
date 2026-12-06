@@ -13674,6 +13674,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           userAgent: req.get("user-agent"),
         },
         preserveActualEnd: true,
+        ...(body.status !== undefined ? {
+          disallowedCurrentStatuses: body.status === "completed" ? ["cancelled"] : ["completed", "cancelled"],
+        } : {}),
         escalationActor: {
           id: (req.user as any).id,
           label: [
@@ -13700,6 +13703,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(409).json({
           message: "A risk or change-type escalation cannot be saved after implementation starts or the change is closed. Create a follow-up change for CAB review.",
           code: "CAB_ESCALATION_AFTER_START",
+        });
+      }
+      if (result.statusInvalid) {
+        return res.status(409).json({
+          message: "Completed or cancelled changes cannot have their status changed through a manual edit.",
+          code: "CHANGE_STATUS_CLOSED",
         });
       }
       if (result.cabPending) {
