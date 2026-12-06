@@ -1069,6 +1069,93 @@ describe("change detail CAB approvals", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("resets the CAB picker when opening another change during a pending retry", async () => {
+    auth.isAdmin = true;
+    const users = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    const { user, panel } = await openApprovals([], [], [], [], users);
+    const firstChange = change([]);
+    const secondChange = {
+      ...change([]),
+      id: "change-2",
+      changeNumber: "CHG-2",
+      title: "Second CAB review fixture",
+    };
+    queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], {
+      changes: [firstChange, secondChange],
+      total: 2,
+    });
+
+    let resolveRetry!: (response: {
+      ok: boolean;
+      status: number;
+      json: () => Promise<UserSummaryFixture[]>;
+      text: () => Promise<string>;
+    }) => void;
+    const pendingRetry = new Promise<{
+      ok: boolean;
+      status: number;
+      json: () => Promise<UserSummaryFixture[]>;
+      text: () => Promise<string>;
+    }>(resolve => { resolveRetry = resolve; });
+    let userListRequestCount = 0;
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url === "/api/users") {
+        userListRequestCount += 1;
+        if (userListRequestCount === 1) {
+          return Promise.resolve({
+            ok: false,
+            status: 503,
+            json: async () => [],
+            text: async () => "Temporary user-list failure",
+          });
+        }
+        return pendingRetry;
+      }
+      if (url === "/api/changes/change-1") return Promise.resolve({ ok: true, json: async () => firstChange });
+      if (url === "/api/changes/change-2") return Promise.resolve({ ok: true, json: async () => secondChange });
+      if (url.startsWith("/api/changes?")) {
+        return Promise.resolve({ ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) });
+      }
+      if (url === "/api/changes/pending-votes") return Promise.resolve({ ok: true, json: async () => [] });
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }));
+
+    await user.click(within(panel).getByRole("combobox"));
+    expect(await within(panel).findByText("Could not refresh account eligibility. No users are available until a refresh succeeds.")).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(userListRequestCount).toBe(2));
+
+    const firstDialog = screen.getByRole("dialog", { name: "CAB review fixture" });
+    await user.click(within(firstDialog).getAllByRole("button", { name: "Close" })[0]);
+    await user.click(await screen.findByText("Second CAB review fixture"));
+    await user.click(screen.getByRole("tab", { name: /Approvals \(/ }));
+
+    const secondPanel = within(screen.getByRole("tabpanel", { name: /Approvals \(/ }));
+    const secondPicker = secondPanel.getByRole("combobox");
+    const secondAddButton = secondPanel.getByRole("button", { name: "Add Approver" }) as HTMLButtonElement;
+    expect(secondPicker.getAttribute("aria-expanded")).toBe("false");
+    expect(secondPicker.textContent).toContain("Select a user…");
+    expect(secondAddButton.disabled).toBe(true);
+
+    await act(async () => {
+      resolveRetry({
+        ok: true,
+        status: 200,
+        json: async () => users,
+        text: async () => "",
+      });
+      await pendingRetry;
+    });
+    await waitFor(() => expect(queryClient.getQueryState(["/api/users"])?.fetchStatus).toBe("idle"));
+
+    expect(secondPicker.getAttribute("aria-expanded")).toBe("false");
+    expect(secondPicker.textContent).toContain("Select a user…");
+    expect(secondAddButton.disabled).toBe(true);
+  });
+
   it("refreshes CAB account eligibility while the Approvals tab is visible", async () => {
     auth.isAdmin = true;
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

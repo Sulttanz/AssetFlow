@@ -735,6 +735,8 @@ export default function Changes() {
   const [approverUsersRefreshState, setApproverUsersRefreshState] = useState<"idle" | "refreshing" | "ready" | "error">("idle");
   const [approverPickerOpen, setApproverPickerOpen] = useState(false);
   const approverPickerInteractionRef = useRef(0);
+  const approverChangeIdRef = useRef<string | undefined>(undefined);
+  const approverChangeGenerationRef = useRef(0);
   const [pendingVotesOpen, setPendingVotesOpen] = useState(false);
 
   useEffect(() => {
@@ -1079,6 +1081,10 @@ export default function Changes() {
   }
 
   const currentChange = detailChange?.id === selectedChange?.id ? detailChange : selectedChange;
+  if (approverChangeIdRef.current !== currentChange?.id) {
+    approverChangeIdRef.current = currentChange?.id;
+    approverChangeGenerationRef.current += 1;
+  }
   useEffect(() => {
     setBlackoutAcknowledged(false);
   }, [currentChange?.id]);
@@ -1086,6 +1092,8 @@ export default function Changes() {
   useEffect(() => {
     setAddApproverUserId("");
     setApproverUsersRefreshState("idle");
+    setApproverPickerOpen(false);
+    approverPickerInteractionRef.current += 1;
   }, [currentChange?.id]);
   useEffect(() => {
     if (approverUsersQuery.isError) {
@@ -1135,9 +1143,11 @@ export default function Changes() {
     );
   async function refreshApproverUsers(openPickerOnSuccess = false) {
     const interactionAtStart = approverPickerInteractionRef.current;
+    const changeGenerationAtStart = approverChangeGenerationRef.current;
     setApproverUsersRefreshState("refreshing");
     setAddApproverUserId("");
     const result = await refetchUsers();
+    if (approverChangeGenerationRef.current !== changeGenerationAtStart) return;
     setApproverUsersRefreshState(result.isSuccess ? "ready" : "error");
     if (openPickerOnSuccess && approverPickerInteractionRef.current === interactionAtStart) {
       setApproverPickerOpen(result.isSuccess);
