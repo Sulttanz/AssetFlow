@@ -76,10 +76,10 @@ async function openApprovals(
   queryClient.setQueryData(["/api/users"], users);
   queryClient.setQueryData(["/api/departments"], []);
   const user = userEvent.setup();
-  render(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
+  const view = render(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
   await user.click(await screen.findByText("CAB review fixture"));
   await user.click(screen.getByRole("tab", { name: /Approvals \(/ }));
-  return { user, panel: screen.getByRole("tabpanel", { name: /Approvals \(/ }) };
+  return { user, panel: screen.getByRole("tabpanel", { name: /Approvals \(/ }), rerender: view.rerender };
 }
 
 beforeEach(() => {
@@ -1060,6 +1060,32 @@ describe("change detail CAB approvals", () => {
     } finally {
       await act(async () => { focusManager.setFocused(true); });
     }
+  });
+
+  it("stops CAB account polling after change-management permission is revoked", async () => {
+    auth.isChangeManager = true;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const users = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    const { rerender, panel } = await openApprovals([], [], [], [], users);
+    const userListRequests = vi.fn(async () => ({ ok: true, json: async () => users }));
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url === "/api/users") return userListRequests();
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }));
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(userListRequests).toHaveBeenCalledTimes(1);
+    expect(within(panel).getByRole("button", { name: "Add Approver" })).toBeTruthy();
+
+    auth.isChangeManager = false;
+    rerender(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
+    expect(within(panel).queryByRole("button", { name: "Add Approver" })).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+
+    expect(userListRequests).toHaveBeenCalledTimes(1);
   });
 
   it("fails closed after a scheduled CAB user refresh fails and recovers from a later poll", async () => {
