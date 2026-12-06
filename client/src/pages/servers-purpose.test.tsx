@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "@/hooks/use-language";
 import { buildServerPurposeOptions } from "@/lib/server-purpose-options";
@@ -118,5 +118,30 @@ describe("CMDB server purpose UI", () => {
     expect(document.documentElement.dir).toBe("rtl");
     expect(screen.getByRole("columnheader", { name: "الغرض من الخادم" })).toBeTruthy();
     expect(screen.getByText("قاعدة بيانات")).toBeTruthy();
+  });
+
+  it("keeps server search and API filters aligned through editing, clearing and browser history", async () => {
+    window.history.replaceState({}, "", "/servers?search=db&status=offline&criticalOnly=true&osPlatform=linux&environment=production");
+    render(<LanguageProvider><Servers /></LanguageProvider>);
+    const input = screen.getByRole("textbox", { name: "Search servers" }) as HTMLInputElement;
+    const lastListUrl = () => state.queryOptions.filter(option =>
+      option.queryKey[0] === "/api/servers" && typeof option.queryKey[1] === "string" && option.queryKey[1].startsWith("/api/servers?"),
+    ).at(-1).queryKey[1];
+    expect(input.value).toBe("db");
+    expect(lastListUrl()).toContain("status=offline");
+    expect(lastListUrl()).toContain("criticalOnly=true");
+    expect(lastListUrl()).toContain("environment=production");
+    fireEvent.change(input, { target: { value: "mail" } });
+    expect(new URLSearchParams(window.location.search).get("search")).toBe("mail");
+    expect(lastListUrl()).toContain("search=mail");
+    fireEvent.change(input, { target: { value: "" } });
+    expect(new URLSearchParams(window.location.search).has("search")).toBe(false);
+    act(() => window.history.back());
+    await waitFor(() => expect(input.value).toBe("mail"));
+    expect(lastListUrl()).toContain("search=mail");
+    act(() => window.history.forward());
+    await waitFor(() => expect(input.value).toBe(""));
+    expect(lastListUrl()).not.toContain("search=");
+    expect(state.requests).toHaveLength(0);
   });
 });

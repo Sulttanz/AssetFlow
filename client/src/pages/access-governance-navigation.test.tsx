@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -17,10 +17,50 @@ vi.mock("@/hooks/use-auth", () => ({
 vi.mock("@/components/layout/header", () => ({ default: () => null }));
 
 beforeEach(() => {
+  window.history.replaceState({}, "", "/access-governance");
   HTMLElement.prototype.hasPointerCapture = () => false;
   HTMLElement.prototype.setPointerCapture = () => undefined;
   HTMLElement.prototype.releasePointerCapture = () => undefined;
   Element.prototype.scrollIntoView = () => undefined;
+});
+
+it("restores governance filters and list requests through Back and Forward without modifying records", async () => {
+  window.history.replaceState({}, "", "/access-governance?status=expiry_review&search=payroll&employeeId=employee-1&department=Finance&privilegeTier=read_only&grantType=time_bound&criticalSystem=critical&expiryAfter=2026-01-01");
+  const requested: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    expect(init?.method ?? "GET").toBe("GET");
+    requested.push(String(input));
+    return new Response(JSON.stringify({
+      records: [], total: 0, page: 1, pageSize: 20,
+      expirySummary: { expiring: 0, expired: 0, pendingApproval: 0, pendingProvisioning: 0, reviewDue: 0 },
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  const client = new QueryClient({ defaultOptions: {
+    queries: { retry: false, gcTime: 0, staleTime: Infinity, queryFn: async () => [] },
+  } });
+  client.setQueryData(["/api/employees"], [{
+    id: "employee-1", firstName: "Amina", lastName: "Khan", department: "Finance", status: "active",
+  }]);
+  render(<QueryClientProvider client={client}><AccessGovernance /></QueryClientProvider>);
+  const search = screen.getByRole("textbox", { name: "Search access records" }) as HTMLInputElement;
+  await waitFor(() => expect(requested.at(-1)).toContain("search=payroll"));
+  expect(requested.at(-1)).toContain("status=expiry_review");
+  expect(requested.at(-1)).toContain("department=Finance");
+  expect(requested.at(-1)).toContain("privilegeTier=read_only");
+  expect(requested.at(-1)).toContain("expiryAfter=2026-01-01");
+  fireEvent.change(search, { target: { value: "ERP" } });
+  expect(new URLSearchParams(window.location.search).get("search")).toBe("ERP");
+  await waitFor(() => expect(requested.at(-1)).toContain("search=ERP"));
+  fireEvent.change(search, { target: { value: "" } });
+  expect(new URLSearchParams(window.location.search).has("search")).toBe(false);
+  act(() => window.history.back());
+  await waitFor(() => expect(search.value).toBe("ERP"));
+  act(() => window.history.back());
+  await waitFor(() => expect(search.value).toBe("payroll"));
+  act(() => window.history.forward());
+  await waitFor(() => expect(search.value).toBe("ERP"));
+  expect(screen.getByRole("combobox", { name: "Filter by status" }).textContent).toContain("Expired / Overdue");
+  client.clear();
 });
 
 afterEach(() => {

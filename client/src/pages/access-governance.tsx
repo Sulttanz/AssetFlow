@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useUrlFilter } from "@/hooks/use-url-filter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download, History, Loader2, Printer, Search, ShieldOff } from "lucide-react";
 import { ACCESS_TYPE_LABELS, ACCESS_TYPES, type AccessType } from "@shared/access-governance";
@@ -200,22 +201,19 @@ export default function AccessGovernance() {
   const userEmployeeId = (user as any)?.employeeId as string | undefined;
   const canManageRules = permissions.includes("access_sod_rule_manage") || permissions.includes("system_admin");
 
-  const initialParams = new URLSearchParams(window.location.search);
-  const [employeeFilter, setEmployeeFilter] = useState(initialParams.get("employeeId") ?? "all");
-  const [systemFilter, setSystemFilter] = useState("all");
-  const [departmentFilter, setDepartmentFilter] = useState("all");
-  const [privilegeFilter, setPrivilegeFilter] = useState<"all" | AccessEntitlementTier>("all");
-  const [grantTypeFilter, setGrantTypeFilter] = useState<"all" | "permanent" | "time_bound">("all");
-  const [criticalFilter, setCriticalFilter] = useState<"all" | "critical" | "noncritical">("all");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => {
-    const status = initialParams.get("status");
-    return status && ["pending_approval", "pending_provisioning", "active", "expiring_soon", "expired_overdue", "expiry_review", "review_due", "revoked", "rejected"].includes(status)
-      ? status as StatusFilter
-      : "all";
-  });
-  const [expiryAfter, setExpiryAfter] = useState("");
-  const [expiryBefore, setExpiryBefore] = useState("");
-  const [search, setSearch] = useState(initialParams.get("search") ?? "");
+  const [employeeFilter, setEmployeeFilter] = useUrlFilter<string>("employeeId", "all");
+  const [systemFilter, setSystemFilter] = useUrlFilter<string>("target", "all");
+  const [departmentFilter, setDepartmentFilter] = useUrlFilter<string>("department", "all");
+  const [privilegeFilter, setPrivilegeFilter] = useUrlFilter<"all" | AccessEntitlementTier>("privilegeTier", "all", ["all", ...ACCESS_ENTITLEMENT_TIERS]);
+  const [grantTypeFilter, setGrantTypeFilter] = useUrlFilter<"all" | "permanent" | "time_bound">("grantType", "all", ["all", "permanent", "time_bound"]);
+  const [criticalFilter, setCriticalFilter] = useUrlFilter<"all" | "critical" | "noncritical">("criticalSystem", "all", ["all", "critical", "noncritical"]);
+  const [statusFilter, setStatusFilter] = useUrlFilter<StatusFilter>("status", "all", [
+    "all", "pending_approval", "pending_provisioning", "active", "expiring_soon",
+    "expired_overdue", "expiry_review", "review_due", "revoked", "rejected",
+  ]);
+  const [expiryAfter, setExpiryAfter] = useUrlFilter<string>("expiryAfter", "");
+  const [expiryBefore, setExpiryBefore] = useUrlFilter<string>("expiryBefore", "");
+  const [search, setSearch] = useUrlFilter<string>("search", "");
   const [pageSize, setPageSize] = useTablePageSizePreference({
     userId: user?.id,
     field: "accessGovernancePageSize",

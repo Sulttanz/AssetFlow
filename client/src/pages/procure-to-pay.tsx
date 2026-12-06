@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useUrlFilter } from "@/hooks/use-url-filter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { FileText, Plus, RotateCcw, WalletCards, ArrowRightLeft, Search, Trash2 } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -52,13 +53,20 @@ export function PurchaseReturnsPage() { return <ProcureToPay section="returns" /
 export default function ProcureToPay({ section = "quotations" }: { section?: ProcurementSection }) {
   const { toast } = useToast();
   const { t } = useLanguage();
-  const [quoteSearch, setQuoteSearch] = useState("");
-  const [quoteStatusFilter, setQuoteStatusFilter] = useState("__all__");
-  const [invoiceSearch, setInvoiceSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
-  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState("__all__");
-  const [invoiceOverdueOnly, setInvoiceOverdueOnly] = useState(() => new URLSearchParams(window.location.search).get("overdue") === "true");
-  const [returnSearch, setReturnSearch] = useState("");
-  const [returnStatusFilter, setReturnStatusFilter] = useState("__all__");
+  const [search, setSearch] = useUrlFilter<string>("search", "");
+  const [statusFilter, setStatusFilter] = useUrlFilter<string>("status", "__all__", [
+    "__all__",
+    ...(section === "quotations" ? ["submitted", "accepted", "converted", "rejected", "expired"]
+      : section === "invoices" ? ["pending", "approved", "received", "void", "paid", "partially_paid"]
+      : ["draft", "approved", "rejected"]),
+  ]);
+  const [overdueValue, setOverdueValue] = useUrlFilter<string>("overdue", "false", ["true", "false"]);
+  const invoiceOverdueOnly = overdueValue === "true";
+  const setInvoiceOverdueOnly = (value: boolean) => setOverdueValue(String(value));
+  const quoteSearch = search, invoiceSearch = search, returnSearch = search;
+  const setQuoteSearch = setSearch, setInvoiceSearch = setSearch, setReturnSearch = setSearch;
+  const quoteStatusFilter = statusFilter, invoiceStatusFilter = statusFilter, returnStatusFilter = statusFilter;
+  const setQuoteStatusFilter = setStatusFilter, setInvoiceStatusFilter = setStatusFilter, setReturnStatusFilter = setStatusFilter;
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quotationDeleteTarget, setQuotationDeleteTarget] = useState<Quotation | null>(null);
   const [invoiceOpen, setInvoiceOpen] = useState(false);

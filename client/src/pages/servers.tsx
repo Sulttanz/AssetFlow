@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useUrlFilter } from "@/hooks/use-url-filter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ChevronLeft, ChevronRight, Eye, FileText, Pencil, Plus, Search, Server as ServerIcon, Trash2 } from "lucide-react";
 import Header from "@/components/layout/header";
@@ -128,15 +129,14 @@ export default function Servers() {
   const { t } = useLanguage();
   const { user } = useAuth();
   const canManageCmdb = !!user?.permissions?.some(permission => ["asset_update", "system_admin"].includes(permission));
-  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
-  const [osPlatform, setOsPlatform] = useState("all");
-  const [ciType, setCiType] = useState("all");
-  const [environment, setEnvironment] = useState("all");
-  const [criticalOnly, setCriticalOnly] = useState(false);
-  const [status, setStatus] = useState(() => {
-    const requested = new URLSearchParams(window.location.search).get("status");
-    return ["online", "maintenance", "offline", "degraded"].includes(requested ?? "") ? requested! : "all";
-  });
+  const [search, setSearch] = useUrlFilter<string>("search", "");
+  const [osPlatform, setOsPlatform] = useUrlFilter<string>("osPlatform", "all");
+  const [ciType, setCiType] = useUrlFilter<string>("ciType", "all");
+  const [environment, setEnvironment] = useUrlFilter<string>("environment", "all", ["all", "production", "staging", "development"]);
+  const [criticalValue, setCriticalValue] = useUrlFilter<string>("criticalOnly", "false", ["true", "false"]);
+  const criticalOnly = criticalValue === "true";
+  const setCriticalOnly = (value: boolean) => setCriticalValue(String(value));
+  const [status, setStatus] = useUrlFilter<string>("status", "all", ["all", "online", "maintenance", "offline", "degraded"]);
   const [pageSize, setPageSize] = useTablePageSizePreference({
     userId: user?.id,
     field: "serverPageSize",
@@ -149,6 +149,8 @@ export default function Servers() {
   const [form, setForm] = useState<ServerFormData>(emptyForm);
   const [selectedApplicationIds, setSelectedApplicationIds] = useState<string[]>([]);
   const [impactAcknowledged, setImpactAcknowledged] = useState(false);
+
+  useEffect(() => setPage(1), [search, osPlatform, ciType, environment, status, criticalOnly]);
 
   const listUrl = useMemo(() => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
