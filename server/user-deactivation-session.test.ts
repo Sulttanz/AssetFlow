@@ -281,14 +281,14 @@ describe("user deactivation session revocation", () => {
     }
   });
 
-  async function signIn(username: string): Promise<string> {
+  async function signIn(username: string, password = "correct horse battery staple"): Promise<string> {
     const response = await fetch(`${baseUrl}/api/login`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "x-forwarded-for": `198.51.100.${loginAddressCounter++}`,
       },
-      body: JSON.stringify({ username, password: "correct horse battery staple" }),
+      body: JSON.stringify({ username, password }),
     });
     const body = await response.text();
     expect(response.status, body).toBe(200);
@@ -397,6 +397,40 @@ describe("user deactivation session revocation", () => {
       ["user-session:target"],
     );
     expect(passwordChangeClient.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("revokes the reset user's sessions while keeping the administrator and unrelated users signed in", async () => {
+    const targetSession = await signIn("target");
+    const secondTargetSession = addSecondSession(targetSession);
+    const unrelatedSession = await signIn("other");
+    const administratorSession = await signIn("admin");
+    const newPassword = "Admin-reset-password-2026!";
+
+    const reset = await fetch(`${baseUrl}/api/users/target`, {
+      method: "PUT",
+      headers: { cookie: administratorSession, "content-type": "application/json" },
+      body: JSON.stringify({ password: newPassword }),
+    });
+    expect(reset.status).toBe(200);
+
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: targetSession } })).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: secondTargetSession } })).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: administratorSession } })).status).toBe(200);
+    expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: unrelatedSession } })).status).toBe(200);
+    expect(Array.from(authTestState.sessions.values())
+      .filter(saved => saved.passport?.user === "target")).toHaveLength(0);
+    expect(authTestState.query).toHaveBeenCalledWith(
+      `DELETE FROM "sessions" WHERE sess::jsonb->'passport'->>'user' = $1`,
+      ["target"],
+    );
+
+    const oldPasswordLogin = await fetch(`${baseUrl}/api/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "target", password: "correct horse battery staple" }),
+    });
+    expect(oldPasswordLogin.status).toBe(401);
+    expect(await signIn("target", newPassword)).toBeTruthy();
   });
 
   it("rejects a login verified with the old password before the password change", async () => {

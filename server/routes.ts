@@ -1430,6 +1430,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // old sessions available to be restored by a later reactivation.
       // Hash password if it's being updated
       let updateData = validatedData;
+      const isPasswordReset = Boolean(validatedData.password);
       if (validatedData.password) {
         const hashedPassword = await hashPassword(validatedData.password);
         updateData = {
@@ -1440,6 +1441,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const user = oldUser?.isActive && validatedData.isActive === false
         ? await withUserSessionLock(req.params.id, async () => {
+            if (isPasswordReset) {
+              const currentTarget = await storage.getUser(req.params.id);
+              if (!currentTarget) return undefined;
+              const lastLogin = new Date(Math.max(
+                Date.now(),
+                (currentTarget.lastLogin ? new Date(currentTarget.lastLogin).getTime() : 0) + 1,
+              ));
+              updateData = { ...updateData, lastLogin };
+            }
             try {
               await invalidateUserSessions(req.params.id);
             } catch (error) {
@@ -1518,6 +1528,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
             }
             return storage.updateUser(req.params.id, updateData);
           })
+        : isPasswordReset && oldUser
+          ? await withUserSessionLock(req.params.id, async () => {
+              const currentTarget = await storage.getUser(req.params.id);
+              if (!currentTarget) return undefined;
+              const lastLogin = new Date(Math.max(
+                Date.now(),
+                (currentTarget.lastLogin ? new Date(currentTarget.lastLogin).getTime() : 0) + 1,
+              ));
+              const updated = await storage.updateUser(req.params.id, { ...updateData, lastLogin });
+              if (!updated) return undefined;
+
+              // Match self-service password changes when an administrator edits
+              // their own account; otherwise revoke every session for the target.
+              if (req.user?.id === req.params.id) {
+                req.session.loginStamp = lastLogin.toISOString();
+                await invalidateOtherUserSessions(req.params.id, req.sessionID);
+              } else {
+                await invalidateUserSessions(req.params.id);
+              }
+              return updated;
+            })
         : await storage.updateUser(req.params.id, updateData);
       if (!user) {
         return res.status(404).json({ message: "User not found" });
