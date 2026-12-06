@@ -2338,6 +2338,90 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("clears the current finish time on reopen and records a fresh time on re-completion", async () => {
+    const userId = randomUUID();
+    const changeId = randomUUID();
+    const previousActualEnd = new Date("2024-04-15T09:30:00.000Z");
+
+    await db.insert(users).values({
+      id: userId, username: `manager-${userId}`, email: `${userId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Reopened completed change",
+      type: "standard",
+      status: "completed",
+      risk: "low",
+      actualEnd: previousActualEnd,
+    });
+
+    try {
+      const reopenResponse = await fetch(`${baseUrl}/api/changes/${changeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": userId },
+        body: JSON.stringify({ status: "in_progress" }),
+      });
+      expect(reopenResponse.status).toBe(200);
+      const reopened = await reopenResponse.json() as { status: string; actualEnd: string | null };
+      expect(reopened).toMatchObject({ status: "in_progress", actualEnd: null });
+
+      const [afterReopen] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(afterReopen.actualEnd).toBeNull();
+      const [reopenAudit] = await db.select().from(auditLogs)
+        .where(and(eq(auditLogs.tableName, "changes"), eq(auditLogs.recordId, changeId)));
+      expect(JSON.parse(reopenAudit.oldValues ?? "{}")).toMatchObject({
+        status: "completed",
+        actualEnd: previousActualEnd.toISOString(),
+      });
+      expect(JSON.parse(reopenAudit.newValues ?? "{}")).toMatchObject({
+        status: "in_progress",
+        actualEnd: null,
+        lifecycleEvent: "reopened",
+        previousActualEnd: previousActualEnd.toISOString(),
+      });
+
+      const reportAfterReopenResponse = await fetch(
+        `${baseUrl}/api/reports/changes?page=1&pageSize=100&cursorPaging=true&exportChangeIds=${changeId}`,
+        { headers: { "x-test-user": userId } },
+      );
+      expect(reportAfterReopenResponse.status).toBe(200);
+      const reportAfterReopen = await reportAfterReopenResponse.json() as {
+        changes: Array<{ status: string; actualEnd: string | null }>;
+      };
+      expect(reportAfterReopen.changes[0]).toMatchObject({ status: "in_progress", actualEnd: null });
+
+      const completeResponse = await fetch(`${baseUrl}/api/changes/${changeId}/complete`, {
+        method: "POST",
+        headers: { "x-test-user": userId },
+      });
+      expect(completeResponse.status).toBe(200);
+      const completed = await completeResponse.json() as { status: string; actualEnd: string };
+      expect(completed.status).toBe("completed");
+      expect(new Date(completed.actualEnd).getTime()).toBeGreaterThan(previousActualEnd.getTime());
+
+      const [afterRecompletion] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(afterRecompletion.actualEnd?.getTime()).toBe(new Date(completed.actualEnd).getTime());
+      const reportAfterCompletionResponse = await fetch(
+        `${baseUrl}/api/reports/changes?page=1&pageSize=100&cursorPaging=true&exportChangeIds=${changeId}`,
+        { headers: { "x-test-user": userId } },
+      );
+      expect(reportAfterCompletionResponse.status).toBe(200);
+      const reportAfterCompletion = await reportAfterCompletionResponse.json() as {
+        changes: Array<{ status: string; actualEnd: string | null }>;
+      };
+      expect(reportAfterCompletion.changes[0]).toMatchObject({
+        status: "completed",
+        actualEnd: completed.actualEnd,
+      });
+    } finally {
+      await db.delete(auditLogs).where(eq(auditLogs.recordId, changeId));
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, userId));
+    }
+  });
+
   it("rejects dedicated completion for a user without change_manage", async () => {
     const userId = randomUUID();
     const changeId = randomUUID();

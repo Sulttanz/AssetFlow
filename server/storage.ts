@@ -5093,6 +5093,7 @@ export class DatabaseStorage implements IStorage {
         type: changes.type,
         risk: changes.risk,
         actualStart: changes.actualStart,
+        actualEnd: changes.actualEnd,
         submittedAt: changes.submittedAt,
         approvedAt: changes.approvedAt,
       }).from(changes).where(eq(changes.id, id)).for("update");
@@ -5262,7 +5263,12 @@ export class DatabaseStorage implements IStorage {
       if (resultingStatus === "in_progress" && current.status !== "in_progress" && change.actualStart === undefined) {
         guardedChange = { ...guardedChange, actualStart: new Date() };
       }
-      if (resultingStatus === "completed" && current.status !== "completed" && change.actualEnd === undefined) {
+      const reopeningCompletedChange = current.status === "completed" && resultingStatus === "in_progress";
+      if (reopeningCompletedChange) {
+        // actualEnd represents the current completed lifecycle. Clear it on
+        // reopen; the prior value is retained in the audit entry below.
+        guardedChange = { ...guardedChange, actualEnd: null };
+      } else if (resultingStatus === "completed" && current.status !== "completed" && change.actualEnd === undefined) {
         guardedChange = { ...guardedChange, actualEnd: new Date() };
       }
 
@@ -5270,6 +5276,28 @@ export class DatabaseStorage implements IStorage {
         .set({ ...guardedChange, updatedAt: new Date() })
         .where(eq(changes.id, id))
         .returning();
+      if (updated && reopeningCompletedChange) {
+        const previousActualEnd = current.actualEnd?.toISOString() ?? null;
+        await tx.insert(auditLogs).values({
+          userId: options?.assignmentAuditContext?.actorId ?? null,
+          action: "UPDATE",
+          tableName: "changes",
+          recordId: updated.id,
+          recordName: `Change ${current.changeNumber}: ${current.title}`,
+          oldValues: JSON.stringify({
+            status: current.status,
+            actualEnd: previousActualEnd,
+          }),
+          newValues: JSON.stringify({
+            status: updated.status,
+            actualEnd: null,
+            lifecycleEvent: "reopened",
+            previousActualEnd,
+          }),
+          ipAddress: options?.assignmentAuditContext?.ipAddress ?? null,
+          userAgent: options?.assignmentAuditContext?.userAgent ?? null,
+        });
+      }
       if (updated?.status === "approved") await ensureApprovedProjectChangeTask(tx, updated.id);
       if (updated && options?.ensureDefaultStages) {
         await ensureDefaultChangeStagesInTransaction(tx, updated.id);
