@@ -431,6 +431,20 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
         status: projectRisks.status,
       }).from(projectRisks).where(inArray(projectRisks.projectId, projectIds)),
     ]);
+    const completedReviewRows = await db.select({
+      projectId: projectRisks.projectId,
+      riskId: projectRiskReviews.riskId,
+      riskTitle: projectRisks.title,
+      reviewerName: projectRiskReviews.reviewerName,
+      completedAt: projectRiskReviews.completedAt,
+      probability: projectRiskReviews.probability,
+      impact: projectRiskReviews.impact,
+      residualProbability: projectRiskReviews.residualProbability,
+      residualImpact: projectRiskReviews.residualImpact,
+    }).from(projectRiskReviews)
+      .innerJoin(projectRisks, eq(projectRisks.id, projectRiskReviews.riskId))
+      .where(inArray(projectRisks.projectId, projectIds))
+      .orderBy(desc(projectRiskReviews.completedAt), desc(projectRiskReviews.id));
     const latestBaseline = new Map<string, typeof baselineRows[number]>();
     const baselinesByProject = new Map<string, typeof baselineRows>();
     for (const baseline of baselineRows) {
@@ -485,6 +499,23 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
           residualAssessed: risk.residualProbability !== null && risk.residualImpact !== null,
         };
       });
+      const completedReviews = completedReviewRows
+        .filter(review => review.projectId === project.id)
+        .map(review => ({
+          riskId: review.riskId,
+          riskTitle: review.riskTitle,
+          reviewerName: review.reviewerName,
+          completedAt: formatDateDisplay(review.completedAt),
+          inherentProbability: review.probability,
+          inherentImpact: review.impact,
+          inherentScore: review.probability * review.impact,
+          residualProbability: review.residualProbability,
+          residualImpact: review.residualImpact,
+          residualScore: review.residualProbability !== null && review.residualImpact !== null
+            ? review.residualProbability * review.residualImpact
+            : null,
+          residualAssessed: review.residualProbability !== null && review.residualImpact !== null,
+        }));
       return {
         projectId: project.id, title: project.title || project.name,
         budget: Number(project.budget), actualSpend: Number(project.actualSpend),
@@ -501,7 +532,7 @@ export function registerProjectWorkspaceRoutes(app: Express, requireAuth: Reques
         } : null,
         baselineComparisons: projectBaselineComparisons,
         tasks: countStatuses(tasks), milestones: countStatuses(milestones),
-        risks: { total: risks.length, inherentHeatmap, residualHeatmap, details: riskDetails },
+        risks: { total: risks.length, inherentHeatmap, residualHeatmap, details: riskDetails, completedReviews },
       };
     }).sort((a, b) => a.title.localeCompare(b.title));
     return { projects: report, availableProjects, generatedAt: new Date().toISOString() };

@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { projectApi } from "@/lib/project-management-api";
 import { exportProjectGovernanceReport, type ProjectGovernanceView } from "@/lib/project-governance-export";
+import { formatDateDisplay } from "@shared/date-format";
 
 interface ProjectReport {
   projectId: string;
@@ -57,6 +58,19 @@ interface ProjectReport {
       residualScore: number;
       residualAssessed: boolean;
     }>;
+    completedReviews: Array<{
+      riskId: string;
+      riskTitle: string;
+      reviewerName: string;
+      completedAt: string;
+      inherentProbability: number;
+      inherentImpact: number;
+      inherentScore: number;
+      residualProbability: number | null;
+      residualImpact: number | null;
+      residualScore: number | null;
+      residualAssessed: boolean;
+    }>;
   };
 }
 
@@ -87,7 +101,7 @@ function signedMoney(value: number) {
 }
 
 function formatDate(value: string) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${value.slice(0, 10)}T12:00:00Z`));
+  return formatDateDisplay(value);
 }
 
 function ReportHeader({ title, description, icon: Icon }: { title: string; description: string; icon: typeof CalendarClock }) {
@@ -284,6 +298,10 @@ function Heatmap({ title, cells }: { title: string; cells: number[][] }) {
 
 function RiskReport({ projects }: { projects: ProjectReport[] }) {
   const totalRisks = projects.reduce((total, project) => total + project.risks.total, 0);
+  const completedReviews = projects.flatMap(project => project.risks.completedReviews.map(review => ({
+    ...review,
+    projectTitle: project.title,
+  })));
   const cells = useMemo(() => projects.reduce(({ inherent, residual }, project) => {
     for (let probability = 0; probability < 5; probability += 1) {
       for (let impact = 0; impact < 5; impact += 1) {
@@ -319,6 +337,51 @@ function RiskReport({ projects }: { projects: ProjectReport[] }) {
           {!details.length && <TableRow><TableCell colSpan={5} className="py-10 text-center text-muted-foreground">No project risks are recorded.</TableCell></TableRow>}
           </TableBody>
         </Table></div></CardContent>
+      </Card>
+      <Card className="border-slate-200 bg-white shadow-sm">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">Completed risk reviews</CardTitle>
+          <CardDescription>{completedReviews.length} completed review snapshots across {projects.length} {projects.length === 1 ? "project" : "projects"}. Exposure values are the values captured when each review was completed.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="hidden overflow-x-auto md:block">
+            <Table>
+              <TableHeader><TableRow>
+                <TableHead>Project / risk</TableHead><TableHead>Reviewer</TableHead><TableHead>Completed</TableHead>
+                <TableHead>Inherent exposure</TableHead><TableHead className="text-right">Score</TableHead>
+                <TableHead>Residual exposure</TableHead><TableHead className="text-right">Score</TableHead>
+              </TableRow></TableHeader>
+              <TableBody>{completedReviews.map((review, index) => <TableRow key={`${review.riskId}-${review.completedAt}-${index}`}>
+                <TableCell><span className="font-medium">{review.riskTitle}</span><span className="block text-xs text-muted-foreground">{review.projectTitle}</span></TableCell>
+                <TableCell>{review.reviewerName}</TableCell>
+                <TableCell>{review.completedAt}</TableCell>
+                <TableCell>{review.inherentProbability} × {review.inherentImpact}</TableCell>
+                <TableCell className="text-right tabular-nums">{review.inherentScore}</TableCell>
+                <TableCell>
+                  {review.residualProbability ?? "—"} × {review.residualImpact ?? "—"}
+                  {!review.residualAssessed && <span className="block text-xs text-muted-foreground">Not assessed</span>}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{review.residualScore ?? "—"}</TableCell>
+              </TableRow>)}
+              {!completedReviews.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">No completed risk reviews are recorded.</TableCell></TableRow>}
+              </TableBody>
+            </Table>
+          </div>
+          <div className="space-y-3 md:hidden">{completedReviews.map((review, index) => (
+            <article key={`${review.riskId}-${review.completedAt}-${index}`} className="space-y-2 rounded-lg border border-slate-200 p-3">
+              <div><h3 className="font-medium">{review.riskTitle}</h3><p className="text-xs text-muted-foreground">{review.projectTitle}</p></div>
+              <div className="grid grid-cols-2 gap-2 text-sm">
+                <span className="text-muted-foreground">Reviewer</span><span className="text-right">{review.reviewerName}</span>
+                <span className="text-muted-foreground">Completed</span><span className="text-right">{review.completedAt}</span>
+                <span className="text-muted-foreground">Inherent</span><span className="text-right">{review.inherentProbability} × {review.inherentImpact} = {review.inherentScore}</span>
+                <span className="text-muted-foreground">Residual</span><span className="text-right">
+                  {review.residualProbability ?? "—"} × {review.residualImpact ?? "—"} = {review.residualScore ?? "—"}
+                  {!review.residualAssessed && <span className="block text-xs text-muted-foreground">Not assessed</span>}
+                </span>
+              </div>
+            </article>
+          ))}{!completedReviews.length && <p className="py-8 text-center text-sm text-muted-foreground">No completed risk reviews are recorded.</p>}</div>
+        </CardContent>
       </Card>
     </>
   );

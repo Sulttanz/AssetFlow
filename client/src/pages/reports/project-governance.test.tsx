@@ -37,6 +37,7 @@ const project = (overrides: Record<string, unknown> = {}) => ({
     inherentHeatmap: Array.from({ length: 5 }, () => Array(5).fill(0)),
     residualHeatmap: Array.from({ length: 5 }, () => Array(5).fill(0)),
     details: [],
+      completedReviews: [],
   },
   ...overrides,
 });
@@ -118,6 +119,7 @@ describe("Project governance reports", () => {
           inherentProbability: 4, inherentImpact: 5, inherentScore: 20,
           residualProbability: 4, residualImpact: 5, residualScore: 20, residualAssessed: false,
         }],
+        completedReviews: [],
       },
     })];
     render(<ProjectGovernanceReport />);
@@ -125,6 +127,39 @@ describe("Project governance reports", () => {
     expect(screen.getByRole("heading", { name: "Residual exposure" })).toBeTruthy();
     expect(screen.getByText("Not assessed · using inherent")).toBeTruthy();
     expect(screen.getAllByText("4 × 5 = 20")).toHaveLength(2);
+  });
+
+  it("shows reviewer, DD-MM-YYYY completion date, and the exposure captured in each completed review", () => {
+    mockState.location = "/reports/risk-heatmap";
+    mockState.projects = [project({
+      risks: {
+        total: 1,
+        inherentHeatmap: Array.from({ length: 5 }, () => Array(5).fill(0)),
+        residualHeatmap: Array.from({ length: 5 }, () => Array(5).fill(0)),
+        details: [],
+        completedReviews: [{
+          riskId: "risk-1",
+          riskTitle: "Supplier delay",
+          reviewerName: "Jordan Reviewer",
+          completedAt: "14-02-2026",
+          inherentProbability: 3,
+          inherentImpact: 4,
+          inherentScore: 12,
+          residualProbability: 2,
+          residualImpact: 1,
+          residualScore: 2,
+          residualAssessed: true,
+        }],
+      },
+    })];
+    render(<ProjectGovernanceReport />);
+
+    expect(screen.getByText("Completed risk reviews")).toBeTruthy();
+    expect(screen.getAllByText("Jordan Reviewer").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("14-02-2026").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("3 × 4").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("2 × 1").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("12").length).toBeGreaterThan(0);
   });
 
   it("exports the active view with the currently selected project", async () => {

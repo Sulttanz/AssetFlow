@@ -51,6 +51,19 @@ const project: ProjectGovernanceExportProject = {
       residualScore: 6,
       residualAssessed: true,
     }],
+    completedReviews: [{
+      riskId: "risk-1",
+      riskTitle: "Supplier delay",
+      reviewerName: "Jordan Reviewer",
+      completedAt: "14-02-2026",
+      inherentProbability: 3,
+      inherentImpact: 4,
+      inherentScore: 12,
+      residualProbability: 2,
+      residualImpact: 1,
+      residualScore: 2,
+      residualAssessed: true,
+    }],
   },
 };
 
@@ -95,6 +108,12 @@ describe("project governance spreadsheets", () => {
     expect(workbook.getWorksheet("Inherent exposure")!.getRow(3).values).toEqual([, 4, 0, 0, 0, 0, 1]);
     expect(workbook.getWorksheet("Residual exposure")!.getRow(5).values).toEqual([, 2, 0, 0, 1, 0, 0]);
     expect(workbook.getWorksheet("Risk register")!.getRow(2).values).toContain("Supplier delay");
+    const reviews = workbook.getWorksheet("Completed risk reviews")!;
+    expect(reviews.getRow(1).values).toContain("Completed on");
+    expect(reviews.getRow(2).values).toEqual([
+      , "Network refresh", "Supplier delay", "Jordan Reviewer", "14-02-2026",
+      3, 4, 12, 2, 1, 2, "Yes",
+    ]);
 
     const unassessed = { ...project, risks: { ...project.risks, details: project.risks.details.map(risk => ({
       ...risk, residualProbability: risk.inherentProbability, residualImpact: risk.inherentImpact,

@@ -47,6 +47,19 @@ export interface ProjectGovernanceExportProject {
       residualScore: number;
       residualAssessed: boolean;
     }>;
+    completedReviews: Array<{
+      riskId: string;
+      riskTitle: string;
+      reviewerName: string;
+      completedAt: string;
+      inherentProbability: number;
+      inherentImpact: number;
+      inherentScore: number;
+      residualProbability: number | null;
+      residualImpact: number | null;
+      residualScore: number | null;
+      residualAssessed: boolean;
+    }>;
   };
 }
 
@@ -196,6 +209,31 @@ export function buildProjectGovernanceWorkbook(
       }
     }
     finishWorksheet(register);
+
+    const reviews = workbook.addWorksheet("Completed risk reviews");
+    prepareWorksheet(reviews, [
+      "Project", "Risk", "Reviewer", "Completed on",
+      "Inherent probability", "Inherent impact", "Inherent score",
+      "Residual probability", "Residual impact", "Residual score", "Residual assessed",
+    ], [30, 36, 26, 18, 22, 18, 16, 22, 18, 16, 18]);
+    for (const project of projects) {
+      for (const review of project.risks.completedReviews) {
+        reviews.addRow([
+          project.title,
+          review.riskTitle,
+          review.reviewerName,
+          review.completedAt,
+          review.inherentProbability,
+          review.inherentImpact,
+          review.inherentScore,
+          review.residualProbability,
+          review.residualImpact,
+          review.residualScore,
+          review.residualAssessed ? "Yes" : "No",
+        ]);
+      }
+    }
+    finishWorksheet(reviews);
   }
 
   return workbook;

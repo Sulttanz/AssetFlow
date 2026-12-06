@@ -152,6 +152,7 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
         inherentHeatmap: Array.from({ length: 5 }, () => Array(5).fill(0)),
         residualHeatmap: Array.from({ length: 5 }, () => Array(5).fill(0)),
         details: [],
+          completedReviews: [],
       },
     });
     expect(report.availableProjects).toContainEqual({ projectId: emptyProject, title: "Empty fixture" });
@@ -199,7 +200,7 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
       dueDate: new Date("2026-12-01T12:00:00.000Z"),
       status: "Completed",
     });
-    await db.insert(s.projectRisks).values({
+    const [reportRisk] = await db.insert(s.projectRisks).values({
       projectId: emptyProject,
       title: "Supplier delay",
       category: "Schedule",
@@ -207,6 +208,33 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
       impact: 5,
       residualProbability: 2,
       residualImpact: 3,
+    }).returning();
+    await db.insert(s.projectRiskReviews).values({
+      riskId: reportRisk.id,
+      reviewerId: member,
+      reviewerName: "Project Reviewer",
+      completedAt: new Date("2026-03-14T12:00:00.000Z"),
+      probability: 3,
+      impact: 4,
+      residualProbability: 2,
+      residualImpact: 1,
+      status: "Identified",
+    });
+
+    const [restrictedRisk] = await db.insert(s.projectRisks).values({
+      projectId: restrictedProject,
+      title: "Restricted review",
+      category: "Compliance",
+      probability: 5,
+      impact: 5,
+    }).returning();
+    await db.insert(s.projectRiskReviews).values({
+      riskId: restrictedRisk.id,
+      reviewerName: "Restricted Reviewer",
+      completedAt: new Date("2026-03-15T12:00:00.000Z"),
+      probability: 5,
+      impact: 5,
+      status: "Identified",
     });
 
     const response = await request(`/api/reports/project-governance?projectId=${emptyProject}`);
@@ -249,9 +277,36 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
       total: 1,
       residualHeatmap: expect.any(Array),
       details: [expect.objectContaining({ inherentScore: 20, residualScore: 6, residualAssessed: true })],
+      completedReviews: [expect.objectContaining({
+        riskId: reportRisk.id,
+        riskTitle: "Supplier delay",
+        reviewerName: "Project Reviewer",
+        completedAt: "14-03-2026",
+        inherentProbability: 3,
+        inherentImpact: 4,
+        inherentScore: 12,
+        residualProbability: 2,
+        residualImpact: 1,
+        residualScore: 2,
+        residualAssessed: true,
+      })],
     });
     expect(report.risks.inherentHeatmap[3][4]).toBe(1);
     expect(report.risks.residualHeatmap[1][2]).toBe(1);
+    const riskExportResponse = await request(`/api/reports/project-governance/export.xlsx?view=risk&projectId=${emptyProject}`);
+    const riskWorkbook = new ExcelJS.Workbook();
+    await riskWorkbook.xlsx.load(Buffer.from(await riskExportResponse.arrayBuffer()));
+    const completedReviews = riskWorkbook.getWorksheet("Completed risk reviews")!;
+    expect(completedReviews.getRow(2).values).toEqual([
+      , "Empty fixture", "Supplier delay", "Project Reviewer", "14-03-2026",
+      3, 4, 12, 2, 1, 2, "Yes",
+    ]);
+
+    const allRiskExportResponse = await request("/api/reports/project-governance/export.xlsx?view=risk");
+    const allRiskWorkbook = new ExcelJS.Workbook();
+    await allRiskWorkbook.xlsx.load(Buffer.from(await allRiskExportResponse.arrayBuffer()));
+    const allCompletedReviews = allRiskWorkbook.getWorksheet("Completed risk reviews")!.getSheetValues().flat();
+    expect(allCompletedReviews).not.toContain("Restricted Reviewer");
   });
 
   it("keeps demo accounts read-only even when assigned as a project manager", async () => {
