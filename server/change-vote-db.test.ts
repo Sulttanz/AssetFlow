@@ -984,11 +984,19 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       status: "submitted",
     });
 
-    const removedApproval = await storage.createChangeApproval({
-      changeId,
-      approverId,
-      decision: "pending",
-    });
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    let removedApproval: Awaited<ReturnType<typeof storage.createChangeApproval>>;
+    try {
+      const assignmentResponse = await fetch(`${baseUrl}/api/changes/${changeId}/approvals`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-user": managerId },
+        body: JSON.stringify({ approverId }),
+      });
+      expect(assignmentResponse.status).toBe(201);
+      removedApproval = await assignmentResponse.json();
+    } finally {
+      permissionSpy.mockRestore();
+    }
     const activeApproval = await storage.createChangeApproval({
       changeId,
       approverId: activeApproverId,
@@ -1020,11 +1028,36 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
     expect(await storage.deleteUser(managerId)).toBe(true);
 
-    const [removalAudit] = await db.select().from(auditLogs).where(eq(auditLogs.recordId, removedApproval.id));
+    const cabAuditEvents = await db.select().from(auditLogs).where(eq(auditLogs.recordId, removedApproval.id));
+    const assignmentAudit = cabAuditEvents.find(event => event.action === "CREATE");
+    const removalAudit = cabAuditEvents.find(event => event.action === "DELETE");
+    expect(cabAuditEvents).toHaveLength(2);
+    expect(assignmentAudit).toMatchObject({
+      userId: null,
+      actorName: "Original Manager",
+      action: "CREATE",
+      tableName: "change_approvals",
+      recordName: `CAB approver Original Approver on change ${changeId}`,
+    });
+    expect(JSON.parse(assignmentAudit!.newValues!)).toMatchObject({
+      changeId,
+      approverId,
+      approverLabel: "Original Approver",
+      decision: "pending",
+    });
     expect(removalAudit).toMatchObject({
       userId: null,
+      actorName: "Original Manager",
       action: "DELETE",
       tableName: "change_approvals",
+      recordName: `CAB approver Original Approver on change ${changeId}`,
+    });
+    expect(JSON.parse(removalAudit!.newValues!)).toMatchObject({
+      changeId,
+      approverId,
+      approverLabel: "Original Approver",
+      removedById: managerId,
+      removedByLabel: "Original Manager",
     });
 
     const history = await storage.getAllChangeApprovalRecords(changeId);
@@ -3060,14 +3093,14 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
           action: "DELETE",
           tableName: "change_approvals",
           recordId: pendingAId,
-          recordName: `CAB approver ${pendingVoterAId} on change ${changeId}`,
+          recordName: `CAB approver CAB Approver on change ${changeId}`,
         }),
         expect.objectContaining({
           userId: managerBId,
           action: "DELETE",
           tableName: "change_approvals",
           recordId: pendingBId,
-          recordName: `CAB approver ${pendingVoterBId} on change ${changeId}`,
+          recordName: `CAB approver CAB Approver on change ${changeId}`,
         }),
       ]));
       expect(JSON.parse(removalAudits[0].newValues!)).toMatchObject({
@@ -3359,7 +3392,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         action: "DELETE",
         tableName: "change_approvals",
         recordId: approvalAId,
-        recordName: `CAB approver ${approverAId} on change ${changeAId}`,
+         recordName: `CAB approver CAB Approver A on change ${changeAId}`,
       });
       expect(JSON.parse(auditA[0].newValues!)).toMatchObject({
         changeId: changeAId, approverId: approverAId, removedById: managerId,
@@ -3369,7 +3402,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         action: "DELETE",
         tableName: "change_approvals",
         recordId: approvalBId,
-        recordName: `CAB approver ${approverBId} on change ${changeBId}`,
+         recordName: `CAB approver CAB Approver B on change ${changeBId}`,
       });
       expect(JSON.parse(auditB[0].newValues!)).toMatchObject({
         changeId: changeBId, approverId: approverBId, removedById: managerId,

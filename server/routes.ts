@@ -13503,8 +13503,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Audit writes are best-effort: once the assignment is persisted, keep its
       // success response and notify CAB subscribers. A retry is rejected as a duplicate.
       await logAudit(user.id, "CREATE", "change_approvals", approval.id,
-        `CAB approver ${approverId} on change ${req.params.id}`,
-        null, { changeId: approval.changeId, approverId: approval.approverId, decision: approval.decision }, req);
+        `CAB approver ${approval.approverLabel || approval.originalApproverId} on change ${req.params.id}`,
+        null, {
+          changeId: approval.changeId,
+          approverId: approval.approverId,
+          approverLabel: approval.approverLabel,
+          decision: approval.decision,
+        }, req);
       await publishCabChange();
       res.status(201).json(approval);
     } catch (error: any) {
