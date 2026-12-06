@@ -1,5 +1,5 @@
 import { formatDateDisplay as appFormatDate, formatDateTime as appFormatDateTime } from "@/lib/date-utils";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
@@ -734,6 +734,7 @@ export default function Changes() {
   const [addApproverUserId, setAddApproverUserId] = useState<string>("");
   const [approverUsersRefreshState, setApproverUsersRefreshState] = useState<"idle" | "refreshing" | "ready" | "error">("idle");
   const [approverPickerOpen, setApproverPickerOpen] = useState(false);
+  const approverPickerInteractionRef = useRef(0);
   const [pendingVotesOpen, setPendingVotesOpen] = useState(false);
 
   useEffect(() => {
@@ -1132,12 +1133,15 @@ export default function Changes() {
     && (currentChange?.approvals ?? []).some(approval =>
       approval.approverId === addApproverUserId || approval.originalApproverId === addApproverUserId,
     );
-  async function refreshApproverUsers() {
+  async function refreshApproverUsers(openPickerOnSuccess = false) {
+    const interactionAtStart = approverPickerInteractionRef.current;
     setApproverUsersRefreshState("refreshing");
     setAddApproverUserId("");
     const result = await refetchUsers();
     setApproverUsersRefreshState(result.isSuccess ? "ready" : "error");
-    setApproverPickerOpen(result.isSuccess);
+    if (openPickerOnSuccess && approverPickerInteractionRef.current === interactionAtStart) {
+      setApproverPickerOpen(result.isSuccess);
+    }
   }
   const isWorking = workflowMutation.isPending || assignMutation.isPending;
 
@@ -1885,6 +1889,7 @@ export default function Changes() {
                           value={canAddSelectedApprover ? addApproverUserId : ""}
                           onValueChange={setAddApproverUserId}
                           onOpenChange={open => {
+                            approverPickerInteractionRef.current += 1;
                             setApproverPickerOpen(open);
                             if (open) void refreshApproverUsers();
                           }}
@@ -1939,7 +1944,7 @@ export default function Changes() {
                       {(approverUsersRefreshState === "error" || approverUsersQuery.isError) && (
                         <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
                           <span>Could not refresh account eligibility. No users are available until a refresh succeeds.</span>
-                          <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => void refreshApproverUsers()}>
+                          <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => void refreshApproverUsers(true)}>
                             Retry
                           </Button>
                         </div>

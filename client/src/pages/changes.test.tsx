@@ -1016,6 +1016,59 @@ describe("change detail CAB approvals", () => {
     expect(screen.getByRole("option", { name: "Alice" })).toBeTruthy();
   });
 
+  it.each([
+    ["successful", true],
+    ["failed", false],
+  ] as const)("keeps the CAB picker closed after a dismissed %s refresh", async (_outcome, succeeds) => {
+    auth.isAdmin = true;
+    const users = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    const { user, panel } = await openApprovals([], [], [], [], users);
+    await waitFor(() => expect(queryClient.getQueryState(["/api/users"])?.fetchStatus).toBe("idle"));
+
+    let resolveUserList!: (response: {
+      ok: boolean;
+      status: number;
+      json: () => Promise<UserSummaryFixture[]>;
+      text: () => Promise<string>;
+    }) => void;
+    const pendingResponse = new Promise<{
+      ok: boolean;
+      status: number;
+      json: () => Promise<UserSummaryFixture[]>;
+      text: () => Promise<string>;
+    }>(resolve => { resolveUserList = resolve; });
+    const userListRequests = vi.fn(() => pendingResponse);
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url === "/api/users") return userListRequests();
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }));
+
+    const picker = within(panel).getByRole("combobox");
+    await user.click(picker);
+    await waitFor(() => expect(userListRequests).toHaveBeenCalledTimes(1));
+    expect(picker.getAttribute("aria-expanded")).toBe("true");
+
+    await user.keyboard("{Escape}");
+    expect(picker.getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => {
+      resolveUserList({
+        ok: succeeds,
+        status: succeeds ? 200 : 503,
+        json: async () => users,
+        text: async () => "Temporary user-list failure",
+      });
+      await pendingResponse;
+    });
+    await waitFor(() => expect(queryClient.getQueryState(["/api/users"])?.fetchStatus).toBe("idle"));
+
+    expect(picker.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
   it("refreshes CAB account eligibility while the Approvals tab is visible", async () => {
     auth.isAdmin = true;
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
