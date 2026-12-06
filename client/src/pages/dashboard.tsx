@@ -164,6 +164,11 @@ export default function Dashboard() {
   });
   const actionLink = (item: ExecutiveDashboard["attentionQueue"][number]) => {
     const params = new URLSearchParams();
+    if (["overdue_invoice", "overdue_maintenance", "overdue_risk_review"].includes(item.type)) {
+      const prefix = `${item.type}:`;
+      const recordId = item.id.startsWith(prefix) ? item.id.slice(prefix.length) : "";
+      if (recordId) return `${item.href}?${new URLSearchParams({ recordId })}`;
+    }
     const search = (value: string) => { if (value.trim()) params.set("search", value.trim()); };
     if (item.type === "overdue_incident" || item.type === "overdue_service_request") {
       params.set("queue", "all");

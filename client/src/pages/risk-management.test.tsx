@@ -23,9 +23,19 @@ const risk = (id: string, likelihood: number, impact: number, residualLikelihood
   targetLikelihood: 1, targetImpact: 2, mitigationActions: [], reviewHistory: [], links: {},
   ciaImpact: { confidentiality: true, integrity: false, availability: true },
 }) as unknown as RiskRecord;
-afterEach(() => { cleanup(); fixtures.rows = []; fixtures.canManage = true; fixtures.mutations = []; });
+afterEach(() => { cleanup(); fixtures.rows = []; fixtures.canManage = true; fixtures.mutations = []; window.history.replaceState({}, "", "/"); });
 
 describe("IT risk matrix and assessment UI", () => {
+  it("opens an exact risk review for a read-only user despite renamed or duplicate titles", () => {
+    fixtures.canManage = false;
+    fixtures.rows = [{ ...risk("001", 2, 3, 1, 2), title: "Repeated name" }, { ...risk("002", 2, 3, 1, 2), title: "Repeated name" }];
+    window.history.replaceState({}, "", "/risks?recordId=002&search=old-name");
+    render(<RiskManagement />);
+    const dialog = screen.getByRole("dialog", { name: "Risk review details" });
+    expect(within(dialog).getByText("IT-RSK-002 · Repeated name")).toBeTruthy();
+    expect(within(dialog).queryByText(/IT-RSK-001/)).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /save/i })).toBeNull();
+  });
   it.each([true, false])("retains linked change exposure in the risk assessment with manage access %s", async canManage => {
     fixtures.canManage = canManage;
     fixtures.rows = [{

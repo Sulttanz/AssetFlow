@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import Maintenance from "./maintenance";
 
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: { id: "maintenance-viewer" } }) }));
@@ -24,6 +24,10 @@ afterAll(() => {
   vi.unstubAllGlobals();
   if (originalScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView;
   else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+});
+afterEach(() => {
+  cleanup();
+  window.history.replaceState({}, "", "/");
 });
 
 const testAsset = {
@@ -74,6 +78,15 @@ function renderMaintenance() {
 }
 
 describe("maintenance record form", () => {
+  it("opens the exact linked schedule without changing it", async () => {
+    window.history.replaceState({}, "", "/maintenance?recordId=schedule-1&search=obsolete-description");
+    renderMaintenance();
+    const dialog = await screen.findByRole("dialog", { name: "Maintenance schedule details" });
+    expect(await within(dialog).findByText("Quarterly service")).toBeTruthy();
+    expect(within(dialog).getByText(/Record ID: schedule-1/)).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: /save/i })).toBeNull();
+  });
+
   it("opens from a schedule with editable estimate and separate optional technician/vendor selectors", async () => {
     renderMaintenance();
 

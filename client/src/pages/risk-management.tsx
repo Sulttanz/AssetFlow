@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { DeepLinkedRecord } from "@/components/deep-linked-record";
+import { useLanguage } from "@/hooks/use-language";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
@@ -19,6 +21,7 @@ const dateLabel = (value: string | null) => value ? formatDateDisplay(value) : "
 
 export default function RiskManagement() {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const qc = useQueryClient();
   const canManage = !!user?.permissions?.some(permission => ["risk_manage", "change_manage", "system_admin"].includes(permission));
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("search") ?? "");
@@ -106,6 +109,16 @@ export default function RiskManagement() {
       </>}
       <footer className="border-t px-4 py-3 text-xs text-muted-foreground">{filtered.length} of {risks.length} IT risks · Internal IT governance, separate from Project Management</footer>
     </section>
+    <DeepLinkedRecord records={risks} loading={isLoading} error={isError} title="Risk review details">
+      {risk => <>
+        <h3 className="font-semibold">{risk.riskNumber} · {risk.title}</h3>
+        <p>{risk.description}</p>
+        <p>{t("Status")}: {risk.status}</p>
+        <p>{t("Owner")}: {personName(risk.owner)}</p>
+        <p>{t("Next review date")}: {dateLabel(risk.nextReviewDate)}</p>
+        <p>{t("Treatment strategy")}: {risk.treatmentStrategy}</p>
+      </>}
+    </DeepLinkedRecord>
     <Dialog open={creating || !!selectedId} onOpenChange={open => { if (!open) closeEditor(); }}>
       <DialogContent className="max-h-[92dvh] max-w-5xl overflow-y-auto"><DialogHeader><DialogTitle>{creating ? "Create IT risk" : `${selected?.riskNumber ?? "IT risk"} · Assessment`}</DialogTitle><DialogDescription>Manage internal IT exposure, treatment and review evidence. No project association is required or available.</DialogDescription></DialogHeader>{(creating || selected) && <RiskEditor key={creating ? "new" : selected!.id} risk={creating ? undefined : selected} canManage={canManage} appetite={appetite} close={closeEditor} />}</DialogContent>
     </Dialog>

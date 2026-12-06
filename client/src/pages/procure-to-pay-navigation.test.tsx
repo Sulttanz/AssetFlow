@@ -48,6 +48,13 @@ it("clears the invoice overdue filter in the URL and restores results on Back/Fo
   await waitFor(() => expect(within(table).getByText("FUTURE-2")).toBeTruthy());
 });
 
+it("opens an invoice by its stable ID independently of name filters", () => {
+  window.history.replaceState({}, "", "/finance/purchase-invoices?recordId=i2&search=old-invoice-number");
+  render(<LanguageProvider><ProcureToPay section="invoices" /></LanguageProvider>);
+  expect(within(screen.getByRole("dialog", { name: "Invoice details" })).getByText("FUTURE-2")).toBeTruthy();
+  expect(within(screen.getByRole("dialog")).queryByText("OVERDUE-1")).toBeNull();
+});
+
 it.each([
   ["quotations", "/finance/quotations", "Search supplier quotations", "accepted", "QUOTE-1", "QUOTE-2"],
   ["invoices", "/finance/purchase-invoices", "Search purchase invoices", "approved", "OVERDUE-1", "FUTURE-2"],

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useUrlFilter } from "@/hooks/use-url-filter";
+import { DeepLinkedRecord } from "@/components/deep-linked-record";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { FileText, Plus, RotateCcw, WalletCards, ArrowRightLeft, Search, Trash2 } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -476,6 +477,17 @@ export default function ProcureToPay({ section = "quotations" }: { section?: Pro
             </tbody></table>}
           </CardContent></Card>
         </>}
+        {section === "invoices" && <DeepLinkedRecord
+          records={invoicesQuery.data ?? []} loading={invoicesQuery.isLoading} error={invoicesQuery.isError}
+          title="Invoice details"
+        >{invoice => <>
+          <h3 className="font-semibold">{invoice.invoiceNumber}</h3>
+          <p>{vendorsQuery.data?.find(vendor => vendor.id === invoice.vendorId)?.name ?? "—"}</p>
+          <p>{t("Due date")}: {formatDateDisplay(invoice.dueDate)}</p>
+          <p>{t("Status")}: {invoice.status} · {invoice.paymentStatus}</p>
+          <p>{t("Total")}: {currency(invoice.grandTotal, invoice.currency)}</p>
+          <p>{t("Outstanding amount")}: {currency(invoice.outstandingAmount, invoice.currency)}</p>
+        </>}</DeepLinkedRecord>}
         {section === "invoices" && <div className="mb-4 flex flex-col gap-3 sm:flex-row">
           <div className="relative w-full sm:max-w-sm"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input aria-label="Search purchase invoices" className="pl-9" placeholder="Search invoice, vendor, or PO" value={invoiceSearch} onChange={event => setInvoiceSearch(event.target.value)} /></div>
           <Select value={invoiceStatusFilter} onValueChange={setInvoiceStatusFilter}><SelectTrigger aria-label="Filter invoices by status" className="w-full sm:w-56"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__all__">All statuses</SelectItem>{["pending", "approved", "received", "void", "paid", "partially_paid"].map(status => <SelectItem key={status} value={status}>{status.replace("_", " ")}</SelectItem>)}</SelectContent></Select>

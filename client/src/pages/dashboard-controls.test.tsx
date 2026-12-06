@@ -125,11 +125,11 @@ describe("dashboard operational command view", () => {
     expect(hrefByText(/REQ-1 · Account setup/)).toBe("/service-requests/tracker?queue=all&overdue=true&search=REQ-1");
     expect(hrefByText(/Pending offboarding: Alex Rivera/)).toBe("/employees?view=disabled&search=Alex+Rivera");
     expect(hrefByText(/SERVER-1/)).toBe("/servers?status=offline&search=SERVER-1");
-    expect(hrefByText(/Overdue maintenance/)).toBe("/maintenance?overdue=true&search=Quarterly+server+patching");
+    expect(hrefByText(/Overdue maintenance/)).toBe("/maintenance?recordId=maint-1");
     expect(hrefByText(/Certification renewal: ISO 27001/)).toBe("/vendors?search=Northwind+Systems");
-    expect(hrefByText(/Overdue invoice: INV-1/)).toBe("/finance/purchase-invoices?overdue=true&search=INV-1");
+    expect(hrefByText(/Overdue invoice: INV-1/)).toBe("/finance/purchase-invoices?recordId=inv-1");
     expect(hrefByText(/Patch production hosts/)).toBe("/projects?status=Active&search=ERP+Upgrade");
-    expect(hrefByText(/Risk review overdue: R-3/)).toBe("/risks?search=R-3");
+    expect(hrefByText(/Risk review overdue: R-3/)).toBe("/risks?recordId=risk-1");
     expect(hrefByText(/CAB approval: CHG-1/)).toBe("/changes?approval=change-1");
     expect(hrefByText(/Expired access: Finance ERP/)).toBe("/access-governance?status=expiry_review&search=Finance+ERP");
     expect(screen.queryByRole("dialog")).toBeNull();

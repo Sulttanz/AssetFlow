@@ -1,5 +1,7 @@
 import { toDateInputValue as appInputDate, formatDateDisplay } from "@/lib/date-utils";
 import { useEffect, useState } from "react";
+import { DeepLinkedRecord } from "@/components/deep-linked-record";
+import { useLanguage } from "@/hooks/use-language";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import { useTablePageSizePreference } from "@/hooks/use-table-page-size-preference";
@@ -104,6 +106,7 @@ interface MaintenanceRecordOptions {
 
 export default function Maintenance() {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const [scheduleCreateOpen, setScheduleCreateOpen] = useState(false);
   const [recordCreateOpen, setRecordCreateOpen] = useState(false);
   const [scheduleEditOpen, setScheduleEditOpen] = useState(false);
@@ -133,7 +136,7 @@ export default function Maintenance() {
   const { toast } = useToast();
 
   // Data fetching
-  const { data: schedules = [], isLoading: schedulesLoading } = useQuery<MaintenanceScheduleWithDetails[]>({
+  const { data: schedules = [], isLoading: schedulesLoading, isError: schedulesError } = useQuery<MaintenanceScheduleWithDetails[]>({
     queryKey: ["/api/maintenance-schedules"],
   });
 
@@ -1538,6 +1541,16 @@ export default function Maintenance() {
         </TabsContent>
       </Tabs>
 
+      <DeepLinkedRecord records={schedules} loading={schedulesLoading} error={schedulesError} title="Maintenance schedule details">
+        {schedule => <>
+          <h3 className="font-semibold">{schedule.description || schedule.maintenanceType}</h3>
+          <p>{t("Asset")}: {schedule.asset?.name ?? "—"} · {schedule.asset?.assetTag ?? "—"}</p>
+          <p>{t("Maintenance type")}: {schedule.maintenanceType}</p>
+          <p>{t("Frequency")}: {schedule.frequency}</p>
+          <p>{t("Next due")}: {formatDateDisplay(schedule.nextDue)}</p>
+          <p>{t("Priority")}: {schedule.priority}</p>
+        </>}
+      </DeepLinkedRecord>
       {/* Schedule Edit Dialog */}
       <Dialog open={scheduleEditOpen} onOpenChange={setScheduleEditOpen}>
         <DialogContent className="sm:max-w-[600px]">
