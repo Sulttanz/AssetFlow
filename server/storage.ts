@@ -55,6 +55,9 @@ export type ChangeSaveOptions = {
   // Create the initial review assignments with the change and target links.
   initialApproverIds?: string[];
   assignmentAuditContext?: ChangeAssignmentAuditContext;
+  // Ignore caller-supplied finish times on normal edits; lifecycle operations
+  // may still provide an actualEnd when recording a system decision.
+  preserveActualEnd?: boolean;
 };
 
 type ChangeTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -5066,6 +5069,10 @@ export class DatabaseStorage implements IStorage {
       escalationActor?: { id: string; label?: string | null };
     },
   ) {
+    if (options?.preserveActualEnd) {
+      change = { ...change };
+      delete change.actualEnd;
+    }
     return db.transaction(async tx => {
       // Account locks precede the parent change lock so a start that assigns
       // its caller cannot deadlock with CAB removal, which snapshots the

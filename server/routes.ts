@@ -13626,6 +13626,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const oldChange = await storage.getChange(req.params.id);
       const body = { ...req.body };
       delete body.cabReviewVersion;
+      // Finish times are recorded by lifecycle actions, not normal change edits.
+      delete body.actualEnd;
       // Cancellation explanations are immutable lifecycle data and are only
       // accepted by the dedicated cancellation action.
       delete body.cancellationReason;
@@ -13652,7 +13654,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (body.scheduledStart) body.scheduledStart = new Date(body.scheduledStart);
       if (body.scheduledEnd)   body.scheduledEnd   = new Date(body.scheduledEnd);
       if (body.actualStart)    body.actualStart    = new Date(body.actualStart);
-      if (body.actualEnd)      body.actualEnd      = new Date(body.actualEnd);
       if (body.assignedToId !== undefined && !body.assignedToId) body.assignedToId = null;
       if (body.departmentId !== undefined && !body.departmentId) body.departmentId = null;
       const blackoutConflicts = await getChangeBlackoutConflicts({
@@ -13672,6 +13673,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           ipAddress: req.ip,
           userAgent: req.get("user-agent"),
         },
+        preserveActualEnd: true,
         escalationActor: {
           id: (req.user as any).id,
           label: [

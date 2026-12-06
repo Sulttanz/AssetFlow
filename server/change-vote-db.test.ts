@@ -2294,6 +2294,50 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("preserves a server-recorded finish time when a manual edit supplies a replacement", async () => {
+    const userId = randomUUID();
+    const changeId = randomUUID();
+    const savedActualEnd = new Date("2026-10-05T11:32:00.000Z");
+    const forgedActualEnd = "2099-12-31T23:59:59.000Z";
+
+    await db.insert(users).values({
+      id: userId, username: `manager-${userId}`, email: `${userId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Completed change with saved finish time",
+      type: "standard",
+      status: "completed",
+      risk: "low",
+      actualEnd: savedActualEnd,
+    });
+
+    try {
+      const response = await fetch(`${baseUrl}/api/changes/${changeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": userId },
+        body: JSON.stringify({
+          title: "Edited completed change",
+          actualEnd: forgedActualEnd,
+        }),
+      });
+      expect(response.status).toBe(200);
+
+      const responseChange = await response.json() as { title: string; actualEnd: string };
+      const [persistedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+
+      expect(responseChange.title).toBe("Edited completed change");
+      expect(new Date(responseChange.actualEnd).getTime()).toBe(savedActualEnd.getTime());
+      expect(persistedChange.actualEnd?.getTime()).toBe(savedActualEnd.getTime());
+      expect(persistedChange.actualEnd?.toISOString()).not.toBe(forgedActualEnd);
+    } finally {
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, userId));
+    }
+  });
+
   it("rejects dedicated completion for a user without change_manage", async () => {
     const userId = randomUUID();
     const changeId = randomUUID();
