@@ -3043,6 +3043,7 @@ export class MemStorage implements IStorage {
       scheduledEnd: change.scheduledEnd ?? null,
       actualStart: change.actualStart ?? null,
       actualEnd: change.actualEnd ?? null,
+      cancellationReason: change.cancellationReason ?? null,
       assignedAt: change.assignedAt ?? null,
       submittedAt: change.submittedAt ?? null,
       approvedAt: change.approvedAt ?? null,

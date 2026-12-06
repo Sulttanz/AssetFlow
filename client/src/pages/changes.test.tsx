@@ -94,6 +94,20 @@ beforeEach(() => {
   // The page explicitly refetches changes on mount; keep that request local to this fixture.
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
     if (options?.method === "PUT") return { ok: true, json: async () => ({}) };
+    if (url === "/api/changes/change-1/cancel" && options?.method === "POST") {
+      const payload = JSON.parse(String(options.body ?? "{}")) as { reason: string };
+      const page = queryClient.getQueryData<{ changes: ReturnType<typeof change>[]; total: number }>(["/api/changes", 1, "", "all", "all"]);
+      const current = page?.changes.find(row => row.id === "change-1");
+      const updated = { ...current, status: "cancelled", cancellationReason: payload.reason };
+      if (page) {
+        queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], {
+          ...page,
+          changes: page.changes.map(row => row.id === "change-1" ? updated : row),
+        });
+      }
+      queryClient.setQueryData(["/api/changes", "change-1"], updated);
+      return { ok: true, json: async () => updated };
+    }
     if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) };
     if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] };
     if (url === "/api/changes/change-1") return { ok: true, json: async () => (queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(["/api/changes", 1, "", "all", "all"]))?.changes[0] };
@@ -589,6 +603,42 @@ describe("change detail CAB approvals", () => {
     const timeline = screen.getByRole("tabpanel", { name: "Timeline" });
     expect(within(timeline).getByText("CAB approved: Casey Deleted")).toBeTruthy();
     expect(within(timeline).getByText("CAB approver removed: Morgan Former by Taylor Manager")).toBeTruthy();
+  });
+
+  it("requires a cancellation reason, submits it, and shows it in the record timeline", async () => {
+    auth.isChangeManager = true;
+    const activeChange = { ...change([]), status: "in_progress", cabRequired: false };
+    queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], {
+      changes: [activeChange],
+      total: 1,
+    });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
+
+    await user.click(await screen.findByText("CAB review fixture"));
+    await user.click(screen.getByRole("button", { name: /^Cancel$/ }));
+    const reasonField = await screen.findByRole("textbox", { name: "Cancellation reason *" });
+    const confirmButton = screen.getByRole("button", { name: "Cancel Change" });
+    expect(confirmButton.hasAttribute("disabled")).toBe(true);
+
+    await user.type(reasonField, "  The approved maintenance window changed.  ");
+    await user.click(confirmButton);
+
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        "/api/changes/change-1/cancel",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ reason: "The approved maintenance window changed." }),
+        }),
+      );
+    });
+    expect(await screen.findByText("The approved maintenance window changed.")).toBeTruthy();
+
+    await user.click(screen.getByRole("tab", { name: "Timeline" }));
+    const timeline = screen.getByRole("tabpanel", { name: "Timeline" });
+    expect(within(timeline).getByText("Cancelled")).toBeTruthy();
+    expect(within(timeline).getByText("Reason: The approved maintenance window changed.")).toBeTruthy();
   });
 
   it("shows deployment stage starts and completions or failures in chronological order as read-only events", async () => {

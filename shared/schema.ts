@@ -263,6 +263,7 @@ export const changes = pgTable("changes", {
   scheduledEnd: timestamp("scheduled_end"),
   actualStart: timestamp("actual_start"),
   actualEnd: timestamp("actual_end"),
+  cancellationReason: text("cancellation_reason"),
   assignedAt: timestamp("assigned_at"),
   submittedAt: timestamp("submitted_at"),
   approvedAt: timestamp("approved_at"),

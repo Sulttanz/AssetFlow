@@ -94,7 +94,7 @@ interface ChangeWithDetails {
   type: string; status: string; priority: string; risk: string | null; impact: string | null;
   rollbackPlan: string | null; implementationPlan: string | null; testPlan: string | null;
   scheduledStart: string | null; scheduledEnd: string | null;
-  actualStart: string | null; actualEnd: string | null;
+  actualStart: string | null; actualEnd: string | null; cancellationReason?: string | null;
   hasLateCabDecision?: boolean;
   lateCabFollowUps?: LateCabFollowUp[];
   assignedAt: string | null; submittedAt: string | null; approvedAt: string | null;
@@ -669,7 +669,20 @@ function ChangeTimeline({ change }: { change: ChangeWithDetails }) {
       ];
     }) ?? []),
     { label: "Completed", ts: change.actualEnd, color: "bg-emerald-500", icon: CheckCheck },
-  ].filter(e => !!e.ts).sort((a, b) => new Date(a.ts!).getTime() - new Date(b.ts!).getTime());
+    ...(change.status === "cancelled" ? [{
+      label: "Cancelled",
+      ts: null,
+      color: "bg-gray-500",
+      icon: Ban,
+      comment: change.cancellationReason?.trim()
+        ? `Reason: ${change.cancellationReason.trim()}`
+        : "No cancellation reason was recorded.",
+    }] : []),
+  ].filter(e => !!e.ts || !!e.comment).sort((a, b) => {
+    if (!a.ts) return b.ts ? 1 : 0;
+    if (!b.ts) return -1;
+    return new Date(a.ts).getTime() - new Date(b.ts).getTime();
+  });
 
   const now = new Date();
 
@@ -720,9 +733,9 @@ function ChangeTimeline({ change }: { change: ChangeWithDetails }) {
                     </div>
                     <div className="flex-1 min-w-0 pt-0.5">
                       <p className="text-sm font-medium">{ev.label}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {appFormatDateTime(ev.ts!)} · {formatDistanceToNow(new Date(ev.ts!), { addSuffix: true })}
-                      </p>
+                      {ev.ts && <p className="text-xs text-muted-foreground">
+                        {appFormatDateTime(ev.ts)} · {formatDistanceToNow(new Date(ev.ts), { addSuffix: true })}
+                      </p>}
                       {ev.recordedAfterStart && (
                         <p className="mt-1 text-xs font-semibold text-amber-800">Recorded after implementation started</p>
                       )}
@@ -764,6 +777,8 @@ export default function Changes() {
   const [saveBlackoutAcknowledged, setSaveBlackoutAcknowledged] = useState(false);
   const [approvalComment, setApprovalComment] = useState("");
   const [blackoutAcknowledged, setBlackoutAcknowledged] = useState(false);
+  const [cancelDialogChangeId, setCancelDialogChangeId] = useState<string | null>(null);
+  const [cancellationReason, setCancellationReason] = useState("");
   const [assignDialogOpen, setAssignDialogOpen] = useState(false);
   const [assignUserId, setAssignUserId] = useState("");
   const [assignDeptId, setAssignDeptId] = useState("");
@@ -900,10 +915,14 @@ export default function Changes() {
   const workflowMutation = useMutation({
     mutationFn: async ({ id, action, body }: { id: string; action: string; body?: any }) =>
       (await apiRequest("POST", `/api/changes/${id}/${action}`, body ?? {})).json(),
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["/api/changes"] });
       // Update the selected change with fresh data
       if (selectedChange) setSelectedChange(data);
+      if (variables.action === "cancel") {
+        setCancelDialogChangeId(null);
+        setCancellationReason("");
+      }
       toast({ title: "Change updated" });
     },
     onError: (err: any) => toast({ title: "Action failed", description: err?.message ?? "Something went wrong", variant: "destructive" }),
@@ -1293,17 +1312,55 @@ export default function Changes() {
           </Button>
         )}
         {!["completed","cancelled"].includes(change.status) && (
-          <AlertDialog>
+          <AlertDialog
+            open={cancelDialogChangeId === id}
+            onOpenChange={open => {
+              if (open) {
+                setCancelDialogChangeId(id);
+                setCancellationReason("");
+              } else if (!workflowMutation.isPending) {
+                setCancelDialogChangeId(null);
+                setCancellationReason("");
+              }
+            }}
+          >
             <AlertDialogTrigger asChild>
               <Button size="sm" variant="outline" className="gap-1.5 text-red-600 border-red-300 hover:bg-red-50" disabled={isWorking}>
                 <Ban className="h-3.5 w-3.5" />Cancel
               </Button>
             </AlertDialogTrigger>
             <AlertDialogContent>
-              <AlertDialogHeader><AlertDialogTitle>Cancel Change?</AlertDialogTitle><AlertDialogDescription>This will cancel "{change.title}". This cannot be undone.</AlertDialogDescription></AlertDialogHeader>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Cancel Change?</AlertDialogTitle>
+                <AlertDialogDescription>This will cancel "{change.title}". This cannot be undone. A reason is required for the change history.</AlertDialogDescription>
+              </AlertDialogHeader>
+              <div className="space-y-2">
+                <label htmlFor="change-cancellation-reason" className="text-sm font-medium">Cancellation reason *</label>
+                <Textarea
+                  id="change-cancellation-reason"
+                  value={cancellationReason}
+                  onChange={event => setCancellationReason(event.target.value)}
+                  placeholder="Explain why this change is being cancelled."
+                  maxLength={2000}
+                  className="min-h-[100px]"
+                  disabled={workflowMutation.isPending}
+                />
+                <p className="text-xs text-muted-foreground">{cancellationReason.length}/2000</p>
+              </div>
               <AlertDialogFooter>
-                <AlertDialogCancel>Keep</AlertDialogCancel>
-                <AlertDialogAction className="bg-destructive text-destructive-foreground" onClick={() => workflowMutation.mutate({ id, action: "cancel" })}>Cancel Change</AlertDialogAction>
+                <AlertDialogCancel disabled={workflowMutation.isPending}>Keep</AlertDialogCancel>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={workflowMutation.isPending || !cancellationReason.trim()}
+                  onClick={() => workflowMutation.mutate({
+                    id,
+                    action: "cancel",
+                    body: { reason: cancellationReason.trim() },
+                  })}
+                >
+                  Cancel Change
+                </Button>
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
@@ -1605,6 +1662,14 @@ export default function Changes() {
                 <p className="text-xs font-medium text-muted-foreground uppercase mb-1">Description</p>
                 <p className="text-sm">{currentChange?.description || "No description provided."}</p>
               </div>
+              {currentChange?.status === "cancelled" && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-amber-900">Cancellation reason</p>
+                  <p className="mt-1 text-sm whitespace-pre-wrap">
+                    {currentChange.cancellationReason?.trim() || "No cancellation reason was recorded."}
+                  </p>
+                </div>
+              )}
               {currentChange?.linkedProjectTask && <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-blue-800">Linked Project Task</p>
                 <p className="mt-1 text-sm font-medium">{currentChange.linkedProjectTask.title}</p>

@@ -2339,7 +2339,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
-  it("cancels a change without recording an actual end time", async () => {
+  it("stores a cancellation reason without recording an actual end time", async () => {
     const userId = randomUUID();
     const changeId = randomUUID();
 
@@ -2355,16 +2355,52 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     try {
       const response = await fetch(`${baseUrl}/api/changes/${changeId}/cancel`, {
         method: "POST",
-        headers: { "x-test-user": userId },
+        headers: { "content-type": "application/json", "x-test-user": userId },
+        body: JSON.stringify({ reason: "The maintenance window is no longer available." }),
       });
       expect(response.status).toBe(200);
 
-      const responseChange = await response.json() as { status: string; actualEnd: string | null };
+      const responseChange = await response.json() as { status: string; actualEnd: string | null; cancellationReason: string };
       const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
 
       expect(responseChange.status).toBe("cancelled");
       expect(responseChange.actualEnd).toBeNull();
+      expect(responseChange.cancellationReason).toBe("The maintenance window is no longer available.");
       expect(savedChange.status).toBe("cancelled");
+      expect(savedChange.actualEnd).toBeNull();
+      expect(savedChange.cancellationReason).toBe("The maintenance window is no longer available.");
+    } finally {
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, userId));
+    }
+  });
+
+  it.each(["", "   "])("requires a non-empty reason before cancelling a change (%j)", async reason => {
+    const userId = randomUUID();
+    const changeId = randomUUID();
+    await db.insert(users).values({
+      id: userId, username: `manager-${userId}`, email: `${userId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Cancellation needs a reason",
+      type: "standard", status: "approved", risk: "low",
+    });
+
+    try {
+      const response = await fetch(`${baseUrl}/api/changes/${changeId}/cancel`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-user": userId },
+        body: JSON.stringify({ reason }),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        message: "A cancellation reason between 1 and 2000 characters is required",
+      });
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange.status).toBe("approved");
+      expect(savedChange.cancellationReason).toBeNull();
       expect(savedChange.actualEnd).toBeNull();
     } finally {
       await db.delete(changes).where(eq(changes.id, changeId));
@@ -2498,7 +2534,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
       const request = (action: "complete" | "cancel") => fetch(`${baseUrl}/api/changes/${changeId}/${action}`, {
         method: "POST",
-        headers: { "x-test-user": managerId },
+        headers: action === "cancel"
+          ? { "content-type": "application/json", "x-test-user": managerId }
+          : { "x-test-user": managerId },
+        ...(action === "cancel" ? { body: JSON.stringify({ reason: "The change is no longer needed." }) } : {}),
       });
       const requests = {
         complete: request("complete"),

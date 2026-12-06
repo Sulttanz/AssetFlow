@@ -13515,6 +13515,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const user = req.user as any;
       const body = { ...req.body };
       delete body.cabReviewVersion;
+      delete body.cancellationReason;
       // Submission timestamps are lifecycle data. Draft creation must not
       // accept a client-supplied value; project submissions set it below.
       delete body.submittedAt;
@@ -13621,6 +13622,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const oldChange = await storage.getChange(req.params.id);
       const body = { ...req.body };
       delete body.cabReviewVersion;
+      // Cancellation explanations are immutable lifecycle data and are only
+      // accepted by the dedicated cancellation action.
+      delete body.cancellationReason;
       const acknowledgedBlackoutConflicts = body.acknowledgedBlackoutConflicts;
       delete body.acknowledgedBlackoutConflicts;
       const targetIds = changeTargetSchema.parse(body);
@@ -14223,9 +14227,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const ch = await storage.getChange(req.params.id);
       if (!ch) return res.status(404).json({ message: "Change not found" });
       if (["completed","cancelled"].includes(ch.status)) return res.status(400).json({ message: "Cannot cancel a completed or already cancelled change" });
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+      if (!reason || reason.length > 2000) {
+        return res.status(400).json({ message: "A cancellation reason between 1 and 2000 characters is required" });
+      }
       const result = await storage.updateChangeWithCabStatusGuard(
         req.params.id,
-        { status: "cancelled" },
+        { status: "cancelled", cancellationReason: reason },
         { disallowedCurrentStatuses: ["completed", "cancelled"] },
       );
       if (result.statusInvalid) {
