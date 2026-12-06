@@ -184,6 +184,14 @@ export function getChangeReportExportField(key: ChangeReportExportFieldKey) {
   return CHANGE_REPORT_EXPORT_FIELDS.find(field => field.key === key)!;
 }
 
+export function getChangeReportCabReviewResetValues(
+  change: Pick<ChangeReportRow, "cabEscalationHistory">,
+): string[] {
+  return change.cabEscalationHistory?.map(event =>
+    `${formatDateTime(event.escalatedAt)} · Review ${event.reviewVersion} · Risk: ${event.previousRisk ?? "low"} → ${event.resultingRisk ?? "low"} · Type: ${event.previousType} → ${event.resultingType}`,
+  ) ?? [];
+}
+
 const CHANGE_REPORT_PDF_COLUMN_WIDTHS: Record<ChangeReportExportFieldKey, number> = {
   changeNumber: 25,
   title: 38,
@@ -264,11 +272,7 @@ export function getChangeReportExportValue(
     case "approvals": return change.activeApprovalCount > 0
       ? `${change.approvedCount} approved, ${change.pendingCount} pending`
       : "None";
-    case "cabReviewResets": return change.cabEscalationHistory?.length
-      ? change.cabEscalationHistory.map(event =>
-          `${formatDateTime(event.escalatedAt)} · Review ${event.reviewVersion} · Risk: ${event.previousRisk ?? "low"} → ${event.resultingRisk ?? "low"} · Type: ${event.previousType} → ${event.resultingType}`,
-        ).join("\n")
-      : "None";
+    case "cabReviewResets": return getChangeReportCabReviewResetValues(change).join("\n") || "None";
     case "supersededCabDecisions": return change.supersededCabDecisions?.length
       ? change.supersededCabDecisions.map(decision =>
           `Review ${decision.reviewVersion} · ${decision.approverLabel}: ${decision.decision} · ${decision.decidedAt ? formatDateTime(decision.decidedAt) : "Unknown date"}`,

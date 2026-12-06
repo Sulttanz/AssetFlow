@@ -23,6 +23,7 @@ import {
   getChangeReportExportField,
   getChangeReportPdfLayout,
   getChangeReportExportValue,
+  getChangeReportCabReviewResetValues,
   getSavedChangeReportExportFieldKeys,
   subscribeToChangeReportExportFieldKeys,
   saveChangeReportExportFieldKeys,
@@ -59,6 +60,40 @@ const CHANGE_REPORT_FILTER_DEFAULTS: Partial<Record<keyof ChangeReportFilters, s
   type: "all",
   risk: "all",
 };
+const CHANGE_REPORT_PRINT_STYLES = `
+  @page { size: landscape; margin: 10mm; }
+  @media print {
+    .change-report-print-table-wrapper,
+    .change-report-print-table-wrapper > div {
+      width: 100% !important;
+      max-height: none !important;
+      overflow: visible !important;
+    }
+    .change-report-print-table-wrapper > div { border: 0 !important; }
+    .change-report-print-table { width: 100% !important; table-layout: auto; }
+    .change-report-print-table thead { display: table-header-group; }
+    .change-report-print-table tr {
+      break-inside: auto !important;
+      page-break-inside: auto !important;
+    }
+    .change-report-print-table th,
+    .change-report-print-table td {
+      height: auto !important;
+      overflow: visible !important;
+      text-overflow: clip !important;
+      white-space: normal !important;
+      overflow-wrap: anywhere !important;
+      vertical-align: top !important;
+    }
+    .change-report-cab-reset-event {
+      display: block;
+      margin-block-end: 3pt;
+      overflow-wrap: anywhere;
+      break-inside: avoid-page;
+      page-break-inside: avoid;
+    }
+  }
+`;
 
 function normalizePageSize(value: unknown): number | null {
   const pageSize = Number(value);
@@ -486,6 +521,7 @@ export default function ChangesReport() {
 
   const handlePrint = useReactToPrint({
     contentRef: printRef,
+    pageStyle: CHANGE_REPORT_PRINT_STYLES,
     onPrintError: (_location, error) => {
       exportInProgress.current = false;
       exportController.current = null;
@@ -1290,7 +1326,8 @@ export default function ChangesReport() {
                   <p className="text-sm">No changes match your filters.</p>
                 </div>
               ) : (
-                <Table>
+                <div className={printChanges ? "change-report-print-table-wrapper" : undefined}>
+                <Table className={printChanges ? "change-report-print-table" : undefined}>
                   <TableHeader>
                     <TableRow>
                       {printChanges
@@ -1323,7 +1360,17 @@ export default function ChangesReport() {
                                 key={key}
                                 className={key === "cabReviewResets" || key === "supersededCabDecisions" ? "whitespace-pre-line" : undefined}
                               >
-                                {getChangeReportExportValue(c, key)}
+                                {key === "cabReviewResets" && c.cabEscalationHistory?.length
+                                  ? getChangeReportCabReviewResetValues(c).map((event, index) => (
+                                    <div
+                                      key={`${c.id}-cab-reset-${index}`}
+                                      className="change-report-cab-reset-event"
+                                      data-testid="cab-reset-print-event"
+                                    >
+                                      {event}
+                                    </div>
+                                  ))
+                                  : getChangeReportExportValue(c, key)}
                               </TableCell>
                             ))
                             : <>
@@ -1364,6 +1411,7 @@ export default function ChangesReport() {
                     })}
                   </TableBody>
                 </Table>
+                </div>
               )}
             </CardContent>
           </Card>

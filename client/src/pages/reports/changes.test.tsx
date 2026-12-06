@@ -8,13 +8,20 @@ import {
   exportToExcel,
   exportToPDF,
   formatDate,
+  getChangeReportCabReviewResetValues,
 } from "@/lib/report-utils";
 import { CHANGE_REPORT_CLIENT_EXPORT_THRESHOLD } from "@shared/change-report";
 import ChangesReport from "./changes";
 
 const { printMock, printConfig, authState } = vi.hoisted(() => ({
   printMock: vi.fn(),
-  printConfig: { options: null as null | Record<string, (location: string, error: Error) => void> },
+  printConfig: {
+    options: null as null | {
+      pageStyle?: string;
+      onAfterPrint?: (location?: string, error?: Error) => void;
+      onPrintError?: (location: string, error: Error) => void;
+    },
+  },
   authState: { userId: "viewer-1" as string | null, permissions: [] as string[] },
 }));
 
@@ -796,6 +803,40 @@ describe("change report page", () => {
     }
   });
 
+  it("prints every long CAB reset event in order and allows history to paginate", async () => {
+    const user = userEvent.setup();
+    const resetHistory = Array.from({ length: 18 }, (_, index) => ({
+      escalatedAt: new Date(Date.UTC(2026, 9, 2, 12, index)).toISOString(),
+      actorId: `manager-${index + 1}`,
+      actorLabel: `Change Manager ${index + 1} with a long department title`,
+      previousRisk: index === 0 ? "low" : "high",
+      resultingRisk: index === 17 ? "critical" : "high",
+      previousType: "normal",
+      resultingType: index === 17 ? "emergency" : "normal",
+      previousReviewVersion: index + 1,
+      reviewVersion: index + 2,
+    }));
+    reportRows = [{ ...history[0], cabEscalationHistory: resetHistory }];
+    render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
+    expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Print" }));
+    await waitFor(() => expect(printMock).toHaveBeenCalledOnce());
+
+    const expectedLines = getChangeReportCabReviewResetValues({ cabEscalationHistory: resetHistory });
+    const printedLines = screen.getAllByTestId("cab-reset-print-event").map(element => element.textContent);
+    expect(printedLines).toEqual(expectedLines);
+    expect(printedLines).toHaveLength(18);
+    expect(printedLines[0]).toContain("Review 2");
+    expect(printedLines[17]).toContain("Review 19");
+
+    const pageStyle = printConfig.options?.pageStyle ?? "";
+    expect(pageStyle).toContain("overflow: visible !important");
+    expect(pageStyle).toContain("break-inside: auto !important");
+    expect(pageStyle).toContain("break-inside: avoid-page");
+    expect(pageStyle).toContain("display: table-header-group");
+  });
+
   it("passes a long active search through to the PDF filter summary", async () => {
     const longSearch = "Database maintenance window ".repeat(20).trim();
     reportRows = [{ ...history[0], title: longSearch }];
@@ -1150,7 +1191,7 @@ describe("change report page", () => {
     await waitFor(() => expect(printMock).toHaveBeenCalledOnce());
     expect(screen.getByRole("columnheader", { name: "Title" })).toBeTruthy();
     expect(screen.getByRole("columnheader", { name: "Change #" })).toBeTruthy();
-    await act(async () => printConfig.options?.onAfterPrint("", new Error("Printed")));
+    await act(async () => printConfig.options?.onAfterPrint?.("", new Error("Printed")));
 
     await user.click(screen.getByRole("button", { name: /Choose export fields/ }));
     await user.clear(screen.getByRole("textbox", { name: "Layout name" }));
