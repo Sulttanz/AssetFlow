@@ -9828,6 +9828,54 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("keeps the CAB reset manager name captured before a profile rename", async () => {
+    const managerId = randomUUID();
+    const changeId = randomUUID();
+    await db.insert(users).values({
+      id: managerId, username: `snapshot-manager-${managerId}`, email: `${managerId}@example.invalid`,
+      password: "test-only", firstName: "Morgan", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "CAB reset manager snapshot",
+      type: "standard",
+      risk: "low",
+      status: "submitted",
+      cabRequired: false,
+    });
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    try {
+      const response = await fetch(`${baseUrl}/api/changes/${changeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": managerId },
+        body: JSON.stringify({ risk: "critical" }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ cabReviewReset: true, cabReviewVersion: 2 });
+
+      const resetBeforeRename = await storage.getChange(changeId);
+      expect(resetBeforeRename?.cabEscalationHistory).toEqual([
+        expect.objectContaining({ actorId: managerId, actorLabel: "Morgan Manager", reviewVersion: 2 }),
+      ]);
+
+      await db.update(users)
+        .set({ firstName: "Changed", lastName: "Profile" })
+        .where(eq(users.id, managerId));
+
+      const resetAfterRename = await storage.getChange(changeId);
+      expect(resetAfterRename?.cabEscalationHistory).toEqual([
+        expect.objectContaining({ actorId: managerId, actorLabel: "Morgan Manager", reviewVersion: 2 }),
+      ]);
+      expect(resetAfterRename?.cabEscalationHistory?.[0]?.actorLabel).not.toBe("Changed Profile");
+    } finally {
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+  }, 15_000);
+
   it.each([
     { targetStatus: "approved", clearCabOptIn: false },
     { targetStatus: "in_progress", clearCabOptIn: false },
