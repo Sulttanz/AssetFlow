@@ -15,6 +15,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -80,6 +81,17 @@ const localCalendarDate = (value: string, timeZone = Intl.DateTimeFormat().resol
   const values = Object.fromEntries(parts.map(({ type, value: part }) => [type, part]));
   return `${values.year}-${values.month}-${values.day}`;
 };
+const currentMonthInTimeZone = (timeZone: string, now = new Date()) => {
+  const date = localCalendarDate(now.toISOString(), timeZone);
+  return date ? localDate(`${date.slice(0, 7)}-01`) : new Date(now.getFullYear(), now.getMonth(), 1);
+};
+const supportedTimeZones = (() => {
+  const intl = Intl as typeof Intl & { supportedValuesOf?: (key: "timeZone") => string[] };
+  const zones = typeof intl.supportedValuesOf === "function"
+    ? intl.supportedValuesOf("timeZone")
+    : ["America/Los_Angeles", "America/New_York", "Asia/Kolkata", "Asia/Tokyo", "Australia/Sydney", "Europe/London", "Europe/Paris"];
+  return Array.from(new Set(["UTC", ...zones])).sort((left, right) => left.localeCompare(right));
+})();
 export function changeCalendarDateRange(
   change: Pick<CalendarChange, "scheduledStart" | "scheduledEnd">,
   timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -126,12 +138,12 @@ export function getCalendarCollisionIds(
 }
 const monthTitle = (date: Date) =>
   new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(date);
-const timeLabel = (value: string) => {
+const timeLabel = (value: string, timeZone: string) => {
   if (!value || !value.includes("T")) return "";
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? ""
-    : new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+    : new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone }).format(date);
 };
 const readableDate = (value: string) =>
   new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(localDate(value));
@@ -152,9 +164,9 @@ function getVisibleDays(month: Date) {
   return days;
 }
 
-function EventPill({ change, collision }: { change: CalendarChange; collision: boolean }) {
-  const start = timeLabel(change.scheduledStart);
-  const end = timeLabel(change.scheduledEnd);
+function EventPill({ change, collision, timeZone }: { change: CalendarChange; collision: boolean; timeZone: string }) {
+  const start = timeLabel(change.scheduledStart, timeZone);
+  const end = timeLabel(change.scheduledEnd, timeZone);
   const time = start ? `${start}${end ? `–${end}` : ""}` : "";
   const riskTone =
     change.risk === "critical" || change.risk === "high"
@@ -183,7 +195,8 @@ function EventPill({ change, collision }: { change: CalendarChange; collision: b
 
 export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
   const queryClient = useQueryClient();
-  const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+  const [month, setMonth] = useState(() => currentMonthInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"));
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Blackout | null>(null);
   const [form, setForm] = useState<BlackoutForm>(blankForm);
@@ -243,18 +256,19 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
 
   const changes = data?.changes ?? [];
   const blackouts = data?.blackouts ?? [];
+  const todayDate = localCalendarDate(new Date().toISOString(), timeZone);
   const monthChanges = changes.filter((change) => {
-    const range = changeCalendarDateRange(change);
+    const range = changeCalendarDateRange(change, timeZone);
     return range !== null && range.startDate <= to && range.endDate >= from;
   });
   const dayRecords = (day: Date) => {
     const key = isoDate(day);
     const dayChanges = monthChanges.filter((change) => {
-      const range = changeCalendarDateRange(change);
+      const range = changeCalendarDateRange(change, timeZone);
       return range !== null && range.startDate <= key && range.endDate >= key;
     });
     const dayBlackouts = blackouts.filter((blackout) => blackout.startDate <= key && blackout.endDate >= key);
-    const collisions = getCalendarCollisionIds(dayChanges, dayBlackouts);
+    const collisions = getCalendarCollisionIds(dayChanges, dayBlackouts, timeZone);
     return { dayChanges, dayBlackouts, collisions };
   };
 
@@ -327,7 +341,7 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
             type="button"
             variant="outline"
             className="h-9 border-[#cbd9d2] bg-white px-3 text-xs font-semibold text-[#275b4f] hover:bg-[#edf5f0]"
-            onClick={() => setMonth(new Date(new Date().getFullYear(), new Date().getMonth(), 1))}
+            onClick={() => setMonth(currentMonthInTimeZone(timeZone))}
           >
             Today
           </Button>
@@ -349,9 +363,30 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
         <span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-sm bg-[#39796b]" /> Planned change</span>
         <span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-sm bg-[#c79a45]" /> Blackout period</span>
         <span className="inline-flex items-center gap-2"><AlertTriangle className="h-3.5 w-3.5 text-[#ad4d42]" /> Collision / blackout overlap</span>
-        <span className="ml-auto hidden items-center gap-1.5 text-[10px] text-[#76857f] sm:inline-flex">
-          <Clock3 className="h-3.5 w-3.5" /> Times shown in your local timezone
-        </span>
+        <div className="ml-auto flex w-full items-center justify-between gap-3 sm:w-auto sm:justify-end">
+          <span className="inline-flex items-center gap-1.5 text-[10px] text-[#76857f]">
+            <Clock3 className="h-3.5 w-3.5" /> Times shown in {timeZone}
+          </span>
+          <div className="flex items-center gap-2">
+            <label htmlFor="change-calendar-timezone" className="whitespace-nowrap text-[11px] font-semibold text-[#53675e]">
+              Calendar timezone
+            </label>
+            <Select value={timeZone} onValueChange={setTimeZone}>
+              <SelectTrigger
+                id="change-calendar-timezone"
+                aria-label="Calendar timezone"
+                className="h-8 w-[190px] border-[#cfdbd5] bg-white px-2 text-[11px] text-[#29463d]"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Array.from(new Set([...supportedTimeZones, timeZone])).sort((left, right) => left.localeCompare(right)).map((zone) => (
+                  <SelectItem key={zone} value={zone}>{zone}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
       </div>
 
       {isError ? (
@@ -381,7 +416,7 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
               {days.map((day, index) => {
                 const key = isoDate(day);
                 const inMonth = day.getMonth() === month.getMonth();
-                const today = key === isoDate(new Date());
+                const today = key === todayDate;
                 const { dayChanges, dayBlackouts, collisions } = dayRecords(day);
                 return (
                   <div
@@ -437,6 +472,7 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
                         <EventPill
                           key={change.id}
                           change={change}
+                          timeZone={timeZone}
                           collision={collisions.has(change.id)}
                         />
                       ))}

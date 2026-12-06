@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   blackoutOverlapsChange,
@@ -66,6 +66,7 @@ const daylightSavingCases = [
 ] as const;
 
 const originalTimezone = process.env.TZ;
+const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 let renderedQueryClient: QueryClient | undefined;
 
 afterEach(() => {
@@ -74,6 +75,8 @@ afterEach(() => {
   renderedQueryClient = undefined;
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  if (originalScrollIntoView) HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+  else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   if (originalTimezone === undefined) delete process.env.TZ;
   else process.env.TZ = originalTimezone;
 });
@@ -109,6 +112,56 @@ describe("change calendar conflict detection", () => {
     expect(entry).toBeTruthy();
     expect(within(entry).getByLabelText("Collision")).toBeTruthy();
     expect(document.querySelector(`[data-calendar-date="${otherDate}"]`)?.textContent).not.toContain("CHG-TZ-1");
+  });
+
+  it("changes event dates, times, and blackout markers without changing stored timestamps", async () => {
+    process.env.TZ = "America/Los_Angeles";
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T12:00:00.000Z"));
+
+    const changes = [
+      change("CHG-TZ-SHARED", "2026-12-31T23:30:00.000Z", "2027-01-01T00:30:00.000Z"),
+    ];
+    const blackouts = [{
+      id: "BLACKOUT-TZ",
+      title: "New Year freeze",
+      reason: null,
+      startDate: "2027-01-01",
+      endDate: "2027-01-01",
+      createdAt: "2026-12-01T00:00:00.000Z",
+    }];
+    const fetchCalendar = vi.fn(async () => new Response(JSON.stringify({ changes, blackouts }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchCalendar);
+    renderedQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(createElement(
+      QueryClientProvider,
+      { client: renderedQueryClient },
+      createElement(ChangeCalendar, { canManage: false }),
+    ));
+
+    const timezone = screen.getByRole("combobox", { name: "Calendar timezone" });
+    expect(timezone.textContent).toContain("America/Los_Angeles");
+    const losAngelesCell = document.querySelector('[data-calendar-date="2026-12-31"]') as HTMLElement;
+    const losAngelesEvent = await within(losAngelesCell).findByRole("link", { name: /CHG-TZ-SHARED/ });
+    expect(losAngelesEvent.getAttribute("title")).toContain("3:30 PM–4:30 PM");
+    expect(within(losAngelesEvent).queryByLabelText("Collision")).toBeNull();
+
+    fireEvent.keyDown(timezone, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Europe/Paris" }));
+
+    const parisCell = document.querySelector('[data-calendar-date="2027-01-01"]') as HTMLElement;
+    const parisEvent = await within(parisCell).findByRole("link", { name: /CHG-TZ-SHARED/ });
+    expect(parisEvent.getAttribute("title")).toContain("12:30 AM–1:30 AM");
+    expect(within(parisEvent).getByLabelText("Collision")).toBeTruthy();
+    expect(document.querySelector('[data-calendar-date="2026-12-31"]')?.textContent).not.toContain("CHG-TZ-SHARED");
+    expect(changes[0].scheduledStart).toBe("2026-12-31T23:30:00.000Z");
+    expect(changes[0].scheduledEnd).toBe("2027-01-01T00:30:00.000Z");
+    expect(fetchCalendar).toHaveBeenCalledTimes(1);
   });
 
   it("flags intersecting timed change windows, including windows crossing midnight", () => {
