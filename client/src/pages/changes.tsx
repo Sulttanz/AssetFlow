@@ -803,6 +803,7 @@ export default function Changes() {
     queryKey: ["/api/users"],
     enabled: canManageChange,
     refetchInterval: canManageChange && selectedChange && detailTab === "approvals" ? 15_000 : false,
+    refetchIntervalInBackground: false,
   });
   const allUsers = approverUsersQuery.data ?? [];
   const activeUsers = allUsers.filter(account => account.isActive === true);

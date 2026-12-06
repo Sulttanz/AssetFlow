@@ -1035,6 +1035,33 @@ describe("change detail CAB approvals", () => {
     expect(userListRequests).toHaveBeenCalledTimes(1);
   });
 
+  it("pauses CAB account refresh while hidden and resumes when visible", async () => {
+    auth.isAdmin = true;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const users = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    await openApprovals([], [], [], [], users);
+    const userListRequests = vi.fn(async () => ({ ok: true, json: async () => users }));
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url === "/api/users") return userListRequests();
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }));
+
+    try {
+      await act(async () => { focusManager.setFocused(false); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+      expect(userListRequests).not.toHaveBeenCalled();
+
+      await act(async () => { focusManager.setFocused(true); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      await waitFor(() => expect(userListRequests).toHaveBeenCalled());
+    } finally {
+      await act(async () => { focusManager.setFocused(true); });
+    }
+  });
+
   it("fails closed after a scheduled CAB user refresh fails and recovers from a later poll", async () => {
     auth.isAdmin = true;
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
