@@ -11440,7 +11440,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
             WHERE activity.datname = current_database()
               AND activity.state = 'active'
               AND activity.wait_event_type = 'Lock'
-              AND activity.query ILIKE '%change_environment_stages%'
+              AND (
+                activity.query ILIKE '%change_environment_stages%'
+                OR activity.query ILIKE '%changes%'
+              )
               AND activity.query ILIKE '%FOR UPDATE%'
           `);
           expect(waiting).toBe(2);
@@ -11475,6 +11478,159 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       } finally {
         if (transactionOpen) await blocker.query("ROLLBACK").catch(() => {});
         blocker.release();
+      }
+    },
+    15_000,
+  );
+
+  it.each([
+    { terminalAction: "complete", terminalStatus: "completed", firstOperation: "stage" },
+    { terminalAction: "complete", terminalStatus: "completed", firstOperation: "terminal" },
+    { terminalAction: "cancel", terminalStatus: "cancelled", firstOperation: "stage" },
+    { terminalAction: "cancel", terminalStatus: "cancelled", firstOperation: "terminal" },
+  ] as const)(
+    "serializes a stage update against $terminalAction when $firstOperation commits first",
+    async ({ terminalAction, terminalStatus, firstOperation }) => {
+      const userId = randomUUID();
+      const changeId = randomUUID();
+      const stageId = randomUUID();
+      const originalStart = new Date("2026-12-01T10:00:00.000Z");
+      const originalSubmitted = new Date("2026-12-01T09:00:00.000Z");
+
+      await db.insert(users).values({
+        id: userId,
+        username: `manager-${userId}`,
+        email: `${userId}@example.invalid`,
+        password: "test-only",
+        firstName: "Change",
+        lastName: "Manager",
+      });
+      await db.insert(changes).values({
+        id: changeId,
+        changeNumber: `TEST-${changeId}`,
+        title: "Concurrent stage update and closure",
+        type: "standard",
+        status: "in_progress",
+        risk: "low",
+        cabRequired: false,
+        submittedAt: originalSubmitted,
+        actualStart: originalStart,
+        actualEnd: null,
+        cancelledAt: null,
+      });
+      await db.insert(changeEnvironmentStages).values({
+        id: stageId,
+        changeId,
+        environment: "development",
+        order: 1,
+        status: "in_progress",
+        startedAt: originalStart,
+      });
+
+      const createGate = () => {
+        let resolve!: () => void;
+        const promise = new Promise<void>(done => { resolve = done; });
+        return { promise, resolve };
+      };
+      const stageReached = createGate();
+      const terminalReached = createGate();
+      const releaseStage = createGate();
+      const releaseTerminal = createGate();
+      const stageCommitted = createGate();
+      const terminalCommitted = createGate();
+      const originalStageUpdate = storage.updateChangeStage.bind(storage);
+      const originalChangeUpdate = storage.updateChangeWithCabStatusGuard.bind(storage);
+      const stageUpdateSpy = vi.spyOn(storage, "updateChangeStage").mockImplementation(async (id, data, context) => {
+        if (id !== stageId) return originalStageUpdate(id, data, context);
+        stageReached.resolve();
+        await releaseStage.promise;
+        try {
+          return await originalStageUpdate(id, data, context);
+        } finally {
+          stageCommitted.resolve();
+        }
+      });
+      const terminalUpdateSpy = vi.spyOn(storage, "updateChangeWithCabStatusGuard")
+        .mockImplementation(async (id, data, options) => {
+          if (id !== changeId) return originalChangeUpdate(id, data, options);
+          terminalReached.resolve();
+          await releaseTerminal.promise;
+          try {
+            return await originalChangeUpdate(id, data, options);
+          } finally {
+            terminalCommitted.resolve();
+          }
+        });
+
+      const requests: Partial<Record<"stage" | "terminal", Promise<Response>>> = {};
+      const issueStageUpdate = () => fetch(`${baseUrl}/api/changes/${changeId}/stages/${stageId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": userId },
+        body: JSON.stringify({ status: "completed", notes: "Stage completed before closure" }),
+      });
+      const issueTerminalAction = () => fetch(`${baseUrl}/api/changes/${changeId}/${terminalAction === "complete" ? "complete" : "cancel"}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-test-user": userId,
+        },
+        ...(terminalAction === "cancel"
+          ? { body: JSON.stringify({ reason: "Deployment was cancelled" }) }
+          : {}),
+      });
+
+      try {
+        requests.stage = issueStageUpdate();
+        requests.terminal = issueTerminalAction();
+        await Promise.all([stageReached.promise, terminalReached.promise]);
+
+        const firstGate = firstOperation === "stage" ? releaseStage : releaseTerminal;
+        firstGate.resolve();
+        const firstResponse = await requests[firstOperation]!;
+        expect(firstResponse.status).toBe(200);
+        await (firstOperation === "stage" ? stageCommitted.promise : terminalCommitted.promise);
+
+        const secondGate = firstOperation === "stage" ? releaseTerminal : releaseStage;
+        secondGate.resolve();
+        const [stageResponse, terminalResponse] = await Promise.all([
+          requests.stage!,
+          requests.terminal!,
+        ]);
+        expect(terminalResponse.status).toBe(200);
+        expect(stageResponse.status).toBe(firstOperation === "terminal" ? 409 : 200);
+        if (firstOperation === "terminal") {
+          expect(await stageResponse.json()).toMatchObject({ code: "CHANGE_NOT_IN_PROGRESS" });
+        }
+
+        const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+        const [savedStage] = await db.select().from(changeEnvironmentStages).where(eq(changeEnvironmentStages.id, stageId));
+        expect(savedChange).toMatchObject({
+          status: terminalStatus,
+          submittedAt: originalSubmitted,
+          actualStart: originalStart,
+        });
+        if (terminalStatus === "completed") {
+          expect(savedChange.actualEnd).toBeInstanceOf(Date);
+          expect(savedChange.cancelledAt).toBeNull();
+        } else {
+          expect(savedChange.actualEnd).toBeNull();
+          expect(savedChange.cancelledAt).toBeInstanceOf(Date);
+        }
+        expect(savedStage).toMatchObject(firstOperation === "stage"
+          ? { status: "completed", notes: "Stage completed before closure" }
+          : { status: "in_progress", notes: null, completedAt: null });
+        if (firstOperation === "terminal") {
+          expect(savedStage.startedAt).toEqual(originalStart);
+        }
+      } finally {
+        releaseStage.resolve();
+        releaseTerminal.resolve();
+        await Promise.allSettled(Object.values(requests).filter((request): request is Promise<Response> => Boolean(request)));
+        stageUpdateSpy.mockRestore();
+        terminalUpdateSpy.mockRestore();
+        await db.delete(changeEnvironmentStages).where(eq(changeEnvironmentStages.id, stageId));
+        await db.delete(changes).where(eq(changes.id, changeId));
+        await db.delete(users).where(eq(users.id, userId));
       }
     },
     15_000,

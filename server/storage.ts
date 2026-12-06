@@ -5388,11 +5388,33 @@ export class DatabaseStorage implements IStorage {
     assignmentAuditContext?: ChangeAssignmentAuditContext,
   ): Promise<ChangeEnvironmentStage | undefined> {
     return db.transaction(async tx => {
+      const [stageReference] = await tx.select({ changeId: changeEnvironmentStages.changeId })
+        .from(changeEnvironmentStages)
+        .where(eq(changeEnvironmentStages.id, id));
+      if (!stageReference) return undefined;
+
+      // Keep the established account → change → stage lock order. The parent
+      // row serializes this write with completion and cancellation.
+      await requireActiveChangeAssignee(tx, data.assignedToId);
+      const [parentChange] = await tx.select({
+        id: changes.id,
+        status: changes.status,
+      }).from(changes)
+        .where(eq(changes.id, stageReference.changeId))
+        .for("update");
+      if (!parentChange) return undefined;
+      if (parentChange.status !== "in_progress") {
+        throw Object.assign(
+          new Error("Environment stages can only be updated while the change is in progress"),
+          { status: 409, code: "CHANGE_NOT_IN_PROGRESS" },
+        );
+      }
+
       const [current] = await tx.select().from(changeEnvironmentStages)
         .where(eq(changeEnvironmentStages.id, id))
         .for("update");
       if (!current) return undefined;
-      await requireActiveChangeAssignee(tx, data.assignedToId);
+      if (current.changeId !== parentChange.id) return undefined;
 
       const update = withStageRetryHistory(current, data);
       const [updated] = await tx.update(changeEnvironmentStages)

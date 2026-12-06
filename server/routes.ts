@@ -14285,7 +14285,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const change = await storage.getChange(req.params.id);
       if (!change) return res.status(404).json({ message: "Change not found" });
       if (change.status !== "in_progress") {
-        return res.status(400).json({ message: "Environment stages can only be updated while the change is in progress" });
+        return res.status(409).json({
+          message: "Environment stages can only be updated while the change is in progress",
+          code: "CHANGE_NOT_IN_PROGRESS",
+        });
       }
 
       const existingStages = await storage.getChangeStages(req.params.id);
@@ -14312,7 +14315,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       if (!stage) return res.status(404).json({ message: "Stage not found" });
       res.json(await storage.getChange(req.params.id));
-    } catch (e) { console.error(e); respondWithApiError(res, e, "Failed to update stage"); }
+    } catch (e) {
+      if ((e as any)?.code === "CHANGE_NOT_IN_PROGRESS") {
+        return res.status(409).json({
+          message: "Environment stages can only be updated while the change is in progress",
+          code: "CHANGE_NOT_IN_PROGRESS",
+        });
+      }
+      console.error(e);
+      respondWithApiError(res, e, "Failed to update stage");
+    }
   });
 
   // ── ITSM Report Endpoints ────────────────────────────────────────────────────
