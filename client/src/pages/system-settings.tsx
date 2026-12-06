@@ -23,6 +23,7 @@ import {
 import { SystemResetOptions } from "@/components/system-reset-options";
 import { DocumentStorageCard } from "@/components/system-settings/document-storage-card";
 import { OutboundEmailSettingsCard } from "@/components/system-settings/outbound-email-settings-card";
+import { KpiTargetsSettingsCard } from "@/components/system-settings/kpi-targets-card";
 import { Switch } from "@/components/ui/switch";
 
 const systemSettingsSchema = z.object({
@@ -496,6 +497,7 @@ export default function SystemSettings() {
         </form>
       </Form>
 
+      <KpiTargetsSettingsCard />
       <DocumentStorageCard />
       <OutboundEmailSettingsCard />
 

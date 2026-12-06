@@ -175,4 +175,50 @@ describe("KPI Dashboard metric scope and controls", () => {
     fireEvent.focus(screen.getByRole("button", { name: "معادلة المؤشر والهدف: اكتمال إجراءات المعالجة" }));
     expect((await screen.findByRole("tooltip")).textContent).toContain("المعادلة: إجراءات المعالجة المكتملة");
   });
+
+  it("shows suggested KPI thresholds and uses their default status colors in English", async () => {
+    render(<KpiDashboard />);
+    const incidents = screen.getByRole("region", { name: "Incident KPIs" });
+    expect(within(incidents).getByText("75%").className).toContain("text-amber-500");
+    fireEvent.focus(screen.getByRole("button", { name: "Metric formula and target: SLA Compliance" }));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("Suggested default: ≥90%; warning below 75%.");
+  });
+
+  it("uses saved KPI thresholds for status colors and target tooltips in English", async () => {
+    state.data.kpiTargets = {
+      incidentSlaCompliance: { good: 70, warn: 60, configured: true },
+    };
+    render(<KpiDashboard />);
+    const incidents = screen.getByRole("region", { name: "Incident KPIs" });
+    expect(within(incidents).getByText("75%").className).toContain("text-green-600");
+    fireEvent.focus(screen.getByRole("button", { name: "Metric formula and target: SLA Compliance" }));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("Configured target: ≥70%; warning below 60%.");
+  });
+
+  it("shows suggested KPI thresholds in Arabic RTL", async () => {
+    localStorage.setItem("assetflow-language", "ar");
+    render(<LanguageProvider><KpiDashboard /></LanguageProvider>);
+    fireEvent.focus(screen.getByRole("button", { name: "معادلة المؤشر والهدف: الالتزام بمستوى الخدمة" }));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("افتراضي مقترح");
+    expect(tooltip.textContent).toContain("90%");
+    expect(tooltip.textContent).toContain("75%");
+    expect(document.documentElement.dir).toBe("rtl");
+  });
+
+  it("shows saved KPI thresholds in Arabic RTL", async () => {
+    localStorage.setItem("assetflow-language", "ar");
+    state.data.kpiTargets = {
+      incidentSlaCompliance: { good: 70, warn: 60, configured: true },
+    };
+    render(<LanguageProvider><KpiDashboard /></LanguageProvider>);
+    fireEvent.focus(screen.getByRole("button", { name: "معادلة المؤشر والهدف: الالتزام بمستوى الخدمة" }));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("الهدف المُعدّ");
+    expect(tooltip.textContent).toContain("70%");
+    expect(tooltip.textContent).toContain("60%");
+    expect(document.documentElement.dir).toBe("rtl");
+  });
 });

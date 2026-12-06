@@ -25,6 +25,13 @@ import { getPersonaRoleKeys, isSystemAdministrator } from "@shared/personas";
 import { PersonaDashboard } from "@/components/dashboard/persona-dashboard";
 import { isPersonaPageAllowed } from "@shared/personas";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  DEFAULT_KPI_TARGETS,
+  KPI_TARGET_DEFINITIONS,
+  type EffectiveKpiTarget,
+  type EffectiveKpiTargets,
+  type KpiTargetKey,
+} from "@shared/kpi-targets";
 
 interface KpiData {
   presence: { activeUsersNow: number; available?: boolean };
@@ -77,6 +84,7 @@ interface KpiData {
     employees: boolean; vendors: boolean; financial: boolean; operations: boolean;
     assets: boolean; cmdb: boolean; itsm: boolean; projects: boolean; risk: boolean;
   };
+  kpiTargets?: EffectiveKpiTargets;
   generatedAt: string;
 }
 
@@ -172,6 +180,8 @@ function KpiCard({
   accent = "bg-blue-50 text-blue-600",
   loading = false,
   formula,
+  targetKey,
+  target,
 }: {
   icon: React.ElementType;
   label: string;
@@ -181,8 +191,21 @@ function KpiCard({
   accent?: string;
   loading?: boolean;
   formula?: string;
+  targetKey?: KpiTargetKey;
+  target?: EffectiveKpiTarget;
 }) {
   const { t } = useLanguage();
+  const targetDefinition = targetKey
+    ? KPI_TARGET_DEFINITIONS.find(definition => definition.key === targetKey)
+    : undefined;
+  const fullDefinition = formula ?? KPI_DEFINITIONS[label] ?? "Formula and benchmark are not configured for this metric.";
+  const translatedDefinition = t(fullDefinition);
+  const formulaDefinition = targetDefinition
+    ? translatedDefinition.replace(/\.\s*(?:Target|Benchmark|الهدف|المعيار):.*$/, ".")
+    : translatedDefinition;
+  const targetText = targetDefinition && target
+    ? `${t(target.configured ? "Configured target" : "Suggested default")}: ${targetDefinition.direction === "higher" ? "≥" : "≤"}${target.good}${targetDefinition.unit === "percent" ? "%" : ` ${t("days")}`}; ${t(targetDefinition.direction === "higher" ? "warning below" : "warning above")} ${target.warn}${targetDefinition.unit === "percent" ? "%" : ` ${t("days")}`}.`
+    : null;
   return (
     <div className="group flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3 transition-[border-color,box-shadow] duration-150 hover:border-primary/35 hover:shadow-sm focus-within:border-primary/50">
       <div className="flex items-center justify-between gap-2">
@@ -195,7 +218,8 @@ function KpiCard({
                 <Info className="h-4 w-4" aria-hidden="true" />
               </button>
             </TooltipTrigger><TooltipContent className="max-w-80 text-start">
-              {t(formula ?? KPI_DEFINITIONS[label] ?? "Formula and benchmark are not configured for this metric.")}
+              {formulaDefinition}
+              {targetText && <span className="block">{targetText}</span>}
             </TooltipContent></Tooltip>
           </TooltipProvider>
           <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${accent}`}>
@@ -262,6 +286,8 @@ export default function KpiDashboard() {
 
   const periodTrend = kpi ? trend(kpi.incidents.createdInPeriod, kpi.incidents.createdPreviousPeriod) : null;
   const showDomain = (domain: string) => domainScope === "all" || domainScope === domain;
+  const targetFor = (key: KpiTargetKey) => kpi?.kpiTargets?.[key] ?? DEFAULT_KPI_TARGETS[key];
+  const changeSuccessTarget = targetFor("changeSuccessRate");
   const domainOptions = [
     ["assets", "Assets", assetEnabled], ["employees", "Employees", assetEnabled],
     ["cmdb", "CMDB & Infrastructure", cmdbEnabled], ["vendors", "Vendors", assetEnabled],
@@ -313,7 +339,7 @@ export default function KpiDashboard() {
           </summary>
           <div className="grid gap-1.5 pt-3 leading-relaxed sm:grid-cols-2">
             <p>{t("KPI snapshot refreshes automatically every 60 seconds; use Refresh for an immediate update.")}</p>
-            <p>{t("Targets are suggested dashboard benchmarks, not configured organizational commitments. Snapshot metrics do not imply historical availability.")}</p>
+            <p>{t("Unchanged KPI targets are suggested benchmarks; configured thresholds reflect organizational policy. Snapshot metrics do not imply historical availability.")}</p>
             <p>{t("Timeframe applies to incident/request resolutions, maintenance completion, and risk review events; inventory, financial, and open-queue KPIs are current snapshots.")}</p>
             <p>{t("Hide zero rows affects breakdowns only, not totals or percentages.")}</p>
             <p>{t("For percentage metrics, the detail line shows the measured numerator and denominator when available; — means no eligible sample.")}</p>
@@ -371,8 +397,10 @@ export default function KpiDashboard() {
                 label="SLA Compliance"
                  value={kpi?.incidents.slaCompliance !== null && kpi?.incidents.slaCompliance !== undefined ? `${kpi.incidents.slaCompliance}%` : null}
                 accent="bg-green-50 text-green-600"
-                 valueClass={statusColor(kpi?.incidents.slaCompliance ?? null, { good: 90, warn: 75 })}
+                valueClass={statusColor(kpi?.incidents.slaCompliance ?? null, targetFor("incidentSlaCompliance"))}
                 loading={isLoading}
+                targetKey="incidentSlaCompliance"
+                target={targetFor("incidentSlaCompliance")}
                  sub={<span>{t("Resolved within SLA target")}: {kpi?.incidents.slaMet ?? 0} / {kpi?.incidents.slaEligible ?? 0}</span>}
               />
               <div className="rounded-lg border bg-card p-3 flex flex-col gap-2">
@@ -436,8 +464,10 @@ export default function KpiDashboard() {
               label="Utilization Rate"
               value={kpi ? `${kpi.assets.utilization}%` : null}
               accent="bg-emerald-50 text-emerald-600"
-              valueClass={statusColor(kpi?.assets.utilization ?? null, { good: 60, warn: 40 })}
+              valueClass={statusColor(kpi?.assets.utilization ?? null, targetFor("assetUtilization"))}
               loading={isLoading}
+              targetKey="assetUtilization"
+              target={targetFor("assetUtilization")}
               sub={
                 <div>
                   <p>{kpi?.assets.byStatus.assigned ?? 0} / {kpi?.assets.utilizationDenominator ?? 0} · {t("In-service assets assigned")}</p>
@@ -546,8 +576,10 @@ export default function KpiDashboard() {
                 label="Avg. Age (Unresolved)"
                 value={kpi?.problems.avgAgeOpenDays !== null && kpi?.problems.avgAgeOpenDays !== undefined ? `${kpi.problems.avgAgeOpenDays}d` : null}
                 accent="bg-amber-50 text-amber-600"
-                valueClass={statusColor(kpi?.problems.avgAgeOpenDays ?? null, { good: 7, warn: 14 }, false)}
+                valueClass={statusColor(kpi?.problems.avgAgeOpenDays ?? null, targetFor("averageProblemAge"), false)}
                 loading={isLoading}
+                targetKey="averageProblemAge"
+                target={targetFor("averageProblemAge")}
                 sub="Days since creation"
               />
               <KpiCard
@@ -579,8 +611,9 @@ export default function KpiDashboard() {
               loading={isLoading} sub={`${kpi?.domainMetrics?.employees.total ?? 0} ${t("employee records · current")}`} />
             <KpiCard icon={CheckCircle2} label="Offboarding completion"
               value={kpi?.domainMetrics?.employees.offboardingCompletionRate == null ? null : `${kpi.domainMetrics.employees.offboardingCompletionRate}%`}
-              valueClass={statusColor(kpi?.domainMetrics?.employees.offboardingCompletionRate ?? null, { good: 100, warn: 90 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.employees.completedOffboarding ?? 0} / ${kpi?.domainMetrics?.employees.offboardingEligible ?? 0} ${t("completed")}`} />
+              valueClass={statusColor(kpi?.domainMetrics?.employees.offboardingCompletionRate ?? null, targetFor("offboardingCompletion"))}
+              loading={isLoading} targetKey="offboardingCompletion" target={targetFor("offboardingCompletion")}
+              sub={`${kpi?.domainMetrics?.employees.completedOffboarding ?? 0} / ${kpi?.domainMetrics?.employees.offboardingEligible ?? 0} ${t("completed")}`} />
             <KpiCard icon={AlertCircle} label="Pending offboarding" value={kpi?.domainMetrics?.employees.pendingOffboarding ?? null}
               valueClass={kpi?.domainMetrics?.employees.pendingOffboarding ? "text-amber-600" : "text-green-600"}
               loading={isLoading} sub="Required clearance types still missing" />
@@ -592,8 +625,9 @@ export default function KpiDashboard() {
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
             <KpiCard icon={Activity} label="Server availability"
               value={kpi?.domainMetrics?.cmdb.availabilityRate == null ? null : `${kpi.domainMetrics.cmdb.availabilityRate}%`}
-              valueClass={statusColor(kpi?.domainMetrics?.cmdb.availabilityRate ?? null, { good: 99.5, warn: 97 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.cmdb.onlineServers ?? 0} / ${kpi?.domainMetrics?.cmdb.servers ?? 0} ${t("online")}`} />
+              valueClass={statusColor(kpi?.domainMetrics?.cmdb.availabilityRate ?? null, targetFor("serverAvailability"))}
+              loading={isLoading} targetKey="serverAvailability" target={targetFor("serverAvailability")}
+              sub={`${kpi?.domainMetrics?.cmdb.onlineServers ?? 0} / ${kpi?.domainMetrics?.cmdb.servers ?? 0} ${t("online")}`} />
             <KpiCard icon={Server} label="Offline servers" value={kpi?.domainMetrics?.cmdb.offlineServers ?? null}
               valueClass={kpi?.domainMetrics?.cmdb.offlineServers ? "text-red-600" : "text-green-600"} loading={isLoading} />
             <KpiCard icon={AlertTriangle} label="Critical applications"
@@ -609,8 +643,9 @@ export default function KpiDashboard() {
               loading={isLoading} sub={`${kpi?.domainMetrics?.vendors.total ?? 0} ${t("vendors · current")}`} />
             <KpiCard icon={ShieldCheck} label="Vendor certification currency"
               value={kpi?.domainMetrics?.vendors.certificationCurrencyRate == null ? null : `${kpi.domainMetrics.vendors.certificationCurrencyRate}%`}
-              valueClass={statusColor(kpi?.domainMetrics?.vendors.certificationCurrencyRate ?? null, { good: 95, warn: 85 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.vendors.currentCertifications ?? 0} / ${kpi?.domainMetrics?.vendors.certifications ?? 0} ${t("current")}`} />
+              valueClass={statusColor(kpi?.domainMetrics?.vendors.certificationCurrencyRate ?? null, targetFor("vendorCertificationCurrency"))}
+              loading={isLoading} targetKey="vendorCertificationCurrency" target={targetFor("vendorCertificationCurrency")}
+              sub={`${kpi?.domainMetrics?.vendors.currentCertifications ?? 0} / ${kpi?.domainMetrics?.vendors.certifications ?? 0} ${t("current")}`} />
             <KpiCard icon={Clock} label="Vendor reviews due" value={kpi?.domainMetrics?.vendors.reviewsDue ?? null}
               valueClass={kpi?.domainMetrics?.vendors.reviewsDue ? "text-amber-600" : "text-green-600"} loading={isLoading} sub="Active vendor reviews due within 30 days" />
           </div>
@@ -621,8 +656,9 @@ export default function KpiDashboard() {
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
             <KpiCard icon={Target} label="Budget utilization"
               value={kpi?.domainMetrics?.financial.budgetUtilizationRate == null ? null : `${kpi.domainMetrics.financial.budgetUtilizationRate}%`}
-              valueClass={statusColor(kpi?.domainMetrics?.financial.budgetUtilizationRate ?? null, { good: 90, warn: 100 }, false)}
-              loading={isLoading} sub={`${t("Current fiscal year")} · ${numberFormat.format(kpi?.domainMetrics?.financial.spend ?? 0)} / ${numberFormat.format(kpi?.domainMetrics?.financial.budget ?? 0)}`} />
+              valueClass={statusColor(kpi?.domainMetrics?.financial.budgetUtilizationRate ?? null, targetFor("budgetUtilization"), false)}
+              loading={isLoading} targetKey="budgetUtilization" target={targetFor("budgetUtilization")}
+              sub={`${t("Current fiscal year")} · ${numberFormat.format(kpi?.domainMetrics?.financial.spend ?? 0)} / ${numberFormat.format(kpi?.domainMetrics?.financial.budget ?? 0)}`} />
             <KpiCard icon={AlertTriangle} label="Overdue invoices" value={kpi?.domainMetrics?.financial.overdueInvoices ?? null}
               valueClass={kpi?.domainMetrics?.financial.overdueInvoices ? "text-red-600" : "text-green-600"} loading={isLoading} sub="Unpaid invoices past due date" />
             <KpiCard icon={Clock} label="Pending purchase orders" value={kpi?.domainMetrics?.financial.pendingPurchaseOrders ?? null}
@@ -635,8 +671,9 @@ export default function KpiDashboard() {
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
             <KpiCard icon={Wrench} label="Maintenance on-time rate"
               value={kpi?.domainMetrics?.operations.onTimeRate == null ? null : `${kpi.domainMetrics.operations.onTimeRate}%`}
-              valueClass={statusColor(kpi?.domainMetrics?.operations.onTimeRate ?? null, { good: 90, warn: 80 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.operations.onTimeInPeriod ?? 0} / ${kpi?.domainMetrics?.operations.scheduledCompletedInPeriod ?? 0} ${t("completed on time")}`} />
+              valueClass={statusColor(kpi?.domainMetrics?.operations.onTimeRate ?? null, targetFor("maintenanceOnTimeRate"))}
+              loading={isLoading} targetKey="maintenanceOnTimeRate" target={targetFor("maintenanceOnTimeRate")}
+              sub={`${kpi?.domainMetrics?.operations.onTimeInPeriod ?? 0} / ${kpi?.domainMetrics?.operations.scheduledCompletedInPeriod ?? 0} ${t("completed on time")}`} />
             <KpiCard icon={CheckCircle2} label="Maintenance completed" value={kpi?.domainMetrics?.operations.completedInPeriod ?? null}
               loading={isLoading} sub={`${t("Previous equal period")}: ${kpi?.domainMetrics?.operations.completedPreviousPeriod ?? 0}`} />
             <KpiCard icon={AlertCircle} label="Overdue maintenance" value={kpi?.domainMetrics?.operations.overdueMaintenance ?? null}
@@ -652,16 +689,18 @@ export default function KpiDashboard() {
               loading={isLoading} sub={`${kpi?.domainMetrics?.projects.total ?? 0} ${t("total projects")}`} />
             <KpiCard icon={CheckCircle2} label="Task completion rate"
               value={kpi?.domainMetrics?.projects.taskCompletionRate == null ? null : `${kpi.domainMetrics.projects.taskCompletionRate}%`}
-              valueClass={statusColor(kpi?.domainMetrics?.projects.taskCompletionRate ?? null, { good: 80, warn: 65 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.projects.completedTasks ?? 0} / ${kpi?.domainMetrics?.projects.tasks ?? 0} ${t("tasks done")}`} />
+              valueClass={statusColor(kpi?.domainMetrics?.projects.taskCompletionRate ?? null, targetFor("projectTaskCompletion"))}
+              loading={isLoading} targetKey="projectTaskCompletion" target={targetFor("projectTaskCompletion")}
+              sub={`${kpi?.domainMetrics?.projects.completedTasks ?? 0} / ${kpi?.domainMetrics?.projects.tasks ?? 0} ${t("tasks done")}`} />
             <KpiCard icon={AlertTriangle} label="Delayed projects" value={kpi?.domainMetrics?.projects.delayed ?? null}
               valueClass={kpi?.domainMetrics?.projects.delayed ? "text-amber-600" : "text-green-600"} loading={isLoading} />
             <KpiCard icon={Clock} label="Overdue project tasks" value={kpi?.domainMetrics?.projects.overdueTasks ?? null}
               valueClass={kpi?.domainMetrics?.projects.overdueTasks ? "text-red-600" : "text-green-600"} loading={isLoading} />
             <KpiCard icon={Target} label="Project budget utilization"
               value={kpi?.domainMetrics?.projects.budgetUtilizationRate == null ? null : `${kpi.domainMetrics.projects.budgetUtilizationRate}%`}
-              valueClass={statusColor(kpi?.domainMetrics?.projects.budgetUtilizationRate ?? null, { good: 90, warn: 100 }, false)}
-              loading={isLoading} sub={`${numberFormat.format(kpi?.domainMetrics?.projects.spend ?? 0)} / ${numberFormat.format(kpi?.domainMetrics?.projects.budget ?? 0)}`} />
+              valueClass={statusColor(kpi?.domainMetrics?.projects.budgetUtilizationRate ?? null, targetFor("projectBudgetUtilization"), false)}
+              loading={isLoading} targetKey="projectBudgetUtilization" target={targetFor("projectBudgetUtilization")}
+              sub={`${numberFormat.format(kpi?.domainMetrics?.projects.spend ?? 0)} / ${numberFormat.format(kpi?.domainMetrics?.projects.budget ?? 0)}`} />
           </div>
         </section>}
 
@@ -676,8 +715,9 @@ export default function KpiDashboard() {
               valueClass={kpi?.domainMetrics?.risk.overdueReviews ? "text-amber-600" : "text-green-600"} loading={isLoading} />
             <KpiCard icon={ShieldCheck} label="Mitigation completion"
               value={kpi?.domainMetrics?.risk.mitigationCompletionRate == null ? null : `${kpi.domainMetrics.risk.mitigationCompletionRate}%`}
-              valueClass={statusColor(kpi?.domainMetrics?.risk.mitigationCompletionRate ?? null, { good: 90, warn: 75 })}
-              loading={isLoading} sub={`${kpi?.domainMetrics?.risk.completedMitigations ?? 0} / ${kpi?.domainMetrics?.risk.mitigationActions ?? 0} ${t("actions completed")}`} />
+              valueClass={statusColor(kpi?.domainMetrics?.risk.mitigationCompletionRate ?? null, targetFor("riskMitigationCompletion"))}
+              loading={isLoading} targetKey="riskMitigationCompletion" target={targetFor("riskMitigationCompletion")}
+              sub={`${kpi?.domainMetrics?.risk.completedMitigations ?? 0} / ${kpi?.domainMetrics?.risk.mitigationActions ?? 0} ${t("actions completed")}`} />
             <KpiCard icon={Calendar} label="Risk reviews in period" value={kpi?.domainMetrics?.risk.reviewsInPeriod ?? null}
               loading={isLoading} sub={`${t("Previous equal period")}: ${kpi?.domainMetrics?.risk.reviewsPreviousPeriod ?? 0}`} />
           </div>
@@ -701,15 +741,17 @@ export default function KpiDashboard() {
                 label="Success Rate"
                 value={kpi?.changes.successRate !== null && kpi?.changes.successRate !== undefined ? `${kpi.changes.successRate}%` : null}
                 accent="bg-green-50 text-green-600"
-                valueClass={statusColor(kpi?.changes.successRate ?? null, { good: 90, warn: 75 })}
+                valueClass={statusColor(kpi?.changes.successRate ?? null, changeSuccessTarget)}
                 loading={isLoading}
+                targetKey="changeSuccessRate"
+                target={changeSuccessTarget}
                 sub={
                   kpi ? (
                     <div>
                       <ProgressBar
                         value={kpi.changes.successRate ?? 0}
                         max={100}
-                        color={(kpi.changes.successRate ?? 0) >= 90 ? "bg-green-500" : (kpi.changes.successRate ?? 0) >= 75 ? "bg-amber-400" : "bg-red-500"}
+                        color={(kpi.changes.successRate ?? 0) >= changeSuccessTarget.good ? "bg-green-500" : (kpi.changes.successRate ?? 0) >= changeSuccessTarget.warn ? "bg-amber-400" : "bg-red-500"}
                       />
                         <p className="mt-1">{t("Completed")} {kpi.changes.byStatus.completed ?? 0} / {(kpi.changes.byStatus.completed ?? 0) + (kpi.changes.byStatus.failed ?? 0)} · {t("All time")}</p>
                     </div>
@@ -721,8 +763,10 @@ export default function KpiDashboard() {
                 label="Emergency Changes"
                 value={kpi?.changes.emergencyPct !== null && kpi?.changes.emergencyPct !== undefined ? `${kpi.changes.emergencyPct}%` : null}
                 accent="bg-red-50 text-red-600"
-                valueClass={statusColor(kpi?.changes.emergencyPct ?? null, { good: 5, warn: 15 }, false)}
+                valueClass={statusColor(kpi?.changes.emergencyPct ?? null, targetFor("emergencyChangeShare"), false)}
                 loading={isLoading}
+                targetKey="emergencyChangeShare"
+                target={targetFor("emergencyChangeShare")}
                 sub="Of total changes"
               />
               <KpiCard

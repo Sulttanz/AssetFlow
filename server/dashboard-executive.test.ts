@@ -13,7 +13,7 @@ const state = vi.hoisted(() => ({
   pool: { query: vi.fn() },
   storage: {
     getPermissions: vi.fn(), getRolesWithDetails: vi.fn(),
-    getUserRoles: vi.fn(), getUserPermissions: vi.fn(), getModuleSetting: vi.fn(),
+    getUserRoles: vi.fn(), getUserPermissions: vi.fn(), getModuleSetting: vi.fn(), getSystemSetting: vi.fn(),
     getAssets: vi.fn(), getProblems: vi.fn(), getChangeReportSummary: vi.fn(),
   },
 }));
@@ -60,6 +60,7 @@ describe("executive dashboard reporting controls", () => {
     state.disabled.clear();
     state.reads = [];
     state.pendingApprovals = [];
+    state.storage.getSystemSetting.mockResolvedValue(undefined);
     state.pool.query.mockReset().mockImplementation(async (query: string) => ({
       rows: query.includes('FROM "sessions"') ? [{ activeUsersNow: 4 }]
         : query.includes("FROM incident_rows") ? [{ slaWithin: 2, slaBreached: 1, open: 6, overdue: 2, dueSoon: 1, priorityP1: 3, priorityP2: 2, priorityOther: 1 }]

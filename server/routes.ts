@@ -95,6 +95,13 @@ import { catalogMutationError, catalogRequestHandler, isStructuredCatalogItem, l
 import { isGovernedVendorContract, normalizeVendorContacts, registerVendorContractRoutes } from "./vendor-contracts";
 import { vendorContracts, vendorContractAssets, type InsertVendor } from "@shared/schema";
 import { serviceApprovalRoles } from "@shared/service-catalog";
+import {
+  KPI_TARGETS_SETTING_KEY,
+  kpiTargetOverridesSchema,
+  normalizeKpiTargetOverrides,
+  parseKpiTargetOverrides,
+  resolveKpiTargets,
+} from "@shared/kpi-targets";
 import { registerAssetHandoverRoutes } from "./asset-handovers";
 import { registerNetworkTopologyRoutes } from "./network-topology";
 import { registerBackupGovernanceRoutes } from "./backup-governance";
@@ -3912,6 +3919,63 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Invalid system settings", errors: error.issues });
       }
       respondWithApiError(res, error, "Failed to update system settings");
+    }
+  });
+
+  app.get("/api/system-settings/kpi-targets", requireAuth, requirePermission("system_admin"), async (_req, res) => {
+    try {
+      const setting = await storage.getSystemSetting(KPI_TARGETS_SETTING_KEY);
+      const overrides = parseKpiTargetOverrides(setting?.value);
+      res.json({ overrides, targets: resolveKpiTargets(overrides) });
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to fetch KPI target settings");
+    }
+  });
+
+  app.put("/api/system-settings/kpi-targets", requireAuth, requirePermission("system_admin"), async (req, res) => {
+    try {
+      const parsedOverrides = kpiTargetOverridesSchema.safeParse(req.body?.overrides);
+      if (!parsedOverrides.success) {
+        return res.status(400).json({ message: "Invalid KPI target thresholds", errors: parsedOverrides.error.issues });
+      }
+      const overrides = normalizeKpiTargetOverrides(parsedOverrides.data);
+      const previousRow = await storage.getSystemSetting(KPI_TARGETS_SETTING_KEY);
+      const previousOverrides = parseKpiTargetOverrides(previousRow?.value);
+      const previousValue = JSON.stringify(previousOverrides);
+      const nextValue = JSON.stringify(overrides);
+      if (previousValue !== nextValue) {
+        const userId = req.user?.id ?? null;
+        const description = "Administrator-configured KPI status and target thresholds";
+        await db.insert(systemSettings).values({
+          key: KPI_TARGETS_SETTING_KEY,
+          value: nextValue,
+          description,
+          category: "system",
+          updatedBy: userId,
+        }).onConflictDoUpdate({
+          target: systemSettings.key,
+          set: {
+            value: nextValue,
+            description,
+            category: "system",
+            updatedAt: new Date(),
+            updatedBy: userId,
+          },
+        });
+        await logAudit(
+          userId ?? undefined,
+          "UPDATE",
+          "system_settings",
+          KPI_TARGETS_SETTING_KEY,
+          description,
+          { overrides: previousOverrides },
+          { overrides },
+          req,
+        );
+      }
+      res.json({ overrides, targets: resolveKpiTargets(overrides) });
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to save KPI target settings");
     }
   });
 
@@ -14516,13 +14580,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const reportingFrom = new Date(now.getTime() - days * 86_400_000);
       const previousFrom = new Date(now.getTime() - days * 2 * 86_400_000);
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      const [itsmEnabled, assetEnabled, cmdbEnabled, projectsEnabled, riskEnabled] = await Promise.all([
+      const [itsmEnabled, assetEnabled, cmdbEnabled, projectsEnabled, riskEnabled, kpiTargetSetting] = await Promise.all([
         isFeatureEnabled("itsm"),
         isFeatureEnabled("asset_management"),
         isFeatureEnabled("cmdb"),
         isFeatureEnabled("project_management"),
         isFeatureEnabled("risk_management"),
+        storage.getSystemSetting(KPI_TARGETS_SETTING_KEY),
       ]);
+      const kpiTargets = resolveKpiTargets(parseKpiTargetOverrides(kpiTargetSetting?.value));
 
       const [incidentResult, serviceRequestResult, presence, assets, problems, changeSummary, pendingVotes, domainData] = await Promise.all([
         itsmEnabled ? getIncidentMetrics(now, reportingFrom, previousFrom) : Promise.resolve({} as Awaited<ReturnType<typeof getIncidentMetrics>>),
@@ -14607,6 +14673,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({
         reportingWindow: { days, from: reportingFrom.toISOString(), through: now.toISOString() },
+        kpiTargets,
         presence,
         incidents: {
           open: countValue(incidentMetrics.open),

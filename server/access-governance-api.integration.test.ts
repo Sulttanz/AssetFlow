@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   cmdbApplications,
+  auditLogs,
   dropdownOptions,
   employeeAccessGovernanceEvents,
   employeeAccessRights,
@@ -20,6 +21,7 @@ import {
 import { getStandardRoleKey } from "@shared/role-catalog";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 import { ACCESS_AUTO_APPROVAL_NOTE, ACCESS_SELF_APPROVAL_FLAG } from "@shared/access-governance-workflow";
+import { KPI_TARGETS_SETTING_KEY } from "@shared/kpi-targets";
 
 const integrationEnabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" && process.env.VITEST_NATIVE_PG === "1";
 const auth: RequestHandler = async (req, res, next) => {
@@ -279,6 +281,49 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     }
     const restored = await saveLeadDays(30);
     expect(restored.data.riskReviewReminderLeadDays).toBe(30);
+  });
+
+  it("validates, persists, audits, and restores administrator KPI targets", async () => {
+    const defaults = await request(adminId, "/api/system-settings/kpi-targets", "GET", undefined, "system_admin");
+    expect(defaults.response.status, JSON.stringify(defaults.data)).toBe(200);
+    expect(defaults.data.overrides).toEqual({});
+    expect(defaults.data.targets.incidentSlaCompliance).toMatchObject({
+      good: 90, warn: 75, configured: false,
+    });
+
+    const denied = await request(requesterId, "/api/system-settings/kpi-targets");
+    expect(denied.response.status).toBe(403);
+    expect((await request(requesterId, "/api/system-settings/kpi-targets", "PUT", { overrides: {} })).response.status).toBe(403);
+
+    for (const overrides of [
+      { unsupportedMetric: { good: 90, warn: 75 } },
+      { incidentSlaCompliance: { good: 101, warn: 75 } },
+      { incidentSlaCompliance: { good: 70, warn: 80 } },
+      { averageProblemAge: { good: 15, warn: 14 } },
+    ]) {
+      const invalid = await request(adminId, "/api/system-settings/kpi-targets", "PUT", { overrides }, "system_admin");
+      expect(invalid.response.status, JSON.stringify(invalid.data)).toBe(400);
+    }
+
+    const overrides = {
+      incidentSlaCompliance: { good: 96, warn: 84 },
+      averageProblemAge: { good: 5, warn: 12 },
+    };
+    const saved = await request(adminId, "/api/system-settings/kpi-targets", "PUT", { overrides }, "system_admin");
+    expect(saved.response.status, JSON.stringify(saved.data)).toBe(200);
+    expect(saved.data.overrides).toEqual(overrides);
+    expect(saved.data.targets.incidentSlaCompliance).toMatchObject({ ...overrides.incidentSlaCompliance, configured: true });
+
+    const persisted = await request(adminId, "/api/system-settings/kpi-targets", "GET", undefined, "system_admin");
+    expect(persisted.data.overrides).toEqual(overrides);
+    const [audit] = await db.select().from(auditLogs).where(eq(auditLogs.recordId, KPI_TARGETS_SETTING_KEY));
+    expect(audit).toBeTruthy();
+    expect(audit.tableName).toBe("system_settings");
+
+    const restored = await request(adminId, "/api/system-settings/kpi-targets", "PUT", { overrides: {} }, "system_admin");
+    expect(restored.response.status).toBe(200);
+    expect(restored.data.overrides).toEqual({});
+    expect(restored.data.targets.incidentSlaCompliance).toMatchObject({ good: 90, warn: 75, configured: false });
   });
 
   it("keeps requests inactive through approval and activates only after evidence is recorded", async () => {

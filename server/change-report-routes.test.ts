@@ -9,6 +9,7 @@ const store = vi.hoisted(() => ({
   getRolesWithDetails: vi.fn(),
   getUserRoles: vi.fn(async () => [{ name: "system_admin" }]),
   getUserPermissions: vi.fn(async () => ["system_admin"]),
+  getSystemSetting: vi.fn(),
   getModuleSetting: vi.fn(),
   getTickets: vi.fn(),
   getAssets: vi.fn(),
@@ -58,6 +59,7 @@ describe("change report and KPI endpoints", () => {
   beforeAll(async () => {
     store.getPermissions.mockResolvedValue([]);
     store.getRolesWithDetails.mockResolvedValue([]);
+    store.getSystemSetting.mockResolvedValue(undefined);
     store.getModuleSetting.mockImplementation(async (moduleKey: string) =>
       ["cmdb", "asset_management"].includes(moduleKey) ? { moduleKey, enabled: false } : undefined,
     );
@@ -80,6 +82,7 @@ describe("change report and KPI endpoints", () => {
     vi.clearAllMocks();
     store.getPermissions.mockResolvedValue([]);
     store.getRolesWithDetails.mockResolvedValue([]);
+    store.getSystemSetting.mockResolvedValue(undefined);
     store.getModuleSetting.mockImplementation(async (moduleKey: string) =>
       ["cmdb", "asset_management"].includes(moduleKey) ? { moduleKey, enabled: false } : undefined,
     );
