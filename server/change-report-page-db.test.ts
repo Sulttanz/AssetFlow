@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
-import { changeReportLayouts, changes, sharedChangeReportLayouts, users } from "@shared/schema";
+import { changeApprovals, changeReportLayouts, changes, sharedChangeReportLayouts, users } from "@shared/schema";
 import { eq, isNull } from "drizzle-orm";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 
@@ -91,6 +91,68 @@ describe.skipIf(!databaseIntegrationEnabled)("change report page order (PostgreS
       "CHG-000001",
       "CHG-000002",
     ]);
+  });
+
+  it("returns superseded CAB decisions with approver snapshots and leaves empty histories clean", async () => {
+    const withHistoryId = randomUUID();
+    const withoutHistoryId = randomUUID();
+    await db.insert(changes).values([
+      { id: withHistoryId, changeNumber: "CHG-CAB-HISTORY", title: "CAB history export" },
+      { id: withoutHistoryId, changeNumber: "CHG-CAB-EMPTY", title: "No replaced decisions" },
+    ]);
+    await db.insert(changeApprovals).values([
+      {
+        changeId: withHistoryId,
+        originalApproverId: "removed-user-1",
+        approverLabel: "Former Approver",
+        decision: "pending",
+        reviewVersion: 3,
+        removedAt: new Date("2026-10-03T00:00:00.000Z"),
+        decisionHistory: [
+          {
+            decision: "approved",
+            comments: "First review approval",
+            decidedAt: "2026-10-01T12:15:00.000Z",
+            supersededAt: "2026-10-02T09:00:00.000Z",
+            reviewVersion: 1,
+            reason: "Risk increased",
+          },
+          {
+            decision: "rejected",
+            comments: "Second review rejection",
+            decidedAt: "2026-10-02T08:30:00.000Z",
+            supersededAt: "2026-10-02T09:00:00.000Z",
+            reviewVersion: 2,
+            reason: "Risk increased again",
+          },
+        ],
+      },
+    ]);
+
+    const result = await storage.getChangeReportPage({
+      page: 1,
+      pageSize: 2,
+      cursorPaging: true,
+      changeIds: [withHistoryId, withoutHistoryId],
+    });
+    const exportedChange = result.changes.find(change => change.id === withHistoryId);
+    const cleanChange = result.changes.find(change => change.id === withoutHistoryId);
+
+    expect(exportedChange?.supersededCabDecisions).toEqual([
+      {
+        approverLabel: "Former Approver",
+        decision: "approved",
+        decidedAt: "2026-10-01T12:15:00.000Z",
+        reviewVersion: 1,
+      },
+      {
+        approverLabel: "Former Approver",
+        decision: "rejected",
+        decidedAt: "2026-10-02T08:30:00.000Z",
+        reviewVersion: 2,
+      },
+    ]);
+    expect(cleanChange?.supersededCabDecisions).toEqual([]);
   });
 
   it("limits large report snapshots while preserving the exact filtered total and ordering", async () => {

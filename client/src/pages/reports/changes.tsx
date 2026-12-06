@@ -1319,7 +1319,10 @@ export default function ChangesReport() {
                         <TableRow key={c.id}>
                           {printChanges
                             ? printFieldKeys.map(key => (
-                              <TableCell key={key} className={key === "cabReviewResets" ? "whitespace-pre-line" : undefined}>
+                              <TableCell
+                                key={key}
+                                className={key === "cabReviewResets" || key === "supersededCabDecisions" ? "whitespace-pre-line" : undefined}
+                              >
                                 {getChangeReportExportValue(c, key)}
                               </TableCell>
                             ))

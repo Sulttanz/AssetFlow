@@ -3796,6 +3796,13 @@ export type ChangeWithDetails = Change & {
 
 export type ChangeImpactSummary = { services: string[]; assets: string[] };
 
+export type ChangeReportSupersededDecision = {
+  approverLabel: string;
+  decision: string;
+  decidedAt: string | null;
+  reviewVersion: number;
+};
+
 export type ChangeReportRow = Pick<
   Change,
   "id" | "changeNumber" | "title" | "type" | "status" | "priority" | "risk" |
@@ -3807,6 +3814,7 @@ export type ChangeReportRow = Pick<
   activeApprovalCount: number;
   approvedCount: number;
   pendingCount: number;
+  supersededCabDecisions?: ChangeReportSupersededDecision[];
   impactSummary?: ChangeImpactSummary;
 };
 

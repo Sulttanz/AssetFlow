@@ -158,7 +158,7 @@ describe("change report page projection", () => {
         projection: selection,
         joins: [],
       };
-      if (query.keys.includes("changeId")) {
+      if (query.keys.includes("activeApprovalCount")) {
         const aggregateExpressions = ["activeApprovalCount", "approvedCount", "pendingCount"]
           .map(key => dialect.sqlToQuery(selection[key] as Parameters<typeof dialect.sqlToQuery>[0]));
         query.selectedSql = aggregateExpressions.map(expression => expression.sql).join(" ");
@@ -206,7 +206,9 @@ describe("change report page projection", () => {
         then(resolve: (value: unknown[]) => unknown, reject?: (reason: unknown) => unknown) {
           const rows = query.keys.includes("count")
             ? [{ count: "9" }]
-            : query.keys.includes("changeId")
+            : query.keys.includes("decisionHistory")
+              ? []
+              : query.keys.includes("activeApprovalCount")
               ? [{ changeId: "change-1", activeApprovalCount: "3", approvedCount: "1", pendingCount: "2" }]
               : pageRows;
           return Promise.resolve(rows).then(resolve, reject);
@@ -233,13 +235,14 @@ describe("change report page projection", () => {
         activeApprovalCount: 3,
         approvedCount: 1,
         pendingCount: 2,
+        supersededCabDecisions: [],
       }],
       total: 9,
     });
 
     const countQuery = queries.find(query => query.keys.includes("count"));
     const pageQuery = queries.find(query => query.keys.includes("requestedByLabel"));
-    const approvalQuery = queries.find(query => query.keys.includes("changeId"));
+    const approvalQuery = queries.find(query => query.keys.includes("activeApprovalCount"));
     expect(countQuery?.table).toBe(changes);
     expect(pageQuery?.table).toBe(changes);
     expect(pageQuery).toMatchObject({ limit: 25, offset: 25, orderByCount: 2 });

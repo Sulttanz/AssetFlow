@@ -48,6 +48,7 @@ const fields: Record<ChangeReportExportFieldKey, { label: string; width: number 
   affectedAssets: { label: "Affected Assets", width: 36 },
   approvals: { label: "Approvals", width: 24 },
   cabReviewResets: { label: "CAB Review Resets", width: 48 },
+  supersededCabDecisions: { label: "Replaced CAB Decisions", width: 42 },
   scheduledStart: { label: "Scheduled Start", width: 16 },
   scheduledEnd: { label: "Scheduled End", width: 16 },
   createdAt: { label: "Created", width: 14 },
@@ -157,6 +158,11 @@ export function getChangeReportExportValue(
     case "cabReviewResets": return change.cabEscalationHistory?.length
       ? change.cabEscalationHistory.map(event =>
           `${formatDateTimeInTimeZone(event.escalatedAt, timeZone)} · Review ${event.reviewVersion} · Risk: ${event.previousRisk ?? "low"} → ${event.resultingRisk ?? "low"} · Type: ${event.previousType} → ${event.resultingType}`,
+        ).join("\n")
+      : "None";
+    case "supersededCabDecisions": return change.supersededCabDecisions?.length
+      ? change.supersededCabDecisions.map(decision =>
+          `Review ${decision.reviewVersion} · ${decision.approverLabel}: ${decision.decision} · ${decision.decidedAt ? formatDateTimeInTimeZone(decision.decidedAt, timeZone) : "Unknown date"}`,
         ).join("\n")
       : "None";
     case "scheduledStart": return change.scheduledStart ? formatDateInTimeZone(change.scheduledStart, timeZone) : "N/A";

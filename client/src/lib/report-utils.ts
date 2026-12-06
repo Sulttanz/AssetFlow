@@ -18,6 +18,7 @@ export const CHANGE_REPORT_EXPORT_FIELDS = [
   { key: "affectedAssets", label: "Affected Assets", width: 36 },
   { key: "approvals", label: "Approvals", width: 24 },
   { key: "cabReviewResets", label: "CAB Review Resets", width: 48 },
+  { key: "supersededCabDecisions", label: "Replaced CAB Decisions", width: 42 },
   { key: "scheduledStart", label: "Scheduled Start", width: 16 },
   { key: "scheduledEnd", label: "Scheduled End", width: 16 },
   { key: "createdAt", label: "Created", width: 14 },
@@ -42,15 +43,15 @@ export interface ChangeReportFilters {
 export const CHANGE_REPORT_EXPORT_PRESETS: Record<string, ChangeReportExportFieldKey[]> = {
   Excel: [
     "changeNumber", "title", "type", "status", "priority", "risk", "requestedBy",
-    "assignedTo", "affectedServices", "affectedAssets", "cabReviewResets", "scheduledStart", "scheduledEnd", "createdAt",
+    "assignedTo", "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions", "scheduledStart", "scheduledEnd", "createdAt",
   ],
   PDF: [
     "changeNumber", "title", "type", "status", "risk", "requestedBy",
-    "affectedServices", "affectedAssets", "cabReviewResets", "createdAt",
+    "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions", "createdAt",
   ],
   Print: [
     "changeNumber", "title", "type", "status", "priority", "risk", "affectedServices",
-    "affectedAssets", "approvals", "cabReviewResets", "requestedBy", "scheduledStart", "createdAt",
+    "affectedAssets", "approvals", "cabReviewResets", "supersededCabDecisions", "requestedBy", "scheduledStart", "createdAt",
   ],
 };
 
@@ -196,6 +197,7 @@ const CHANGE_REPORT_PDF_COLUMN_WIDTHS: Record<ChangeReportExportFieldKey, number
   affectedAssets: 58,
   approvals: 36,
   cabReviewResets: 75,
+  supersededCabDecisions: 78,
   scheduledStart: 30,
   scheduledEnd: 30,
   createdAt: 27,
@@ -265,6 +267,11 @@ export function getChangeReportExportValue(
     case "cabReviewResets": return change.cabEscalationHistory?.length
       ? change.cabEscalationHistory.map(event =>
           `${formatDateTime(event.escalatedAt)} · Review ${event.reviewVersion} · Risk: ${event.previousRisk ?? "low"} → ${event.resultingRisk ?? "low"} · Type: ${event.previousType} → ${event.resultingType}`,
+        ).join("\n")
+      : "None";
+    case "supersededCabDecisions": return change.supersededCabDecisions?.length
+      ? change.supersededCabDecisions.map(decision =>
+          `Review ${decision.reviewVersion} · ${decision.approverLabel}: ${decision.decision} · ${decision.decidedAt ? formatDateTime(decision.decidedAt) : "Unknown date"}`,
         ).join("\n")
       : "None";
     case "scheduledStart": return change.scheduledStart ? formatDate(change.scheduledStart) : "N/A";

@@ -23,6 +23,7 @@ describe("generated change report PDFs", () => {
       affectedAssets: "Primary database cluster reporting replica identity gateway plus several additional protected application hosts",
       approvals: "2 approved, 1 pending",
       cabReviewResets: "Review reset after escalation detailed reason describes changed risk level and CAB membership history without losing words in report",
+      supersededCabDecisions: "Review 1 · CAB Approver: approved · 02-10-2026 12:30:00",
       scheduledStart: "05-12-2026",
       scheduledEnd: "06-12-2026",
       createdAt: "04-12-2026",
@@ -81,6 +82,9 @@ describe("generated change report PDFs", () => {
     expect(pageText[1]).toContain("hosts");
     expect(pageText[1]).toContain("membership");
     expect(pageText[1]).toContain("report");
+    expect(pageText.some(page => page.includes("(Replaced CAB Decisions) Tj"))).toBe(true);
+    expect(pageText.some(page => page.includes("CAB Approver"))).toBe(true);
+    expect(pageText.some(page => page.includes("Review 1"))).toBe(true);
     expect(pageText.at(-1)).toContain("(Scheduled End) Tj");
 
     const pageWidth = doc.internal.pageSize.getWidth();

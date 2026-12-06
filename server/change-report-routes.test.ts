@@ -350,6 +350,12 @@ describe("change report and KPI endpoints", () => {
       pendingCount: 0,
       cabEscalationHistory: [],
       approvals: [],
+      supersededCabDecisions: index === 0 ? [{
+        approverLabel: "Historical CAB Approver",
+        decision: "approved",
+        decidedAt: "2026-10-01T12:15:00.000Z",
+        reviewVersion: 1,
+      }] : [],
     }));
     store.getChangeReportPage.mockImplementation(async (options: {
       pageSize: number;
@@ -371,7 +377,7 @@ describe("change report and KPI endpoints", () => {
       body: JSON.stringify({
         action: "Excel",
         timeZone: "UTC",
-        fieldKeys: ["changeNumber", "title"],
+        fieldKeys: ["changeNumber", "supersededCabDecisions"],
         filters: {
           search: "",
           status: "all",
@@ -390,9 +396,11 @@ describe("change report and KPI endpoints", () => {
     await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
     const sheet = workbook.getWorksheet("Report")!;
     expect(sheet.rowCount).toBe(largeChanges.length + 1);
-    expect(sheet.getRow(1).values).toEqual([, "Change #", "Title"]);
-    expect(sheet.getRow(2).values).toEqual([, "CHG-005001", "Large change 5001"]);
-    expect(sheet.getRow(largeChanges.length + 1).values).toEqual([, "CHG-000001", "Large change 1"]);
+    expect(sheet.getRow(1).values).toEqual([, "Change #", "Replaced CAB Decisions"]);
+    expect(sheet.getRow(2).values).toEqual([, "CHG-005001", "None"]);
+    expect(sheet.getRow(largeChanges.length + 1).values).toEqual([
+      , "CHG-000001", "Review 1 · Historical CAB Approver: approved · 01-10-2026 12:15:00",
+    ]);
     expect(store.getChangeReportPage).toHaveBeenCalledTimes(51);
     expect(store.getChangeReportPage).toHaveBeenNthCalledWith(1, expect.objectContaining({
       pageSize: 100,

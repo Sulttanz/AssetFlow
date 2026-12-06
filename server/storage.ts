@@ -11,6 +11,7 @@ import {
   type Incident, type InsertIncident, type ServiceRequest, type InsertServiceRequest,
   type CatalogItem, type InsertCatalogItem,
   type Change, type InsertChange, type ChangeApproval, type InsertChangeApproval, type ChangeWithDetails, type ChangeReportRow,
+  type ChangeReportSupersededDecision,
   type ChangeEnvironmentStage, type InsertChangeEnvironmentStage,
   type ChangePIR, type InsertChangePIR,
   changeEnvironmentStages, changePIRs,
@@ -4859,18 +4860,48 @@ export class DatabaseStorage implements IStorage {
     const total = includeTotal ? Number(countRows[0]?.count ?? 0) : 0;
     if (rows.length === 0) return { changes: [], total };
 
-    const approvalRows = await db.select({
-      changeId: changeApprovals.changeId,
-      activeApprovalCount: sql<number>`count(*)`,
-      approvedCount: sql<number>`count(*) filter (where ${changeApprovals.decision} = 'approved')`,
-      pendingCount: sql<number>`count(*) filter (where ${changeApprovals.decision} = 'pending' or ${changeApprovals.decision} is null)`,
-    }).from(changeApprovals)
-      .where(and(
-        inArray(changeApprovals.changeId, rows.map(row => row.id)),
-        isNull(changeApprovals.removedAt),
-      ))
-      .groupBy(changeApprovals.changeId);
+    const [approvalRows, historicalApprovalRows] = await Promise.all([
+      db.select({
+        changeId: changeApprovals.changeId,
+        activeApprovalCount: sql<number>`count(*)`,
+        approvedCount: sql<number>`count(*) filter (where ${changeApprovals.decision} = 'approved')`,
+        pendingCount: sql<number>`count(*) filter (where ${changeApprovals.decision} = 'pending' or ${changeApprovals.decision} is null)`,
+      }).from(changeApprovals)
+        .where(and(
+          inArray(changeApprovals.changeId, rows.map(row => row.id)),
+          isNull(changeApprovals.removedAt),
+        ))
+        .groupBy(changeApprovals.changeId),
+      db.select({
+        changeId: changeApprovals.changeId,
+        approverLabel: changeApprovals.approverLabel,
+        decisionHistory: changeApprovals.decisionHistory,
+      }).from(changeApprovals)
+        .where(inArray(changeApprovals.changeId, rows.map(row => row.id))),
+    ]);
     const approvalsByChange = new Map(approvalRows.map(row => [row.changeId, row]));
+    const supersededDecisionsByChange = new Map<string, ChangeReportSupersededDecision[]>();
+    for (const approval of historicalApprovalRows) {
+      const decisions = (approval.decisionHistory ?? [])
+        .filter(decision => decision.decision === "approved" || decision.decision === "rejected")
+        .map(decision => ({
+          approverLabel: approval.approverLabel,
+          decision: decision.decision,
+          decidedAt: decision.decidedAt,
+          reviewVersion: decision.reviewVersion,
+        }));
+      if (decisions.length === 0) continue;
+      const existing = supersededDecisionsByChange.get(approval.changeId) ?? [];
+      existing.push(...decisions);
+      supersededDecisionsByChange.set(approval.changeId, existing);
+    }
+    supersededDecisionsByChange.forEach((decisions: ChangeReportSupersededDecision[]) => {
+      decisions.sort((left, right) =>
+        left.reviewVersion - right.reviewVersion
+        || (left.decidedAt ?? "").localeCompare(right.decidedAt ?? "")
+        || left.approverLabel.localeCompare(right.approverLabel),
+      );
+    });
     return {
       changes: rows.map(row => {
         const counts = approvalsByChange.get(row.id);
@@ -4879,6 +4910,7 @@ export class DatabaseStorage implements IStorage {
           activeApprovalCount: Number(counts?.activeApprovalCount ?? 0),
           approvedCount: Number(counts?.approvedCount ?? 0),
           pendingCount: Number(counts?.pendingCount ?? 0),
+          supersededCabDecisions: supersededDecisionsByChange.get(row.id) ?? [],
         };
       }),
       total,
