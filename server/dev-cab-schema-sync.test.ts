@@ -1473,6 +1473,120 @@ describe("development SQL migration sync against PostgreSQL", () => {
   );
 
   it.skipIf(!integrationDatabaseUrl)(
+    "preflights a clean stage table and preserves duplicate historical stages",
+    async () => {
+      const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });
+      const schemaName = `cab_stage_preflight_${randomUUID().replaceAll("-", "")}`;
+      const quotedSchema = `"${schemaName}"`;
+      const migrationName = "20261231_change_environment_stage_uniqueness.sql";
+      const migrationSql = await readFile(
+        path.resolve(process.cwd(), "migrations", migrationName),
+        "utf8",
+      );
+      const directory = await createMigrationDirectory({ [migrationName]: migrationSql });
+      let client: Awaited<ReturnType<typeof pool.connect>> | undefined;
+
+      try {
+        client = await pool.connect();
+        await client.query(`CREATE SCHEMA ${quotedSchema}`);
+        await client.query(`SET search_path TO ${quotedSchema}`);
+        await client.query(`
+          CREATE TABLE changes (
+            id varchar PRIMARY KEY,
+            change_number varchar NOT NULL
+          );
+          CREATE TABLE change_environment_stages (
+            id varchar PRIMARY KEY,
+            change_id varchar NOT NULL REFERENCES changes(id),
+            environment text NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            notes text,
+            evidence text
+          );
+        `);
+
+        const cleanResult = await applyDevSqlMigrations(client, {
+          directory,
+          ledgerSchema: schemaName,
+        });
+        expect(cleanResult.applied).toEqual([migrationName]);
+        const { rows: cleanIndex } = await client.query(
+          "SELECT to_regclass($1) AS index_name",
+          [`${schemaName}.change_environment_stages_change_environment_unique`],
+        );
+        expect(cleanIndex[0]?.index_name).toBe(
+          "change_environment_stages_change_environment_unique",
+        );
+
+        await client.query(`DROP SCHEMA ${quotedSchema} CASCADE`);
+        await client.query(`CREATE SCHEMA ${quotedSchema}`);
+        await client.query(`SET search_path TO ${quotedSchema}`);
+        await client.query(`
+          CREATE TABLE changes (
+            id varchar PRIMARY KEY,
+            change_number varchar NOT NULL
+          );
+          CREATE TABLE change_environment_stages (
+            id varchar PRIMARY KEY,
+            change_id varchar NOT NULL REFERENCES changes(id),
+            environment text NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            notes text,
+            evidence text
+          );
+          INSERT INTO changes (id, change_number) VALUES
+            ('change-a', 'CHG-8101'),
+            ('change-b', 'CHG-8102');
+          INSERT INTO change_environment_stages
+            (id, change_id, environment, notes, evidence)
+          VALUES
+            ('stage-a', 'change-a', 'staging', 'first notes', 'first evidence'),
+            ('stage-b', 'change-a', 'staging', 'second notes', 'second evidence'),
+            ('stage-c', 'change-b', 'production', 'third notes', 'third evidence'),
+            ('stage-d', 'change-b', 'production', 'fourth notes', 'fourth evidence');
+        `);
+        const { rows: before } = await client.query(`
+          SELECT id, change_id, environment, created_at, notes, evidence
+          FROM change_environment_stages ORDER BY id
+        `);
+
+        await expect(
+          applyDevSqlMigrations(client, { directory, ledgerSchema: schemaName }),
+        ).rejects.toThrow(
+          /CHG-8101[\s\S]*stage-a, stage-b[\s\S]*CHG-8102[\s\S]*stage-c, stage-d/,
+        );
+        await expect(client.query(migrationSql)).rejects.toThrow(
+          /CHG-8101[\s\S]*stage-a, stage-b[\s\S]*CHG-8102[\s\S]*stage-c, stage-d/,
+        );
+
+        const { rows: after } = await client.query(`
+          SELECT id, change_id, environment, created_at, notes, evidence
+          FROM change_environment_stages ORDER BY id
+        `);
+        expect(after).toEqual(before);
+        const { rows: [index] } = await client.query(
+          "SELECT to_regclass($1) AS index_name",
+          [`${schemaName}.change_environment_stages_change_environment_unique`],
+        );
+        expect(index?.index_name).toBeNull();
+        const { rows: [ledger] } = await client.query(
+          `SELECT count(*)::int AS count FROM ${quotedSchema}.sql_migrations
+           WHERE migration_name = $1`,
+          [migrationName],
+        );
+        expect(ledger.count).toBe(0);
+      } finally {
+        if (client) {
+          await client.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`).catch(() => {});
+          client.release();
+        }
+        await pool.end();
+      }
+    },
+    60_000,
+  );
+
+  it.skipIf(!integrationDatabaseUrl)(
     "preserves CAB history and schema across repeated syncs in a temporary legacy schema",
     async () => {
       const pool = new Pool({ connectionString: integrationDatabaseUrl, max: 1 });

@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { bootstrapFreshDatabase, repairLegacyRiskNumbers } from "./onprem-bootstrap";
+import {
+  assertNoDuplicateChangeEnvironmentStages,
+  DUPLICATE_CHANGE_ENVIRONMENT_STAGES,
+} from "../scripts/change-environment-stage-preflight.mjs";
 
 const MIGRATION_DIRECTORY = path.resolve(
   process.cwd(),
@@ -13,6 +17,8 @@ const ROLE_STANDARDIZATION_MIGRATION = "20261207_standardize_standard_roles.sql"
 const ROLE_STANDARDIZATION_MIGRATION_SHA256 = "cb6b6a128495f654ca5cdceb25aa75687e7b584ef845c26b0361cd10447108f3";
 const IT_RISK_GOVERNANCE_MIGRATION = "20261213_it_risk_governance.sql";
 const IT_RISK_GOVERNANCE_MIGRATION_SHA256 = "39be85a56021d50aa190e50fe22bb8a8af2b40498786ea20b326e2f524cb8d2f";
+const CHANGE_ENVIRONMENT_STAGE_UNIQUENESS_MIGRATION =
+  "20261231_change_environment_stage_uniqueness.sql";
 
 export type StartupMigrationFailureDiagnostic = {
   code: "STARTUP_SCHEMA_UPGRADE_FAILED";
@@ -22,7 +28,7 @@ export type StartupMigrationFailureDiagnostic = {
   detail: string;
 };
 
-export function safeFailureDetail(error: unknown): string {
+export function safeFailureDetail(error: unknown, maxLength = 400): string {
   const seen = new Set<object>();
 
   const describe = (value: unknown, depth = 0): string => {
@@ -77,7 +83,7 @@ export function safeFailureDetail(error: unknown): string {
     )
     .replace(/[\r\n\t]+/g, " ")
     .trim();
-  return (redacted || "Unknown startup schema upgrade failure").slice(0, 400);
+  return (redacted || "Unknown startup schema upgrade failure").slice(0, maxLength);
 }
 
 export class StartupMigrationError extends Error {
@@ -88,7 +94,16 @@ export class StartupMigrationError extends Error {
     migration: string | null,
     cause: unknown,
   ) {
-    const detail = safeFailureDetail(cause);
+    const isDuplicateStageHistory = cause &&
+      typeof cause === "object" &&
+      "code" in cause &&
+      (cause as { code?: unknown }).code === DUPLICATE_CHANGE_ENVIRONMENT_STAGES;
+    const duplicateDiagnosticLength = isDuplicateStageHistory &&
+      "message" in cause &&
+      typeof (cause as { message?: unknown }).message === "string"
+      ? (cause as { message: string }).message.length + 256
+      : 400;
+    const detail = safeFailureDetail(cause, duplicateDiagnosticLength);
     const rawCode = cause && typeof cause === "object" && "code" in cause
       ? String((cause as { code?: unknown }).code)
       : undefined;
@@ -192,6 +207,42 @@ export function assertAdditiveMigration(sql: string, name: string): void {
     "ON CONFLICT (lower(btrim(framework)), lower(btrim(control_id))) DO NOTHING",
     "$backfill$; END IF; END $migration$",
   ].join(" ");
+  const allowedChangeEnvironmentStagePreflight = `
+    DO $change_environment_stage_preflight$
+    DECLARE
+      duplicate_details text;
+    BEGIN
+      SELECT string_agg(
+        format(
+          '- change number %s (change ID %s), environment %s: stage IDs %s',
+          COALESCE(duplicates.change_number, '<unknown>'),
+          duplicates.change_id,
+          duplicates.environment,
+          array_to_string(duplicates.stage_ids, ', ')
+        ),
+        E'\\n' ORDER BY duplicates.change_number NULLS LAST, duplicates.change_id, duplicates.environment
+      )
+      INTO duplicate_details
+      FROM (
+        SELECT stages.change_id::text AS change_id,
+          to_jsonb(changes)->>'change_number' AS change_number,
+          stages.environment::text AS environment,
+          array_agg(stages.id::text ORDER BY stages.created_at, stages.id) AS stage_ids
+        FROM change_environment_stages AS stages
+        LEFT JOIN changes ON changes.id = stages.change_id
+        GROUP BY stages.change_id, to_jsonb(changes)->>'change_number', stages.environment
+        HAVING COUNT(*) > 1
+      ) AS duplicates;
+
+      IF duplicate_details IS NOT NULL THEN
+        RAISE EXCEPTION
+          'Cannot apply migration 20261231_change_environment_stage_uniqueness.sql because duplicate change/environment stages were found:%',
+          E'\\n' || duplicate_details
+          USING HINT = 'No rows were changed. Preserve the history, explicitly reconcile each listed group, then rerun the upgrade.';
+      END IF;
+    END;
+    $change_environment_stage_preflight$
+  `.replace(/\s+/g, " ").trim();
   const allowedAuditActorNameStatements = new Set([
     `CREATE OR REPLACE FUNCTION audit_logs_snapshot_actor_name()
       RETURNS trigger
@@ -253,6 +304,10 @@ export function assertAdditiveMigration(sql: string, name: string): void {
     if (
       name === "20270112_audit_log_actor_name_snapshot.sql" &&
       allowedAuditActorNameStatements.has(statement.replace(/\s+/g, " ").trim())
+    ) continue;
+    if (
+      name === CHANGE_ENVIRONMENT_STAGE_UNIQUENESS_MIGRATION &&
+      statement.replace(/\s+/g, " ").trim() === allowedChangeEnvironmentStagePreflight
     ) continue;
     // This data-preserving relaxation is intentionally narrower than permitting
     // arbitrary ALTER COLUMN, DROP, or UPDATE statements in startup migrations.
@@ -380,6 +435,9 @@ export async function applyStartupMigrations(
 
           if (name === IT_RISK_GOVERNANCE_MIGRATION) {
             await repairLegacyRiskNumbers(client);
+          }
+          if (name === CHANGE_ENVIRONMENT_STAGE_UNIQUENESS_MIGRATION) {
+            await assertNoDuplicateChangeEnvironmentStages(client);
           }
           await client.query(sql);
           await client.query(

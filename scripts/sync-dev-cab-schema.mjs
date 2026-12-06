@@ -4,12 +4,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { neonConfig, Pool } from "@neondatabase/serverless";
 import ws from "ws";
+import { assertNoDuplicateChangeEnvironmentStages } from "./change-environment-stage-preflight.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const migrationDirectory = path.join(projectRoot, "migrations");
 const migrationLockId = 24761005;
 const missingSchemaErrorCodes = new Set(["42P01", "42703"]);
 const legacyConcurrentIndexMigrationName = "20261018_cab_assignment_history_lookup_idx.sql";
+const changeEnvironmentStageUniquenessMigrationName =
+  "20261231_change_environment_stage_uniqueness.sql";
 
 function quoteSchemaIdentifier(identifier) {
   if (!/^[a-z_][a-z0-9_]{0,62}$/i.test(identifier)) {
@@ -599,6 +602,9 @@ export async function applyDevSqlMigrations(
 
         if (name === "20260929_preserve_cab_approval_history.sql") {
           await assertCabApprovalIdentityRecoverable(client);
+        }
+        if (name === changeEnvironmentStageUniquenessMigrationName) {
+          await assertNoDuplicateChangeEnvironmentStages(client);
         }
         await client.query(sql);
         await client.query(

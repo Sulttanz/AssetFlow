@@ -488,6 +488,127 @@ describe("on-prem startup migrations", () => {
   });
 
   describe.skipIf(!cabLeaseDatabaseIntegrationEnabled)("CAB lease schema verification against PostgreSQL", () => {
+    it("preflights clean stage history and preserves every conflicting stage", async () => {
+      const filename = "20261231_change_environment_stage_uniqueness.sql";
+      const migrationSql = await readFile(
+        path.resolve(process.cwd(), "migrations/onprem", filename),
+        "utf8",
+      );
+      tempDirectory = await mkdtemp(
+        path.join(os.tmpdir(), "onprem-change-stage-preflight-test-"),
+      );
+      await writeFile(path.join(tempDirectory, filename), migrationSql);
+
+      await withIsolatedCabLeaseDatabase(async (pool) => {
+        const cleanSchema = `stage_clean_${randomUUID().replaceAll("-", "")}`;
+        const conflictSchema = `stage_conflict_${randomUUID().replaceAll("-", "")}`;
+        const client = await pool.connect();
+        const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
+        const createTables = async () => client.query(`
+          CREATE TABLE changes (
+            id varchar PRIMARY KEY,
+            change_number varchar NOT NULL
+          );
+          CREATE TABLE change_environment_stages (
+            id varchar PRIMARY KEY,
+            change_id varchar NOT NULL REFERENCES changes(id),
+            environment text NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            notes text,
+            evidence text
+          );
+        `);
+        try {
+          await client.query("CREATE SCHEMA IF NOT EXISTS onprem_deploy");
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS onprem_deploy.sql_migrations (
+              migration_name text PRIMARY KEY,
+              checksum text NOT NULL,
+              applied_at timestamptz NOT NULL DEFAULT now()
+            )
+          `);
+          await client.query(
+            "DELETE FROM onprem_deploy.sql_migrations WHERE migration_name = $1",
+            [filename],
+          );
+          await client.query(`CREATE SCHEMA ${quote(cleanSchema)}`);
+          await client.query(`SET search_path TO ${quote(cleanSchema)}`);
+          await createTables();
+          const cleanResult = await applyStartupMigrations(client, tempDirectory!);
+          expect(cleanResult).toEqual({ applied: [filename], alreadyApplied: [] });
+          const { rows: cleanIndex } = await client.query(
+            "SELECT to_regclass('change_environment_stages_change_environment_unique') AS index_name",
+          );
+          expect(cleanIndex[0]?.index_name).toBe(
+            "change_environment_stages_change_environment_unique",
+          );
+          await client.query(
+            "DELETE FROM onprem_deploy.sql_migrations WHERE migration_name = $1",
+            [filename],
+          );
+
+          await client.query(`CREATE SCHEMA ${quote(conflictSchema)}`);
+          await client.query(`SET search_path TO ${quote(conflictSchema)}`);
+          await createTables();
+          await client.query(`
+            INSERT INTO changes (id, change_number) VALUES
+              ('change-a', 'CHG-9201'),
+              ('change-b', 'CHG-9202');
+            INSERT INTO change_environment_stages
+              (id, change_id, environment, notes, evidence)
+            VALUES
+              ('stage-a', 'change-a', 'staging', 'first notes', 'first evidence'),
+              ('stage-b', 'change-a', 'staging', 'second notes', 'second evidence'),
+              ('stage-c', 'change-b', 'production', 'third notes', 'third evidence'),
+              ('stage-d', 'change-b', 'production', 'fourth notes', 'fourth evidence');
+          `);
+          const { rows: before } = await client.query(`
+            SELECT id, change_id, environment, created_at, notes, evidence
+            FROM change_environment_stages ORDER BY id
+          `);
+
+          await expect(applyStartupMigrations(client, tempDirectory!))
+            .rejects.toMatchObject({
+              name: "StartupMigrationError",
+              diagnostic: {
+                stage: "migration",
+                migration: filename,
+                detail: expect.stringMatching(
+                  /CHG-9201[\s\S]*stage-a, stage-b[\s\S]*CHG-9202[\s\S]*stage-c, stage-d/,
+                ),
+              },
+            });
+          await expect(client.query(migrationSql)).rejects.toThrow(
+            /CHG-9201[\s\S]*stage-a, stage-b[\s\S]*CHG-9202[\s\S]*stage-c, stage-d/,
+          );
+
+          const { rows: after } = await client.query(`
+            SELECT id, change_id, environment, created_at, notes, evidence
+            FROM change_environment_stages ORDER BY id
+          `);
+          expect(after).toEqual(before);
+          const { rows: [conflictIndex] } = await client.query(
+            "SELECT to_regclass('change_environment_stages_change_environment_unique') AS index_name",
+          );
+          expect(conflictIndex?.index_name).toBeNull();
+          const { rows: [ledger] } = await client.query(
+            `SELECT count(*)::int AS count FROM onprem_deploy.sql_migrations
+             WHERE migration_name = $1`,
+            [filename],
+          );
+          expect(ledger.count).toBe(0);
+        } finally {
+          client.release();
+          await pool.query(
+            "DELETE FROM onprem_deploy.sql_migrations WHERE migration_name = $1",
+            [filename],
+          );
+          await pool.query(`DROP SCHEMA IF EXISTS ${quote(cleanSchema)} CASCADE`);
+          await pool.query(`DROP SCHEMA IF EXISTS ${quote(conflictSchema)} CASCADE`);
+        }
+      });
+    });
+
     it("serializes simultaneous startup attempts and records the lease migration once", async () => {
       const filename = "20261205_cab_stream_leases.sql";
       const migrationSql = await readFile(

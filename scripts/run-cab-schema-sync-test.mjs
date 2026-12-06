@@ -162,6 +162,8 @@ function assertNoSkippedTests(report) {
     "preserves CAB history and schema across repeated syncs in a temporary legacy schema",
     "keeps CAB writes available and retries an interrupted concurrent history index build",
     "uses the index and preserves duplicate historical assignment rows",
+    "preflights a clean stage table and preserves duplicate historical stages",
+    "preflights clean stage history and preserves every conflicting stage",
   ];
   const assertions = report.testResults.flatMap((file) => file.assertionResults ?? []);
   const skipped = assertions.filter((test) => test.status !== "passed");

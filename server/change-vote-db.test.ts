@@ -9701,6 +9701,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       try {
         await client.query("BEGIN");
         await client.query(`CREATE SCHEMA "${legacySchema}"`);
+        await client.query(`CREATE TABLE "${legacySchema}".changes
+          (id varchar PRIMARY KEY, change_number varchar NOT NULL)`);
+        await client.query(`INSERT INTO "${legacySchema}".changes (id, change_number)
+          VALUES ('legacy', 'CHG-LEGACY')`);
         await client.query(`CREATE TABLE "${legacySchema}".change_environment_stages
           (LIKE "${schema}".change_environment_stages INCLUDING DEFAULTS)`);
         await client.query(`SET LOCAL search_path TO "${legacySchema}"`);
@@ -9711,7 +9715,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
           ('second', 'legacy', 'development', 1, 'completed', 'second notes', 'second evidence', '[]')`);
         const before = await client.query("SELECT * FROM change_environment_stages ORDER BY id");
         await client.query("SAVEPOINT duplicate_history");
-        await expect(client.query(migration)).rejects.toMatchObject({ code: "23505" });
+        await expect(client.query(migration)).rejects.toMatchObject({
+          code: "P0001",
+          message: expect.stringMatching(/CHG-LEGACY[\s\S]*first, second/),
+        });
         await client.query("ROLLBACK TO SAVEPOINT duplicate_history");
         expect((await client.query("SELECT * FROM change_environment_stages ORDER BY id")).rows)
           .toEqual(before.rows);
