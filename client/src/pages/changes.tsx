@@ -970,6 +970,30 @@ export default function Changes() {
         });
         return;
       }
+      if (payload.code === "CAB_VOTE_NOT_SAVED") {
+        toast({
+          title: "Vote not recorded",
+          description: payload.message ?? "Your vote remains pending. Please try again.",
+          variant: "destructive",
+        });
+        return;
+      }
+      if (payload.code === "CAB_VOTE_SAVE_UNCONFIRMED") {
+        toast({
+          title: "Check vote status",
+          description: payload.message ?? "Refresh the approvals before trying again.",
+          variant: "destructive",
+        });
+        return;
+      }
+      if (payload.code === "CAB_REVIEW_SUPERSEDED") {
+        toast({
+          title: "Fresh CAB vote required",
+          description: payload.message ?? "Review the current escalation and cast a fresh vote.",
+          variant: "destructive",
+        });
+        return;
+      }
       toast({ title: "Error", description: payload.message ?? "Failed to record decision", variant: "destructive" });
     },
   });

@@ -13639,13 +13639,63 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const previousVote = { decision: existing.decision, comments: existing.comments };
-      const approval = await storage.updateChangeApproval(
-        req.params.changeId,
-        req.params.approvalId,
-        req.body.decision,
-        req.body.comments,
-        existing.reviewVersion,
-      );
+      let approval: Awaited<ReturnType<typeof storage.updateChangeApproval>>;
+      try {
+        approval = await storage.updateChangeApproval(
+          req.params.changeId,
+          req.params.approvalId,
+          req.body.decision,
+          req.body.comments,
+          existing.reviewVersion,
+        );
+      } catch (saveError) {
+        console.error("Failed to save CAB vote:", saveError);
+        try {
+          const [currentChange, currentApprovals] = await Promise.all([
+            storage.getChange(req.params.changeId),
+            storage.getChangeApprovals(req.params.changeId),
+          ]);
+          if (currentChange && existing.reviewVersion !== currentChange.cabReviewVersion) {
+            return res.status(409).json({
+              message: "This vote belongs to an earlier CAB review. Review the current escalation and cast a fresh vote.",
+              code: "CAB_REVIEW_SUPERSEDED",
+            });
+          }
+          const currentApproval = currentApprovals.find(item => item.id === req.params.approvalId);
+          if (currentApproval &&
+            currentApproval.reviewVersion === existing.reviewVersion &&
+            (currentApproval.decision === "pending" || currentApproval.decision === null)) {
+            let currentError: unknown = saveError;
+            let databaseErrorCode: string | undefined;
+            for (let depth = 0; depth < 6 && currentError && typeof currentError === "object"; depth += 1) {
+              const errorPart = currentError as { code?: unknown; cause?: unknown };
+              if (typeof errorPart.code === "string") {
+                databaseErrorCode = errorPart.code;
+                break;
+              }
+              currentError = errorPart.cause;
+            }
+            const saveFailureStatus = ["23502", "22P02", "22001", "22003", "22007", "22008", "23514"].includes(databaseErrorCode ?? "")
+              ? 400
+              : ["23505", "23503", "40001", "40P01"].includes(databaseErrorCode ?? "")
+                ? 409
+                : databaseErrorCode?.startsWith("08") ||
+                  ["57P01", "57P02", "57P03", "53300", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "57014"].includes(databaseErrorCode ?? "")
+                  ? 503
+                  : 500;
+            return res.status(saveFailureStatus).json({
+              message: "Your CAB vote was not recorded. The approval remains pending. Please try again.",
+              code: "CAB_VOTE_NOT_SAVED",
+            });
+          }
+        } catch (verificationError) {
+          console.error("Failed to confirm CAB vote state after save error:", verificationError);
+        }
+        return res.status(503).json({
+          message: "We could not confirm whether your CAB vote was saved. Refresh the approvals before trying again.",
+          code: "CAB_VOTE_SAVE_UNCONFIRMED",
+        });
+      }
       if (!approval) {
         const currentChange = await storage.getChange(req.params.changeId);
         if (currentChange && existing.reviewVersion !== currentChange.cabReviewVersion) {

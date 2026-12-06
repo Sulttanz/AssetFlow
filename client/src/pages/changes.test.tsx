@@ -1348,6 +1348,81 @@ describe("change detail CAB approvals", () => {
     ));
   });
 
+  it("explains that a failed vote remains pending and can be retried", async () => {
+    const { user, panel } = await openApprovals([approval("Alice", "pending", "alice")]);
+    let failFirstVote = true;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+      if (options?.method === "PUT") {
+        if (failFirstVote) {
+          failFirstVote = false;
+          return {
+            ok: false,
+            status: 503,
+            text: async () => JSON.stringify({
+              code: "CAB_VOTE_NOT_SAVED",
+              message: "Your CAB vote was not recorded. The approval remains pending. Please try again.",
+            }),
+          } as Response;
+        }
+        return { ok: true, json: async () => ({ decision: "approved" }) } as Response;
+      }
+      if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) } as Response;
+      if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] } as Response;
+      if (url === "/api/changes/change-1") return { ok: true, json: async () => queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(["/api/changes", 1, "", "all", "all"])?.changes[0] } as Response;
+      if (url === "/api/users") return { ok: true, json: async () => queryClient.getQueryData(["/api/users"]) ?? [] } as Response;
+      return { ok: true, json: async () => [] } as Response;
+    }));
+
+    await user.click(within(panel).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith({
+      title: "Vote not recorded",
+      description: "Your CAB vote was not recorded. The approval remains pending. Please try again.",
+      variant: "destructive",
+    }));
+    expect(within(panel).getByRole("button", { name: "Approve" })).toBeTruthy();
+
+    await user.click(within(panel).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith({ title: "Decision recorded" }));
+  });
+
+  it.each([
+    [
+      "CAB_REVIEW_SUPERSEDED",
+      "This vote belongs to an earlier CAB review. Review the current escalation and cast a fresh vote.",
+      "Fresh CAB vote required",
+      "This vote belongs to an earlier CAB review. Review the current escalation and cast a fresh vote.",
+    ],
+    [
+      "BLACKOUT_ACKNOWLEDGEMENT_REQUIRED",
+      "Review and acknowledge the current blackout conflicts before approving this change.",
+      "Blackout details changed",
+      "Review the current blackout period and acknowledge it before approving.",
+    ],
+  ])("keeps %s vote conflicts distinct from save failures", async (code, message, title, description) => {
+    const { user, panel } = await openApprovals([approval("Alice", "pending", "alice")]);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+      if (options?.method === "PUT") {
+        return {
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({ code, message }),
+        } as Response;
+      }
+      if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) } as Response;
+      if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] } as Response;
+      if (url === "/api/changes/change-1") return { ok: true, json: async () => queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(["/api/changes", 1, "", "all", "all"])?.changes[0] } as Response;
+      if (url === "/api/users") return { ok: true, json: async () => queryClient.getQueryData(["/api/users"]) ?? [] } as Response;
+      return { ok: true, json: async () => [] } as Response;
+    }));
+
+    await user.click(within(panel).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith({
+      title,
+      description,
+      variant: "destructive",
+    }));
+  });
+
   it.each(["completed", "cancelled"] as const)(
     "tells the approver their late vote was recorded while the change remains %s",
     async status => {

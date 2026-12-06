@@ -5242,7 +5242,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       const failedResponses = responses.filter(response => response.status !== 200);
       expect(failedResponses).toHaveLength(1);
       expect(failedResponses[0]?.status).toBe(400);
-      expect(await failedResponses[0]?.json()).toMatchObject({ code: "INVALID_FIELD_VALUE" });
+      expect(await failedResponses[0]?.json()).toMatchObject({
+        code: "CAB_VOTE_NOT_SAVED",
+        message: "Your CAB vote was not recorded. The approval remains pending. Please try again.",
+      });
 
       const savedApprovals = await db.select().from(changeApprovals)
         .where(eq(changeApprovals.changeId, changeId));
@@ -6656,6 +6659,14 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     });
 
     try {
+      const castVote = (comments: string) => fetch(
+        `${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`,
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json", "x-test-user": approverId },
+          body: JSON.stringify({ decision: "approved", comments }),
+        },
+      );
       await setupPool.query(`
         CREATE FUNCTION "${schema}".fail_cab_vote_status_recalculation() RETURNS trigger
         LANGUAGE plpgsql AS $$
@@ -6673,12 +6684,12 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         FOR EACH ROW EXECUTE FUNCTION "${schema}".fail_cab_vote_status_recalculation()
       `);
 
-      await expect(storage.updateChangeApproval(
-        changeId,
-        approvalId,
-        "approved",
-        "Vote must roll back",
-      )).rejects.toThrow(/Failed query: update "changes"/);
+      const failedResponse = await castVote("Vote must roll back");
+      expect(failedResponse.status).toBe(500);
+      expect(await failedResponse.json()).toEqual({
+        message: "Your CAB vote was not recorded. The approval remains pending. Please try again.",
+        code: "CAB_VOTE_NOT_SAVED",
+      });
 
       const [savedApproval] = await db.select().from(changeApprovals)
         .where(eq(changeApprovals.id, approvalId));
@@ -6694,19 +6705,19 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       await setupPool.query(`
         DROP TRIGGER fail_cab_vote_status_recalculation ON "${schema}".changes
       `);
-      const retriedVote = await storage.updateChangeApproval(
-        changeId,
-        approvalId,
-        "approved",
-        "Vote succeeded after retry",
-      );
+      const retryResponse = await castVote("Vote succeeded after retry");
+      expect(retryResponse.status).toBe(200);
+      const retriedVote = await retryResponse.json();
       expect(retriedVote).toMatchObject({
         decision: "approved",
         comments: "Vote succeeded after retry",
         approverId,
       });
-      expect(retriedVote?.decidedAt).toBeInstanceOf(Date);
+      expect(retriedVote?.decidedAt).toBeTruthy();
 
+      const [approvedApproval] = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.id, approvalId));
+      expect(approvedApproval?.decidedAt).toBeInstanceOf(Date);
       const [approvedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
       expect(approvedChange?.status).toBe("approved");
       expect(approvedChange?.approvedAt).toBeInstanceOf(Date);
