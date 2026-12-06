@@ -17,7 +17,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 
 interface Alert {
-  type: "warranty" | "maintenance" | "budget" | "license" | "ticket" | "cab" | "service_contract" | "incident_sla" | "project_risk_review" | "change_blackout" | "account_security";
+  type: "warranty" | "maintenance" | "budget" | "license" | "ticket" | "cab" | "service_contract" | "incident_sla" | "project_risk_review" | "project_risk_review_unassigned" | "change_blackout" | "account_security";
   message: string;
   severity: "critical" | "warning" | "info" | "high" | "medium" | "low";
   assetId?: number;
@@ -126,7 +126,7 @@ export default function Header({
   });
   const alerts = allAlerts.filter(alert => {
     if (alert.type === "account_security") return true;
-    if (alert.type === "project_risk_review") return projectsEnabled;
+    if (alert.type === "project_risk_review" || alert.type === "project_risk_review_unassigned") return projectsEnabled;
     if (["ticket", "cab", "incident_sla", "change_blackout"].includes(alert.type)) return itsmEnabled;
     return assetEnabled;
   });
@@ -136,8 +136,9 @@ export default function Header({
 
   const grouped: Record<string, Alert[]> = {};
   for (const alert of alerts) {
-    if (!grouped[alert.type]) grouped[alert.type] = [];
-    grouped[alert.type].push(alert);
+    const group = alert.type === "project_risk_review_unassigned" ? "project_risk_review" : alert.type;
+    if (!grouped[group]) grouped[group] = [];
+    grouped[group].push(alert);
   }
 
   return (

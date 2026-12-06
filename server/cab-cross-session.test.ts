@@ -122,6 +122,7 @@ describe("CAB route notifications across signed-in sessions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(projectWorkspace, "getProjectRiskReviewAlerts").mockResolvedValue([]);
+    vi.spyOn(projectWorkspace, "getUnownedProjectRiskReviewAlerts").mockResolvedValue([]);
     cabLeases.length = 0;
     alertDb.select.mockImplementation(() => {
       const query: any = {};
@@ -273,14 +274,36 @@ describe("CAB route notifications across signed-in sessions", () => {
     expect(projectWorkspace.getProjectRiskReviewAlerts).toHaveBeenCalledWith("alice", expect.any(Date));
   });
 
+  it("includes manager-only risk review alerts in the project review group", async () => {
+    const manager = await login("manager");
+    const alert = {
+      type: "project_risk_review_unassigned" as const,
+      severity: "medium" as const,
+      title: "Risk review needs an owner: Cutover",
+      message: "Project — Cutover: review is due soon, and no active owner is assigned.",
+      riskId: "risk-unassigned",
+      projectId: "project-1",
+      link: "/projects/project-1?tab=risks",
+    };
+    vi.mocked(projectWorkspace.getUnownedProjectRiskReviewAlerts).mockResolvedValue([alert]);
+
+    const response = await request("/api/alerts", manager);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toContainEqual(alert);
+    expect(projectWorkspace.getUnownedProjectRiskReviewAlerts).toHaveBeenCalledWith("manager", expect.any(Date));
+  });
+
   it("skips risk data entirely while project management is disabled", async () => {
     const alice = await login("alice");
     store.getModuleSetting.mockImplementation(async (key: string) =>
       ({ moduleKey: key, enabled: key !== "project_management" }));
     const response = await request("/api/alerts", alice);
     expect(response.status).toBe(200);
-    expect((await response.json()).filter((alert: { type: string }) => alert.type === "project_risk_review")).toEqual([]);
+    expect((await response.json()).filter((alert: { type: string }) =>
+      ["project_risk_review", "project_risk_review_unassigned"].includes(alert.type),
+    )).toEqual([]);
     expect(projectWorkspace.getProjectRiskReviewAlerts).not.toHaveBeenCalled();
+    expect(projectWorkspace.getUnownedProjectRiskReviewAlerts).not.toHaveBeenCalled();
   });
 
   it("builds CAB alerts from the signed-in user's pending-change projection, not the full change history", async () => {

@@ -3,7 +3,7 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import multer from "multer";
 import { randomUUID } from "node:crypto";
 import { basename, extname } from "node:path";
-import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { buildProjectGovernanceWorkbook, type ProjectGovernanceView } from "./project-governance-export";
 import {
@@ -189,6 +189,53 @@ export async function getProjectRiskReviewAlerts(userId: string, now = new Date(
       severity: overdue ? "high" as const : "medium" as const,
       title: `Risk review ${timing}: ${risk.title}`,
       message: `${risk.projectTitle} — ${risk.title}: your risk review is ${timing} (${formatDateDisplay(risk.reviewDate)}).`,
+      riskId: risk.id,
+      projectId: risk.projectId,
+      link: `/projects/${encodeURIComponent(risk.projectId)}?tab=risks`,
+    };
+  });
+}
+
+// Manager alerts are intentionally independent from owner reminders: project
+// team members and task assignees can view a project but do not receive these.
+export async function getUnownedProjectRiskReviewAlerts(userId: string, now = new Date()) {
+  const rights = await access(userId);
+  if (!isPersonaApiAllowed(rights.roles.map(role => role.name), rights.permissions, "/projects", "GET")) return [];
+
+  const projectIds = rights.globalManager
+    ? (await db.select({ id: projects.id }).from(projects)).map(project => project.id)
+    : (await db.selectDistinct({ id: projectManagers.projectId }).from(projectManagers)
+      .innerJoin(projects, eq(projects.id, projectManagers.projectId))
+      .where(eq(projectManagers.userId, userId))).map(project => project.id);
+  if (!projectIds.length) return [];
+
+  const { todayDate, dueSoonThrough } = await configuredRiskReviewWindow(now);
+  const risks = await db.select({
+    id: projectRisks.id,
+    projectId: projectRisks.projectId,
+    title: projectRisks.title,
+    reviewDate: projectRisks.reviewDate,
+    projectTitle: projects.title,
+  }).from(projectRisks)
+    .innerJoin(projects, eq(projects.id, projectRisks.projectId))
+    .leftJoin(users, eq(users.id, projectRisks.ownerId))
+    .where(and(
+      inArray(projectRisks.projectId, projectIds),
+      isNotNull(projectRisks.reviewDate),
+      lte(projectRisks.reviewDate, dueSoonThrough),
+      sql`${projectRisks.status} NOT IN ('Closed', 'Mitigated')`,
+      or(isNull(projectRisks.ownerId), eq(users.isActive, false)),
+    ))
+    .orderBy(asc(projectRisks.reviewDate), asc(projectRisks.id));
+
+  return risks.map(risk => {
+    const overdue = risk.reviewDate! < todayDate;
+    const timing = overdue ? "overdue" : risk.reviewDate === todayDate ? "due today" : "due soon";
+    return {
+      type: "project_risk_review_unassigned" as const,
+      severity: overdue ? "high" as const : "medium" as const,
+      title: `Risk review needs an owner: ${risk.title}`,
+      message: `${risk.projectTitle} — ${risk.title}: review is ${timing} (${formatDateDisplay(risk.reviewDate)}), and no active owner is assigned.`,
       riskId: risk.id,
       projectId: risk.projectId,
       link: `/projects/${encodeURIComponent(risk.projectId)}?tab=risks`,

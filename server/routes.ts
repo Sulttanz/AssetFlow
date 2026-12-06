@@ -102,7 +102,7 @@ import { registerItComponentsComplianceRoutes } from "./it-components-compliance
 import { registerComplianceControlCoverageReportRoute } from "./compliance-control-coverage-report";
 import { registerDataMigrationRoutes } from "./data-migration-center";
 import { registerProjectManagementRoutes } from "./project-management";
-import { getProjectRiskReviewAlerts } from "./project-workspace";
+import { getProjectRiskReviewAlerts, getUnownedProjectRiskReviewAlerts } from "./project-workspace";
 import { IncidentTransitionError, transitionIncident } from "./incident-lifecycle";
 import { registerPersonnelReportRoute } from "./personnel-report";
 import { resolveIncidentContractContext } from "./incident-contract-resolution";
@@ -7494,7 +7494,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         itsmEnabled ? storage.getPendingCabAlertChanges(currentUserId) : [],
         canManageChanges ? storage.getDisabledCabAlertChanges() : [],
       ]);
-      const [renewalNotifications, incidentSlaNotifications, accountSecurityNotifications, changeBlackoutNotifications, riskReviewAlerts] = await Promise.all([
+      const [renewalNotifications, incidentSlaNotifications, accountSecurityNotifications, changeBlackoutNotifications, riskReviewAlerts, unownedRiskReviewAlerts] = await Promise.all([
         assetEnabled
           ? db.select().from(systemNotifications).where(and(
             eq(systemNotifications.userId, currentUserId),
@@ -7522,9 +7522,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           )).orderBy(desc(systemNotifications.createdAt)).limit(25)
           : [],
         projectsEnabled ? getProjectRiskReviewAlerts(currentUserId, today) : [],
+        projectsEnabled ? getUnownedProjectRiskReviewAlerts(currentUserId, today) : [],
       ]);
 
-      const alerts: any[] = [...riskReviewAlerts];
+      const alerts: any[] = [...riskReviewAlerts, ...unownedRiskReviewAlerts];
 
       // Warranty expiring alerts
       for (const asset of assets) {

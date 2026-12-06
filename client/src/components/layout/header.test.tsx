@@ -33,6 +33,11 @@ describe("project risk reminders", () => {
     message: "Infrastructure — Cutover: your risk review is overdue (01-12-2026).",
     link: "/projects/project-123?tab=risks",
   };
+  const unassignedReminder = {
+    type: "project_risk_review_unassigned", severity: "medium",
+    message: "Infrastructure — Cutover: review is due soon (11-12-2026), and no active owner is assigned.",
+    link: "/projects/project-123?tab=risks",
+  };
 
   it("polls and opens the matching risk register when only projects are enabled", () => {
     mocks.moduleEnabled.mockImplementation(key => key === "project_management");
@@ -50,11 +55,23 @@ describe("project risk reminders", () => {
 
   it("hides cached risk reminders while the project module is disabled", () => {
     mocks.moduleEnabled.mockImplementation(key => key === "asset_management");
-    mocks.query.mockReturnValue({ data: [reminder] });
+    mocks.query.mockReturnValue({ data: [reminder, unassignedReminder] });
     render(<Header title="Assets" description="Inventory" />);
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
     expect(screen.queryByText(reminder.message)).toBeNull();
+    expect(screen.queryByText(unassignedReminder.message)).toBeNull();
     expect(screen.getByText("No alerts at this time")).toBeTruthy();
+  });
+
+  it("groups manager alerts with risk reviews and opens the linked risk register", () => {
+    mocks.moduleEnabled.mockImplementation(key => key === "project_management");
+    mocks.query.mockReturnValue({ data: [unassignedReminder] });
+    render(<Header title="Projects" />);
+    fireEvent.click(screen.getByRole("button", { name: "Notifications, 1 alerts" }));
+
+    expect(screen.getByText("Project Risk Reviews")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: unassignedReminder.message }));
+    expect(mocks.navigate).toHaveBeenCalledWith(unassignedReminder.link);
   });
 });
 

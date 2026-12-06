@@ -382,19 +382,24 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
         await db.delete(s.projects).where(eq(s.projects.id, id));
       }
     });
-    const seed = async (reviewDate = "2031-01-31") => {
+    const seed = async (reviewDate = "2031-01-31", ownerId: string | null = member) => {
       const id = randomUUID();
       await db.insert(s.projects).values({ id, name: `Reminder fixture ${id}`, title: "Reminder fixture" });
       fixtureProjects.push(id);
       await db.insert(s.projectTeamMembers).values({ projectId: id, userId: member });
       const [risk] = await db.insert(s.projectRisks).values({
-        projectId: id, title: "Review cutover", ownerId: member, reviewDate, probability: 3, impact: 3,
+        projectId: id, title: "Review cutover", ownerId, reviewDate, probability: 3, impact: 3,
       }).returning();
       return { projectId: id, risk };
     };
     const reminders = async (projectId: string, userId = member, at = now) => {
       const { getProjectRiskReviewAlerts } = await import("./project-workspace");
       return (await getProjectRiskReviewAlerts(userId, at)).filter(alert => alert.projectId === projectId);
+    };
+    const unownedReviewAlerts = async (userId: string, at: Date, projectId?: string) => {
+      const { getUnownedProjectRiskReviewAlerts } = await import("./project-workspace");
+      const alerts = await getUnownedProjectRiskReviewAlerts(userId, at);
+      return projectId ? alerts.filter(alert => alert.projectId === projectId) : alerts;
     };
 
     it("covers the inclusive 30-day window, due day and overdue transition without duplicates", async () => {
@@ -468,6 +473,44 @@ describe.runIf(enabled)("Project delivery governance in isolated PostgreSQL", ()
         } else {
           await db.delete(s.systemSettings).where(eq(s.systemSettings.key, settingKey));
         }
+      }
+    });
+
+    it("alerts only project managers about due risks without an active owner", async () => {
+      const reference = new Date();
+      reference.setUTCHours(12, 0, 0, 0);
+      const dateOffset = (days: number) => {
+        const date = new Date(reference);
+        date.setUTCDate(date.getUTCDate() + days);
+        return date.toISOString().slice(0, 10);
+      };
+      const { projectId, risk } = await seed(dateOffset(5), null);
+      await db.insert(s.projectManagers).values({ projectId, userId: manager, isPrimary: true });
+      const alertsForManager = () => unownedReviewAlerts(manager, reference, projectId);
+
+      try {
+        expect(await alertsForManager()).toEqual([expect.objectContaining({
+          type: "project_risk_review_unassigned",
+          severity: "medium",
+          title: "Risk review needs an owner: Review cutover",
+          riskId: risk.id,
+          projectId,
+          link: `/projects/${projectId}?tab=risks`,
+        })]);
+        expect(await unownedReviewAlerts(member, reference, projectId)).toEqual([]);
+        expect(await unownedReviewAlerts(other, reference, projectId)).toEqual([]);
+
+        await db.update(s.projectRisks).set({ reviewDate: dateOffset(-1) }).where(eq(s.projectRisks.id, risk.id));
+        expect(await alertsForManager()).toEqual([expect.objectContaining({ severity: "high", message: expect.stringContaining("overdue") })]);
+
+        await db.update(s.projectRisks).set({ ownerId: member }).where(eq(s.projectRisks.id, risk.id));
+        expect(await alertsForManager()).toEqual([]);
+        await db.update(s.users).set({ isActive: false }).where(eq(s.users.id, member));
+        expect(await alertsForManager()).toHaveLength(1);
+        await db.update(s.projectRisks).set({ status: "Closed" }).where(eq(s.projectRisks.id, risk.id));
+        expect(await alertsForManager()).toEqual([]);
+      } finally {
+        await db.update(s.users).set({ isActive: true }).where(eq(s.users.id, member));
       }
     });
 
