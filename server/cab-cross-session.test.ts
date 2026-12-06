@@ -349,6 +349,51 @@ describe("CAB route notifications across signed-in sessions", () => {
     expect(store.getDisabledCabAlertChanges).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the saved CAB assignment label in alerts after the current profile is renamed", async () => {
+    const manager = await login("manager");
+    const currentProfile = {
+      id: "alice",
+      username: "alice",
+      firstName: "Casey",
+      lastName: "Reviewer",
+    };
+    const assignmentTimeLabel = `${currentProfile.firstName} ${currentProfile.lastName}`;
+    store.getUser.mockImplementation(async (id: string) => id === "alice" ? currentProfile : undefined);
+
+    // The saved assignment label is a snapshot; the current profile changes later.
+    currentProfile.firstName = "Updated";
+    currentProfile.lastName = "Profile";
+    expect(await store.getUser("alice")).toMatchObject({
+      firstName: "Updated",
+      lastName: "Profile",
+    });
+    store.getUser.mockClear();
+    store.getDisabledCabAlertChanges.mockResolvedValueOnce([{
+      id: change.id,
+      changeNumber: change.changeNumber,
+      title: change.title,
+      type: change.type,
+      approverLabel: assignmentTimeLabel,
+      approverAccountStatus: "disabled",
+    }]);
+
+    const response = await request("/api/alerts", manager);
+    const alerts = (await response.json()).filter((alert: { title: string }) =>
+      alert.title.startsWith("Blocked CAB:"));
+
+    expect(response.status).toBe(200);
+    expect(alerts).toEqual([{
+      type: "cab",
+      severity: "high",
+      title: "Blocked CAB: CHG-000001",
+      message: "CHG-000001 — Upgrade network is blocked by a pending assignment for disabled CAB approver Casey Reviewer. Remove the assignment and add an active approver.",
+      changeId: "change-1",
+      link: "/changes?approval=change-1",
+    }]);
+    expect(JSON.stringify(alerts)).not.toContain("Updated Profile");
+    expect(store.getUser).not.toHaveBeenCalled();
+  });
+
   it("hides manager blockers after a change starts or closes without removing its pending approval history", async () => {
     const manager = await login("manager");
     const assignedApproval: Approval = {

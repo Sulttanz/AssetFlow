@@ -100,6 +100,29 @@ describe("change blackout alerts", () => {
   });
 });
 
+describe("CAB approval alerts", () => {
+  it("shows the assignment-time approver label supplied by the alert response", () => {
+    const assignmentTimeLabel = "Casey Reviewer";
+    const alert = {
+      type: "cab",
+      severity: "high",
+      title: "Blocked CAB: CHG-000001",
+      message: `CHG-000001 — Upgrade network is blocked by a pending assignment for disabled CAB approver ${assignmentTimeLabel}. Remove the assignment and add an active approver.`,
+      changeId: "change-1",
+      link: "/changes?approval=change-1",
+    };
+    mocks.moduleEnabled.mockImplementation(key => key === "itsm");
+    mocks.query.mockReturnValue({ data: [alert] });
+
+    render(<Header title="Change Management" />);
+    fireEvent.click(screen.getByRole("button", { name: "Notifications, 1 alerts" }));
+
+    expect(screen.getByText("CAB Votes")).toBeTruthy();
+    expect(screen.getByRole("button", { name: alert.message })).toBeTruthy();
+    expect(screen.queryByText("Updated Profile")).toBeNull();
+  });
+});
+
 describe("account security alerts", () => {
   const alert = {
     type: "account_security",

@@ -187,4 +187,48 @@ describe.skipIf(!databaseIntegrationEnabled)("CAB approvals after an approver ac
       }
     }
   });
+
+  it("keeps blocked CAB alert names tied to the assignment-time profile label", async () => {
+    const suffix = randomUUID();
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+
+    try {
+      await db.insert(users).values({
+        id: approverId,
+        username: `cab-rename-${suffix}`,
+        email: `cab-rename-${suffix}@example.invalid`,
+        password: "test-only",
+        firstName: "Casey",
+        lastName: "Reviewer",
+      });
+      await db.insert(changes).values({
+        id: changeId,
+        changeNumber: `CAB-TEST-${suffix}`,
+        title: "CAB profile rename alert regression",
+        type: "normal",
+        status: "submitted",
+        cabRequired: true,
+      });
+
+      await storage.createChangeApproval({ changeId, approverId, decision: "pending" });
+      await storage.updateUser(approverId, {
+        firstName: "Updated",
+        lastName: "Profile",
+        isActive: false,
+      });
+
+      expect(await storage.getDisabledCabAlertChanges()).toContainEqual({
+        id: changeId,
+        changeNumber: `CAB-TEST-${suffix}`,
+        title: "CAB profile rename alert regression",
+        type: "normal",
+        approverLabel: "Casey Reviewer",
+        approverAccountStatus: "disabled",
+      });
+    } finally {
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, approverId));
+    }
+  });
 });
