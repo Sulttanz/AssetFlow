@@ -1730,6 +1730,52 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     expect(edited.submittedAt?.getTime()).toBe(submitted.submittedAt!.getTime());
   });
 
+  it("preserves a submitted change's review-entry time when an ordinary edit forges one", async () => {
+    const userId = randomUUID();
+    const changeId = randomUUID();
+    const recordedSubmission = new Date("2025-04-15T11:30:00.000Z");
+    const forgedSubmission = new Date("2001-01-01T00:00:00.000Z");
+    await db.insert(users).values({
+      id: userId, username: `manager-${userId}`, email: `${userId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Submitted change before ordinary edit",
+      type: "standard", status: "submitted", risk: "low", submittedAt: recordedSubmission,
+    });
+
+    try {
+      const response = await fetch(`${baseUrl}/api/changes/${changeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": userId },
+        body: JSON.stringify({
+          title: "Submitted change after ordinary edit",
+          submittedAt: forgedSubmission.toISOString(),
+        }),
+      });
+      expect(response.status).toBe(200);
+      const responseChange = await response.json() as {
+        title: string;
+        status: string;
+        submittedAt: string;
+      };
+      expect(responseChange).toMatchObject({
+        title: "Submitted change after ordinary edit",
+        status: "submitted",
+        submittedAt: recordedSubmission.toISOString(),
+      });
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange.title).toBe("Submitted change after ordinary edit");
+      expect(savedChange.status).toBe("submitted");
+      expect(savedChange.submittedAt).toEqual(recordedSubmission);
+      expect(savedChange.submittedAt?.toISOString()).not.toBe(forgedSubmission.toISOString());
+    } finally {
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, userId));
+    }
+  }, 15_000);
+
   it("preserves the first submission time when manual submitted updates race", async () => {
     const userId = randomUUID();
     const changeId = randomUUID();
