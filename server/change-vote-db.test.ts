@@ -9550,13 +9550,14 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     { name: "risk", firstUpdate: { risk: "medium" }, update: { risk: "critical" } },
     { name: "type", firstUpdate: { type: "normal" }, update: { type: "emergency" } },
   ])(
-    "preserves every prior review after consecutive $name escalations",
+    "preserves prior reviews and starts a fresh submission time after consecutive $name escalations",
     async ({ firstUpdate, update }) => {
       const managerId = randomUUID();
       const approverIds = [randomUUID(), randomUUID()];
       const changeId = randomUUID();
       const approvalIds = [randomUUID(), randomUUID()];
       const decidedAt = new Date("2026-10-30T12:00:00.000Z");
+      const priorSubmittedAt = new Date("2026-10-01T10:00:00.000Z");
       await db.insert(users).values([
         { id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
           password: "test-only", firstName: "CAB", lastName: "Manager" },
@@ -9568,7 +9569,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       await db.insert(changes).values({
         id: changeId, changeNumber: `TEST-${changeId}`, title: "Approved change before escalation",
         type: "standard", risk: "low", status: "approved", cabRequired: true,
-        cabReviewVersion: 1, approvedAt: decidedAt, requestedById: managerId,
+        cabReviewVersion: 1, approvedAt: decidedAt, submittedAt: priorSubmittedAt, requestedById: managerId,
       });
       await db.insert(changeApprovals).values(approvalIds.map((id, index) => ({
         id, changeId, approverId: approverIds[index], originalApproverId: approverIds[index],
@@ -9584,9 +9585,19 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         body: JSON.stringify(body),
       });
       try {
-        const firstEscalation = await escalate(firstUpdate);
+        const forgedSubmittedAt = new Date("2099-12-31T23:59:59.000Z");
+        const firstRequestStartedAt = Date.now();
+        const firstEscalation = await escalate({
+          ...firstUpdate,
+          submittedAt: forgedSubmittedAt.toISOString(),
+        });
+        const firstRequestFinishedAt = Date.now();
         expect(firstEscalation.status).toBe(200);
-        expect(await firstEscalation.json()).toMatchObject({
+        const firstEscalationBody = await firstEscalation.json() as {
+          submittedAt: string;
+          [key: string]: unknown;
+        };
+        expect(firstEscalationBody).toMatchObject({
           ...firstUpdate,
           status: "submitted",
           cabRequired: true,
@@ -9594,6 +9605,13 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
           cabReviewReset: true,
           cabReviewMessage: expect.stringMatching(/prior CAB decisions remain in history/i),
         });
+        const firstSubmittedAt = new Date(firstEscalationBody.submittedAt);
+        expect(firstSubmittedAt.getTime()).toBeGreaterThanOrEqual(firstRequestStartedAt);
+        expect(firstSubmittedAt.getTime()).toBeLessThanOrEqual(firstRequestFinishedAt);
+        expect(firstSubmittedAt.getTime()).not.toBe(priorSubmittedAt.getTime());
+        expect(firstSubmittedAt.getTime()).not.toBe(forgedSubmittedAt.getTime());
+        const [firstSavedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+        expect(firstSavedChange.submittedAt?.getTime()).toBe(firstSubmittedAt.getTime());
 
         let activeApprovals = await db.select().from(changeApprovals)
           .where(eq(changeApprovals.changeId, changeId));
@@ -9630,9 +9648,19 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         const [approvedSecondReview] = await db.select().from(changes).where(eq(changes.id, changeId));
         expect(approvedSecondReview).toMatchObject({ status: "approved", cabReviewVersion: 2 });
 
-        const secondEscalation = await escalate(update);
+        const secondForgedSubmittedAt = new Date("2100-12-31T23:59:59.000Z");
+        const secondRequestStartedAt = Date.now();
+        const secondEscalation = await escalate({
+          ...update,
+          submittedAt: secondForgedSubmittedAt.toISOString(),
+        });
+        const secondRequestFinishedAt = Date.now();
         expect(secondEscalation.status).toBe(200);
-        expect(await secondEscalation.json()).toMatchObject({
+        const secondEscalationBody = await secondEscalation.json() as {
+          submittedAt: string;
+          [key: string]: unknown;
+        };
+        expect(secondEscalationBody).toMatchObject({
           ...update,
           status: "submitted",
           cabRequired: true,
@@ -9640,11 +9668,17 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
           cabReviewReset: true,
           cabReviewMessage: expect.stringMatching(/prior CAB decisions remain in history/i),
         });
+        const secondSubmittedAt = new Date(secondEscalationBody.submittedAt);
+        expect(secondSubmittedAt.getTime()).toBeGreaterThanOrEqual(secondRequestStartedAt);
+        expect(secondSubmittedAt.getTime()).toBeLessThanOrEqual(secondRequestFinishedAt);
+        expect(secondSubmittedAt.getTime()).toBeGreaterThan(firstSubmittedAt.getTime());
+        expect(secondSubmittedAt.getTime()).not.toBe(secondForgedSubmittedAt.getTime());
 
         const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
         expect(savedChange).toMatchObject({
           ...update, status: "submitted", cabRequired: true, cabReviewVersion: 3, approvedAt: null,
         });
+        expect(savedChange.submittedAt?.getTime()).toBe(secondSubmittedAt.getTime());
         activeApprovals = await db.select().from(changeApprovals)
           .where(eq(changeApprovals.changeId, changeId));
         expect(activeApprovals).toHaveLength(2);
