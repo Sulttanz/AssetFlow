@@ -3771,12 +3771,15 @@ export type InsertChangePIR = z.infer<typeof insertChangePIRSchema>;
 
 export type ChangeWithDetails = Change & {
   requestedBy?: Pick<User, "id" | "username" | "firstName" | "lastName">;
-  assignedTo?: Pick<User, "id" | "username" | "firstName" | "lastName">;
+  assignedTo?: Pick<User, "id" | "username" | "firstName" | "lastName"> & { isActive?: boolean | null };
   department?: Department;
   approvals?: (ChangeApproval & { approver?: Pick<User, "id" | "username" | "firstName" | "lastName" | "isActive"> })[];
   removedApprovals: (ChangeApproval & { removedBy?: Pick<User, "id" | "username" | "firstName" | "lastName"> })[];
   removedApproverIds: string[];
-  stages?: (ChangeEnvironmentStage & { deployedBy?: Pick<User, "id" | "username" | "firstName" | "lastName"> })[];
+  stages?: (ChangeEnvironmentStage & {
+    assignedTo?: Pick<User, "id" | "username" | "firstName" | "lastName"> & { isActive?: boolean | null };
+    deployedBy?: Pick<User, "id" | "username" | "firstName" | "lastName">;
+  })[];
   impactSummary?: { services: string[]; assets: string[] };
 };
 

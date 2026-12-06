@@ -2896,8 +2896,16 @@ export class MemStorage implements IStorage {
 
   // Change Management (MemStorage)
   private withChangeDetails(change: Change): ChangeWithDetails {
+    const assignedUser = change.assignedToId ? this.users.get(change.assignedToId) : undefined;
     return {
       ...change,
+      assignedTo: assignedUser ? {
+        id: assignedUser.id,
+        username: assignedUser.username,
+        firstName: assignedUser.firstName,
+        lastName: assignedUser.lastName,
+        isActive: assignedUser.isActive,
+      } : undefined,
       approvals: [],
       removedApprovals: [],
       removedApproverIds: [],
@@ -4556,6 +4564,11 @@ export class DatabaseStorage implements IStorage {
     ]);
     const userById = new Map(userRows.map(user => [user.id, this.toUserSummary(user)]));
     const userActiveById = new Map(userRows.map(user => [user.id, user.isActive]));
+    const userWithActiveStatus = (id: string | null) => {
+      if (!id) return undefined;
+      const user = userById.get(id);
+      return user ? { ...user, isActive: userActiveById.get(id) ?? null } : undefined;
+    };
     const departmentById = new Map(departmentRows.map(dept => [dept.id, dept]));
     const approvalsByChange = new Map<string, ChangeApproval[]>();
     const stagesByChange = new Map<string, ChangeEnvironmentStage[]>();
@@ -4572,7 +4585,7 @@ export class DatabaseStorage implements IStorage {
       return {
         ...ch,
         requestedBy: ch.requestedById ? userById.get(ch.requestedById) : undefined,
-        assignedTo: ch.assignedToId ? userById.get(ch.assignedToId) : undefined,
+        assignedTo: userWithActiveStatus(ch.assignedToId),
         department: ch.departmentId ? departmentById.get(ch.departmentId) : undefined,
         approvals: approvals.filter(a => !a.removedAt).map(a => {
           const approver = a.approverId ? userById.get(a.approverId) : undefined;
@@ -4592,7 +4605,7 @@ export class DatabaseStorage implements IStorage {
           ...s,
           attempts: s.attempts ?? [],
           deployedBy: s.deployedById ? userById.get(s.deployedById) : undefined,
-          assignedTo: s.assignedToId ? userById.get(s.assignedToId) : undefined,
+          assignedTo: userWithActiveStatus(s.assignedToId),
         })),
       };
     });

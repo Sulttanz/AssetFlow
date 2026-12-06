@@ -54,7 +54,7 @@ interface ChangeStage {
   startedAt: string | null; completedAt: string | null; notes: string | null;
   attempts?: { status: "completed" | "failed"; startedAt: string | null; completedAt: string | null }[];
   evidence: string | null; deployedById: string | null; createdAt: string; updatedAt: string;
-  assignedTo?: { id: string; username: string; firstName: string | null; lastName: string | null };
+  assignedTo?: { id: string; username: string; firstName: string | null; lastName: string | null; isActive?: boolean | null };
   deployedBy?: { id: string; username: string; firstName: string | null; lastName: string | null };
 }
 interface ChangeEscalationHistoryEntry {
@@ -91,7 +91,7 @@ interface ChangeWithDetails {
   cabEscalationHistory?: ChangeEscalationHistoryEntry[];
   requestedById: string | null; assignedToId: string | null; departmentId: string | null;
   requestedBy?: { id: string; username: string; firstName: string | null; lastName: string | null };
-  assignedTo?: { id: string; username: string; firstName: string | null; lastName: string | null };
+  assignedTo?: { id: string; username: string; firstName: string | null; lastName: string | null; isActive?: boolean | null };
   department?: { id: string; name: string };
   approvals?: ChangeApproval[];
   removedApprovals?: ChangeApproval[];
@@ -193,6 +193,9 @@ const STAGE_STATUS_COLORS: Record<string, string> = {
 function userLabel(u?: { username: string; firstName: string | null; lastName: string | null } | null) {
   if (!u) return "—";
   return `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() || u.username;
+}
+function InactiveAccountBadge({ className = "" }: { className?: string }) {
+  return <span className={cn("inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800", className)}>Inactive account</span>;
 }
 function getMutationErrorMessage(error: unknown, fallback: string) {
   if (!(error instanceof Error)) return fallback;
@@ -422,11 +425,12 @@ function StagePipeline({ stages, changeId, status: changeStatus, onUpdate, allUs
 
               {/* Assignee row */}
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                   <UserCog className="h-3 w-3" />
                   {stage.assignedTo
                     ? <span className="font-medium text-foreground">{userLabel(stage.assignedTo)}</span>
                     : <span className="italic">No assignee</span>}
+                  {stage.assignedTo?.isActive === false && <InactiveAccountBadge className="px-1.5 py-0 text-[10px]" />}
                 </div>
                 {canManageChange && <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px] gap-1 text-blue-700 hover:bg-blue-50"
                   onClick={() => { void openStageAssignment(stage); }}>
@@ -1458,7 +1462,12 @@ export default function Changes() {
                             )}
                           </div>
                         </TableCell>
-                        <TableCell className="text-sm text-muted-foreground">{userLabel(c.assignedTo)}</TableCell>
+                        <TableCell className="text-sm text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>{userLabel(c.assignedTo)}</span>
+                            {c.assignedTo?.isActive === false && <InactiveAccountBadge className="px-1.5 py-0 text-[10px]" />}
+                          </div>
+                        </TableCell>
                         <TableCell className="text-sm text-muted-foreground">{c.scheduledStart ? appFormatDate(c.scheduledStart) : "—"}</TableCell>
                         <TableCell className="text-right" onClick={e => e.stopPropagation()}>
                           <div className="flex justify-end gap-1">
@@ -1547,11 +1556,12 @@ export default function Changes() {
                 <div><p className="text-xs font-medium text-muted-foreground uppercase mb-1">Requested By</p><p className="text-sm flex items-center gap-1"><User className="h-3.5 w-3.5 text-muted-foreground" />{userLabel(currentChange?.requestedBy)}</p></div>
                 <div>
                   <p className="text-xs font-medium text-muted-foreground uppercase mb-1">Assigned To</p>
-                  <p className="text-sm flex items-center gap-1">
+                  <div className="text-sm flex flex-wrap items-center gap-1">
                     <UserCog className="h-3.5 w-3.5 text-muted-foreground" />
                     {userLabel(currentChange?.assignedTo)}
+                    {currentChange?.assignedTo?.isActive === false && <InactiveAccountBadge className="px-1.5 py-0 text-[10px]" />}
                     {currentChange?.assignedAt && <span className="text-muted-foreground text-xs ml-1">· since {appFormatDate(currentChange.assignedAt)}</span>}
-                  </p>
+                  </div>
                 </div>
                 <div><p className="text-xs font-medium text-muted-foreground uppercase mb-1">Department</p><p className="text-sm flex items-center gap-1"><Building2 className="h-3.5 w-3.5 text-muted-foreground" />{currentChange?.department?.name ?? "—"}</p></div>
                 <div><p className="text-xs font-medium text-muted-foreground uppercase mb-1">Priority</p><p className="text-sm capitalize">{currentChange?.priority}</p></div>

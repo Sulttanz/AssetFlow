@@ -792,7 +792,7 @@ describe("change detail CAB approvals", () => {
       { id: "null-status-user", username: "null-status", firstName: "Null Status", lastName: "Person", isActive: null },
       { id: "missing-status-user", username: "missing-status", firstName: "Missing Status", lastName: "Person" },
     ];
-    const inactiveAssignee = { id: "inactive-user", username: "inactive", firstName: "Inactive", lastName: "Person" };
+    const inactiveAssignee = { id: "inactive-user", username: "inactive", firstName: "Inactive", lastName: "Person", isActive: false };
     const stages: StageTimelineFixture[] = [{
       id: "stage-1", environment: "development", status: "pending", startedAt: null, completedAt: null,
       assignedToId: inactiveAssignee.id, assignedTo: inactiveAssignee,
@@ -804,8 +804,10 @@ describe("change detail CAB approvals", () => {
 
     await user.click(screen.getByRole("tab", { name: "Details" }));
     expect(screen.getAllByText("Inactive Person").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Inactive account")).toHaveLength(2);
     await user.click(screen.getByRole("tab", { name: /Environment/ }));
     expect(screen.getAllByText("Inactive Person").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Inactive account")).toHaveLength(2);
 
     const reassignButtons = screen.getAllByRole("button", { name: "Reassign" });
     await user.click(reassignButtons[reassignButtons.length - 1]);

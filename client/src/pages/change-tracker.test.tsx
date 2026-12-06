@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import ChangeTracker from "./change-tracker";
 import { impactSummary } from "@/test-fixtures/change-impact";
@@ -27,6 +28,51 @@ describe("tracker relationship exposure", () => {
     }
     fireEvent.change(search, { target: { value: "Unrelated service" } });
     expect(screen.queryByText("Targeted maintenance")).toBeNull();
+    client.clear();
+  });
+
+  it("marks active and inactive owners and filters records with inactive change or stage owners", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const activeOwner = { id: "active-owner", username: "active", firstName: "Alex", lastName: "Active", isActive: true };
+    const inactiveOwner = { id: "inactive-owner", username: "inactive", firstName: "Casey", lastName: "Inactive", isActive: false };
+    client.setQueryData(["/api/changes"], { changes: [
+      {
+        id: "inactive-change", changeNumber: "CHG-INACTIVE", title: "Inactive change owner",
+        type: "normal", status: "in_progress", risk: "low",
+        assignedToId: inactiveOwner.id, assignedTo: inactiveOwner,
+      },
+      {
+        id: "inactive-stage", changeNumber: "CHG-STAGE", title: "Inactive stage owner",
+        type: "normal", status: "in_progress", risk: "low",
+        assignedToId: activeOwner.id, assignedTo: activeOwner,
+        stages: [{ id: "stage-1", environment: "production", status: "pending", assignedTo: inactiveOwner }],
+      },
+      {
+        id: "active-change", changeNumber: "CHG-ACTIVE", title: "Active change owners",
+        type: "normal", status: "in_progress", risk: "low",
+        assignedToId: activeOwner.id, assignedTo: activeOwner,
+        stages: [{ id: "stage-2", environment: "testing", status: "pending", assignedTo: activeOwner }],
+      },
+    ], total: 3 });
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    HTMLElement.prototype.scrollIntoView = () => {};
+    render(<QueryClientProvider client={client}><ChangeTracker /></QueryClientProvider>);
+
+    expect(await screen.findByText("Inactive change owner")).toBeTruthy();
+    expect(screen.getByText("Inactive stage owner")).toBeTruthy();
+    expect(screen.getByText("Active change owners")).toBeTruthy();
+    expect(screen.getAllByText("Inactive account")).toHaveLength(2);
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "Filter by assigned owner" }));
+    await user.click(screen.getByRole("option", { name: "Inactive change or stage owner" }));
+    expect(screen.getByText("Inactive change owner")).toBeTruthy();
+    expect(screen.getByText("Inactive stage owner")).toBeTruthy();
+    expect(screen.queryByText("Active change owners")).toBeNull();
     client.clear();
   });
 });

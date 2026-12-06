@@ -19,12 +19,13 @@ import {
   ShieldAlert, SlidersHorizontal,
 } from "lucide-react";
 
-type Person = { id: string; firstName?: string; lastName?: string; username?: string };
+type Person = { id: string; firstName?: string; lastName?: string; username?: string; isActive?: boolean | null };
 type ChangeRow = {
   id: string; changeNumber?: string; title: string; type?: string; status?: string;
   priority?: string; risk?: string; scheduledStart?: string | null; scheduledEnd?: string | null;
   requestedBy?: Person; assignedTo?: Person; requestedById?: string; assignedToId?: string;
-  approvals?: { decision?: string | null }[]; stages?: { environment?: string; status?: string }[];
+  approvals?: { decision?: string | null }[];
+  stages?: { id?: string; environment?: string; status?: string; assignedTo?: Person }[];
   impactSummary?: { services: string[]; assets: string[] };
 };
 type RiskRow = {
@@ -46,9 +47,15 @@ const blankRisk: RiskForm = {
 const closedStates = new Set(["completed", "cancelled", "rejected", "failed", "closed"]);
 const statusLabel = (value = "draft") => value.replaceAll("_", " ");
 const personName = (person?: Person | null) => person ? `${person.firstName ?? ""} ${person.lastName ?? ""}`.trim() || person.username || "Unassigned" : "Unassigned";
+const INACTIVE_OWNER_FILTER = "__inactive_owner__";
+const hasInactiveOwner = (change: ChangeRow) =>
+  change.assignedTo?.isActive === false || (change.stages ?? []).some(stage => stage.assignedTo?.isActive === false);
 const dateLabel = (value?: string | null) => value ? appFormatDate(value) : "—";
 const riskTone = (value?: string) => value === "critical" || value === "high" ? "text-rose-700 bg-rose-50 border-rose-200" : value === "medium" ? "text-amber-700 bg-amber-50 border-amber-200" : "text-teal-700 bg-teal-50 border-teal-200";
 const selectClass = "h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring";
+function InactiveAccountBadge() {
+  return <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">Inactive account</span>;
+}
 
 function ProgressDots({ count, total, tone = "teal" }: { count: number; total: number; tone?: "teal" | "amber" }) {
   return <div className="flex items-center gap-1" aria-label={`${count} of ${total} complete`}>
@@ -99,7 +106,8 @@ export default function ChangeTracker() {
       (typeFilter === "all" || change.type === typeFilter) &&
       (statusFilter === "all" || change.status === statusFilter) &&
       (changeRiskFilter === "all" || change.risk === changeRiskFilter) &&
-      (assigneeFilter === "all" || change.assignedToId === assigneeFilter) &&
+      (assigneeFilter === "all" ||
+        (assigneeFilter === INACTIVE_OWNER_FILTER ? hasInactiveOwner(change) : change.assignedToId === assigneeFilter)) &&
       (!query || `${change.changeNumber} ${change.title} ${personName(change.assignedTo)} ${personName(change.requestedBy)} ${change.impactSummary?.services.join(" ")} ${change.impactSummary?.assets.join(" ")}`.toLowerCase().includes(query));
   }), [changes, search, typeFilter, statusFilter, changeRiskFilter, assigneeFilter, view]);
   const assignees = useMemo(() => Array.from(new Map(changes
@@ -231,7 +239,9 @@ export default function ChangeTracker() {
                   <option value="all">All risk levels</option>{["low","medium","high","critical"].map((risk) => <option key={risk} value={risk}>{risk}</option>)}
                 </select>
                 <SearchableSelect aria-label="Filter by assigned owner" className={selectClass} value={assigneeFilter} onChange={(event) => setAssigneeFilter(event.target.value)}>
-                  <option value="all">All owners</option>{assignees.map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}
+                  <option value="all">All owners</option>
+                  <option value={INACTIVE_OWNER_FILTER}>Inactive change or stage owner</option>
+                  {assignees.map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}
                 </SearchableSelect>
               </div> : <div className="sm:w-44">
                 <select aria-label="Filter risk status" className={selectClass} value={riskFilter} onChange={(event) => setRiskFilter(event.target.value)}>
@@ -258,7 +268,7 @@ export default function ChangeTracker() {
                     <td className="px-5 py-4">
                       <div className="flex items-start gap-3">
                         <span className="mt-0.5 flex h-8 min-w-8 items-center justify-center rounded-md bg-[#e4eee9] font-mono text-[10px] font-bold text-[#205748]">{change.changeNumber?.replace(/[^0-9]/g, "").slice(-3) || "CH"}</span>
-                      <div className="min-w-0"><Link href="/changes" className="block max-w-[290px] truncate text-sm font-semibold text-slate-800 hover:text-teal-800">{change.title}</Link><div className="mt-1 flex flex-wrap items-center gap-2"><span className="font-mono text-[10px] text-slate-500">{change.changeNumber || "Change record"}</span><span className="text-slate-300">·</span><span className="text-[11px] capitalize text-slate-500">{change.type || "normal"}</span></div><div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500"><span>Owner <b className="font-medium text-slate-700">{personName(change.assignedTo)}</b></span><span>Requester <b className="font-medium text-slate-700">{personName(change.requestedBy)}</b></span></div><p className="mt-1 max-w-[310px] truncate text-[11px] text-teal-800" title={`Services: ${(change.impactSummary?.services ?? []).join(", ") || "None"} · Assets: ${(change.impactSummary?.assets ?? []).join(", ") || "None"}`}>{change.impactSummary?.services.length || change.impactSummary?.assets.length ? `${change.impactSummary?.services.length ?? 0} services · ${change.impactSummary?.assets.length ?? 0} assets affected` : "No linked services or assets"}</p></div>
+                       <div className="min-w-0"><Link href="/changes" className="block max-w-[290px] truncate text-sm font-semibold text-slate-800 hover:text-teal-800">{change.title}</Link><div className="mt-1 flex flex-wrap items-center gap-2"><span className="font-mono text-[10px] text-slate-500">{change.changeNumber || "Change record"}</span><span className="text-slate-300">·</span><span className="text-[11px] capitalize text-slate-500">{change.type || "normal"}</span></div><div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500"><div className="inline-flex flex-wrap items-center gap-1">Owner <b className="font-medium text-slate-700">{personName(change.assignedTo)}</b>{change.assignedTo?.isActive === false && <InactiveAccountBadge />}</div><span>Requester <b className="font-medium text-slate-700">{personName(change.requestedBy)}</b></span>{(change.stages ?? []).filter(stage => stage.assignedTo?.isActive === false).map(stage => <div key={stage.id ?? stage.environment} className="inline-flex flex-wrap items-center gap-1 text-amber-800"><b>{stage.environment || "Deployment"} owner:</b> {personName(stage.assignedTo)} <InactiveAccountBadge /></div>)}</div><p className="mt-1 max-w-[310px] truncate text-[11px] text-teal-800" title={`Services: ${(change.impactSummary?.services ?? []).join(", ") || "None"} · Assets: ${(change.impactSummary?.assets ?? []).join(", ") || "None"}`}>{change.impactSummary?.services.length || change.impactSummary?.assets.length ? `${change.impactSummary?.services.length ?? 0} services · ${change.impactSummary?.assets.length ?? 0} assets affected` : "No linked services or assets"}</p></div>
                       </div>
                     </td>
                     <td className="px-4 py-4"><Badge variant="outline" className="border-[#dce5e0] bg-white px-2 capitalize text-slate-700">{statusLabel(change.status)}</Badge></td>

@@ -63,8 +63,8 @@ describe("batched change list details", () => {
     ({ id, requestedById: null, assignedToId: null, departmentId: null, ...extra }) as Change;
   const approval = (id: string, changeId: string, approverId: string | null, extra: Partial<ChangeApproval> = {}) =>
     ({ id, changeId, approverId, originalApproverId: approverId ?? "deleted", decision: "pending", removedAt: null, removedById: null, ...extra }) as ChangeApproval;
-  const user = (id: string) =>
-    ({ id, username: id, firstName: id, lastName: "Member" }) as User;
+  const user = (id: string, isActive = true) =>
+    ({ id, username: id, firstName: id, lastName: "Member", isActive }) as User;
 
   it("keeps shared and distinct votes on the correct changes while retaining removed and deleted-account history", async () => {
     changeRows = [change("first", { requestedById: "requester", departmentId: "dept" }), change("second", { assignedToId: "shared" })];
@@ -80,7 +80,13 @@ describe("batched change list details", () => {
       }),
     ];
     stageRows = [{ id: "stage", changeId: "second", assignedToId: "only-first", deployedById: "shared", order: 1 }] as ChangeEnvironmentStage[];
-    userRows = ["requester", "shared", "only-first", "only-second", "remover"].map(user);
+    userRows = [
+      user("requester"),
+      user("shared", false),
+      user("only-first", false),
+      user("only-second"),
+      user("remover"),
+    ];
     departmentRows = [{ id: "dept", name: "Operations" }] as Department[];
 
     const result = await new DatabaseStorage().getChanges();
@@ -94,8 +100,11 @@ describe("batched change list details", () => {
       ["vote-deleted", undefined], ["vote-shared-second", "shared"], ["vote-only-second", "only-second"],
     ]);
     expect(result[1].approvals[0]).toMatchObject({ approverId: null, originalApproverId: "deleted-account", approverLabel: "Former member" });
-    expect(result[1].assignedTo?.id).toBe("shared");
-    expect(result[1].stages[0]).toMatchObject({ assignedTo: { id: "only-first" }, deployedBy: { id: "shared" } });
+    expect(result[1].assignedTo).toMatchObject({ id: "shared", isActive: false });
+    expect(result[1].stages[0]).toMatchObject({
+      assignedTo: { id: "only-first", isActive: false },
+      deployedBy: { id: "shared" },
+    });
     expect(result[0].removedApprovals).toMatchObject([{ id: "removed", removedBy: { id: "remover" } }]);
     expect(result[0].removedApproverIds).toEqual(["former-first"]);
     expect(result[1].removedApprovals).toEqual([]);
