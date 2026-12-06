@@ -5249,6 +5249,42 @@ export class DatabaseStorage implements IStorage {
           previousAssigneeId: current.assignedToId,
         });
       }
+      if (updated && cabReviewReset) {
+        const resetEvent = updated.cabEscalationHistory?.[updated.cabEscalationHistory.length - 1];
+        try {
+          await tx.insert(auditLogs).values({
+            userId: options?.escalationActor?.id ?? null,
+            actorName: resetEvent?.actorLabel ?? null,
+            action: "CAB_REVIEW_RESET",
+            tableName: "changes",
+            recordId: updated.id,
+            recordName: `CAB review reset: ${updated.changeNumber}`,
+            oldValues: JSON.stringify({
+              risk: current.risk,
+              type: current.type,
+              reviewVersion: current.cabReviewVersion,
+            }),
+            newValues: JSON.stringify({
+              kind: "cab_review_reset",
+              risk: resultantRisk,
+              type: resultantType,
+              reviewVersion: cabReviewVersion,
+              managerLabel: resetEvent?.actorLabel ?? null,
+            }),
+            timestamp: resetEvent?.escalatedAt
+              ? new Date(resetEvent.escalatedAt)
+              : new Date(),
+            ipAddress: options?.assignmentAuditContext?.ipAddress ?? null,
+            userAgent: options?.assignmentAuditContext?.userAgent ?? null,
+          });
+        } catch (cause) {
+          throw Object.assign(new Error("CAB reset audit record could not be saved"), {
+            status: 503,
+            code: "CAB_RESET_AUDIT_UNAVAILABLE",
+            cause,
+          });
+        }
+      }
       return { change: updated, cabPending: false, cabReviewReset };
     });
   }

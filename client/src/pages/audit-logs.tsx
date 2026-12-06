@@ -6,7 +6,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
-import { FileText, User, Calendar, Activity, RefreshCw } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { FileText, User, Calendar, Activity, RefreshCw, Search } from "lucide-react";
 import type { AuditLog } from "@shared/schema";
 import { queryClient } from "@/lib/queryClient";
 import {
@@ -27,6 +28,7 @@ type AuditLogWithUsername = AuditLog & {
 
 export default function AuditLogs() {
   const [currentPage, setCurrentPage] = useState(1);
+  const [searchQuery, setSearchQuery] = useState("");
 
   const { data: auditLogs = [], isLoading, refetch } = useQuery<AuditLogWithUsername[]>({
     queryKey: ["/api/audit-logs"],
@@ -36,15 +38,28 @@ export default function AuditLogs() {
   });
 
   // Pagination calculations
-  const totalPages = useMemo(() => {
-    return Math.ceil((auditLogs?.length || 0) / ITEMS_PER_PAGE);
-  }, [auditLogs]);
+  const filteredAuditLogs = useMemo(() => {
+    const term = searchQuery.trim().toLowerCase();
+    if (!term) return auditLogs;
+    return auditLogs.filter(log => [
+      log.action,
+      log.tableName,
+      log.recordName,
+      log.recordId,
+      log.oldValues,
+      log.newValues,
+      log.actorName,
+      log.userFullName,
+      log.username,
+    ].some(value => typeof value === "string" && value.toLowerCase().includes(term)));
+  }, [auditLogs, searchQuery]);
 
+  const totalPages = useMemo(() => Math.ceil(filteredAuditLogs.length / ITEMS_PER_PAGE), [filteredAuditLogs]);
   const paginatedLogs = useMemo(() => {
     const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
     const endIndex = startIndex + ITEMS_PER_PAGE;
-    return auditLogs?.slice(startIndex, endIndex) || [];
-  }, [auditLogs, currentPage]);
+    return filteredAuditLogs.slice(startIndex, endIndex);
+  }, [filteredAuditLogs, currentPage]);
 
   // Clamp currentPage to valid range when total pages changes
   useEffect(() => {
@@ -59,10 +74,11 @@ export default function AuditLogs() {
       UPDATE: "secondary",
       DELETE: "destructive",
       VIEW: "outline",
+      CAB_REVIEW_RESET: "default",
     };
     return (
       <Badge variant={variants[action] || "default"}>
-        {action}
+        {action === "CAB_REVIEW_RESET" ? "CAB review reset" : action}
       </Badge>
     );
   };
@@ -82,8 +98,18 @@ export default function AuditLogs() {
     }
   };
 
-  const formatChanges = (oldValues: string | null, newValues: string | null) => {
+  const formatChanges = (log: AuditLogWithUsername) => {
+    const { oldValues, newValues } = log;
     try {
+      if (log.action === "CAB_REVIEW_RESET" && oldValues && newValues) {
+        const old = JSON.parse(oldValues);
+        const newer = JSON.parse(newValues);
+        return [
+          `Risk: ${old.risk ?? "—"} → ${newer.risk ?? "—"}`,
+          `Type: ${old.type ?? "—"} → ${newer.type ?? "—"}`,
+          `Review ${old.reviewVersion ?? "—"} → ${newer.reviewVersion ?? "—"}`,
+        ].join(" · ");
+      }
       if (oldValues && newValues) {
         const old = JSON.parse(oldValues);
         const newer = JSON.parse(newValues);
@@ -196,6 +222,25 @@ export default function AuditLogs() {
                 </div>
               ) : (
                 <>
+                  <div className="mb-4 max-w-lg">
+                    <label className="sr-only" htmlFor="audit-log-search">Search audit logs</label>
+                    <div className="relative">
+                      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                      <Input
+                        id="audit-log-search"
+                        placeholder="Search audit logs…"
+                        value={searchQuery}
+                        onChange={event => {
+                          setSearchQuery(event.target.value);
+                          setCurrentPage(1);
+                        }}
+                        className="pl-9"
+                      />
+                    </div>
+                  </div>
+                  {filteredAuditLogs.length === 0 ? (
+                    <p className="py-8 text-center text-sm text-muted-foreground">No audit logs match your search.</p>
+                  ) : (
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -222,7 +267,7 @@ export default function AuditLogs() {
                             {isBlockedAccountDeactivation(log) ? (
                               <Badge variant="destructive">Deactivation blocked</Badge>
                             ) : (
-                              formatChanges(log.oldValues, log.newValues)
+                              formatChanges(log)
                             )}
                           </TableCell>
                           <TableCell className="w-[135px]">
@@ -237,6 +282,7 @@ export default function AuditLogs() {
                       ))}
                     </TableBody>
                   </Table>
+                  )}
 
                   {/* Pagination */}
                   {totalPages > 1 && (

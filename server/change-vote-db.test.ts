@@ -9876,6 +9876,110 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("logs successful CAB resets centrally and leaves no success event for blocked or failed resets", async () => {
+    const managerId = randomUUID();
+    const successfulChangeId = randomUUID();
+    const blockedChangeId = randomUUID();
+    const failedChangeId = randomUUID();
+    await db.insert(users).values({
+      id: managerId, username: `audit-manager-${managerId}`, email: `${managerId}@example.invalid`,
+      password: "test-only", firstName: "Dana", lastName: "Manager",
+    });
+    await db.insert(changes).values([
+      {
+        id: successfulChangeId,
+        changeNumber: `TEST-${successfulChangeId}`,
+        title: "Successful CAB reset audit",
+        status: "submitted",
+        type: "standard",
+        risk: "low",
+        cabRequired: false,
+      },
+      {
+        id: blockedChangeId,
+        changeNumber: `TEST-${blockedChangeId}`,
+        title: "Blocked CAB reset audit",
+        status: "in_progress",
+        type: "standard",
+        risk: "low",
+        cabRequired: false,
+      },
+      {
+        id: failedChangeId,
+        changeNumber: `TEST-${failedChangeId}`,
+        title: "Failed CAB reset audit",
+        status: "submitted",
+        type: "standard",
+        risk: "low",
+        cabRequired: false,
+      },
+    ]);
+
+    const triggerSuffix = randomUUID().replaceAll("-", "");
+    const triggerName = `fail_cab_reset_audit_${triggerSuffix}`;
+    const functionName = `${triggerName}_fn`;
+    const resetAuditRows = (changeId: string) => db.select().from(auditLogs).where(and(
+      eq(auditLogs.action, "CAB_REVIEW_RESET"),
+      eq(auditLogs.recordId, changeId),
+    ));
+    const update = (changeId: string) => fetch(`${baseUrl}/api/changes/${changeId}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-test-user": managerId },
+      body: JSON.stringify({ risk: "critical" }),
+    });
+    try {
+      const successfulResponse = await update(successfulChangeId);
+      expect(successfulResponse.status).toBe(200);
+      const successfulChange = await successfulResponse.json();
+      expect(successfulChange).toMatchObject({ cabReviewReset: true, cabReviewVersion: 2 });
+
+      const [auditEntry] = await resetAuditRows(successfulChangeId);
+      expect(auditEntry).toMatchObject({
+        userId: managerId,
+        actorName: "Dana Manager",
+        tableName: "changes",
+        recordId: successfulChangeId,
+        recordName: `CAB review reset: TEST-${successfulChangeId}`,
+      });
+      expect(JSON.parse(auditEntry.oldValues ?? "")).toMatchObject({
+        risk: "low", type: "standard", reviewVersion: 1,
+      });
+      expect(JSON.parse(auditEntry.newValues ?? "")).toMatchObject({
+        kind: "cab_review_reset",
+        risk: "critical",
+        type: "standard",
+        reviewVersion: 2,
+        managerLabel: "Dana Manager",
+      });
+
+      const blockedResponse = await update(blockedChangeId);
+      expect(blockedResponse.status).toBe(409);
+      expect(await resetAuditRows(blockedChangeId)).toHaveLength(0);
+
+      await appPool.query(`
+        CREATE FUNCTION "${functionName}"() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.action = 'CAB_REVIEW_RESET' THEN
+            RAISE EXCEPTION 'simulated CAB reset audit failure' USING ERRCODE = 'P0001';
+          END IF;
+          RETURN NEW;
+        END $$;
+      `);
+      await appPool.query(`
+        CREATE TRIGGER "${triggerName}" BEFORE INSERT ON audit_logs
+        FOR EACH ROW EXECUTE FUNCTION "${functionName}"()
+      `);
+      const failedResponse = await update(failedChangeId);
+      expect(failedResponse.status).toBe(503);
+      expect(await resetAuditRows(failedChangeId)).toHaveLength(0);
+      const [failedChange] = await db.select().from(changes).where(eq(changes.id, failedChangeId));
+      expect(failedChange).toMatchObject({ risk: "low", cabReviewVersion: 1, cabEscalationHistory: [] });
+    } finally {
+      await appPool.query(`DROP TRIGGER IF EXISTS "${triggerName}" ON audit_logs`);
+      await appPool.query(`DROP FUNCTION IF EXISTS "${functionName}"()`);
+    }
+  }, 20_000);
+
   it.each([
     { targetStatus: "approved", clearCabOptIn: false },
     { targetStatus: "in_progress", clearCabOptIn: false },
