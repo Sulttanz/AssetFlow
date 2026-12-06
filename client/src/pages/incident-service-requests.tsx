@@ -1,7 +1,7 @@
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { incidentLifecycleGroup, isServiceRequestOpen, serviceRequestStage } from "@shared/itsm-lifecycle";
 import { formatDateDisplay as appFormatDate, formatDateTime as appFormatDateTime } from "@/lib/date-utils";
-import { useState } from "react";
+import { useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Asset, type Incident, type ServiceRequest } from "@shared/schema";
 import Header from "@/components/layout/header";
@@ -39,6 +39,20 @@ type CatalogApprovalDetail = {
 
 type QueueScope = "mine" | "assigned" | "all";
 type LifecycleFilter = "all" | "active" | "pending" | "closed";
+
+function isNestedInteractiveTarget(event: MouseEvent<HTMLTableRowElement>): boolean {
+  if (event.target === event.currentTarget || !(event.target instanceof Element)) return false;
+  const control = event.target.closest(
+    "a, button, input, select, textarea, [role='button'], [role='link'], [role='menuitem'], [tabindex]:not([tabindex='-1'])",
+  );
+  return Boolean(control && control !== event.currentTarget);
+}
+
+function openRowFromKeyboard(event: KeyboardEvent<HTMLTableRowElement>, openRow: () => void) {
+  if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+  event.preventDefault();
+  openRow();
+}
 
 function initialQueueScope(): QueueScope {
   return new URLSearchParams(window.location.search).get("queue") === "all" ? "all" : "mine";
@@ -265,7 +279,26 @@ export function IncidentsPage() {
           const row = incident as Incident & { projectName?: string; creatorName?: string; assigneeName?: string; assignmentGroup?: string | null; assigneeId?: string | null; assignedToId?: string | null };
           const due = row.resolveDueAt ? new Date(row.resolveDueAt) : null;
           const overdue = Boolean(due && due.getTime() < Date.now() && !["Resolved", "Closed"].includes(row.status));
-            return <TableRow key={row.id} className="cursor-pointer" onClick={() => { setSelectedId(row.id); setResolutionCategory(row.category ?? ""); setResolutionCode(row.resolutionCode ?? ""); setResolutionNotes((row as any).resolutionNotes ?? ""); setIncidentAssignmentGroup(row.assignmentGroup ?? ""); setIncidentAssigneeId(row.assigneeId ?? row.assignedToId ?? ""); setTriagePriority(row.priority); setTriageUrgency(row.urgency ?? "medium"); setTriageImpact(row.impact ?? "medium"); setTriageSlaPolicyId(row.slaPolicyId ?? ""); }}>
+          const openIncident = () => {
+            setSelectedId(row.id);
+            setResolutionCategory(row.category ?? "");
+            setResolutionCode(row.resolutionCode ?? "");
+            setResolutionNotes((row as any).resolutionNotes ?? "");
+            setIncidentAssignmentGroup(row.assignmentGroup ?? "");
+            setIncidentAssigneeId(row.assigneeId ?? row.assignedToId ?? "");
+            setTriagePriority(row.priority);
+            setTriageUrgency(row.urgency ?? "medium");
+            setTriageImpact(row.impact ?? "medium");
+            setTriageSlaPolicyId(row.slaPolicyId ?? "");
+          };
+          return <TableRow
+            key={row.id}
+            tabIndex={0}
+            aria-label={`${t("Open incident")} ${row.incidentNumber}: ${row.title}`}
+            className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            onClick={event => { if (!isNestedInteractiveTarget(event)) openIncident(); }}
+            onKeyDown={event => openRowFromKeyboard(event, openIncident)}
+          >
             <TableCell><div className="font-mono text-xs text-muted-foreground">{row.incidentNumber}</div><div className="mt-1 font-medium">{row.title}</div></TableCell>
             <TableCell><Badge className={row.priority === "P1" ? "border-red-200 bg-red-100 text-red-800" : row.priority === "P2" ? "border-orange-200 bg-orange-100 text-orange-800" : row.priority === "P3" ? "border-amber-200 bg-amber-100 text-amber-800" : "border-blue-200 bg-blue-100 text-blue-800"}>{row.priority}</Badge></TableCell>
             <TableCell><Badge variant="outline">{row.status}</Badge></TableCell><TableCell>{row.projectName ?? "—"}</TableCell><TableCell>{row.assignmentGroup ?? "Unassigned"}</TableCell><TableCell>{row.assigneeName ?? "Unassigned"}</TableCell>
@@ -482,9 +515,22 @@ export function ServiceRequestsPage() {
         <TableBody>{visibleRequests.map(request => {
           const row = request as ServiceRequest & { projectName?: string; catalogItemName?: string; requesterName?: string; assigneeName?: string };
           const stage = serviceRequestStage(row).replace(/\b\w/g, character => character.toUpperCase());
-          return <TableRow key={row.id} className="cursor-pointer" onClick={() => {
-              setSelectedId(row.id); setAssignmentGroup(row.assignmentGroup ?? ""); setAssigneeId(row.assigneeId ?? row.assignedToId ?? ""); setSelectedAssetId(""); setFulfillmentLocationId(""); setClosureNote((row as any).closureNote ?? "");
-          }}>
+          const openRequest = () => {
+            setSelectedId(row.id);
+            setAssignmentGroup(row.assignmentGroup ?? "");
+            setAssigneeId(row.assigneeId ?? row.assignedToId ?? "");
+            setSelectedAssetId("");
+            setFulfillmentLocationId("");
+            setClosureNote((row as any).closureNote ?? "");
+          };
+          return <TableRow
+            key={row.id}
+            tabIndex={0}
+            aria-label={`${t("Open service request")} ${row.requestNumber}: ${row.title}`}
+            className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            onClick={event => { if (!isNestedInteractiveTarget(event)) openRequest(); }}
+            onKeyDown={event => openRowFromKeyboard(event, openRequest)}
+          >
             <TableCell><div className="font-mono text-xs text-muted-foreground">{row.requestNumber}</div><div className="mt-1 font-medium">{row.title}</div></TableCell>
             <TableCell>{formatRequestTimestamp(row.createdAt)}</TableCell>
             <TableCell>{formatRequestDate(row.targetFulfillmentDate, true)}</TableCell>

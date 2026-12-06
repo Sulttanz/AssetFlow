@@ -43,7 +43,33 @@ const originalIncident = {
   updatedAt: "2026-04-01T10:00:00.000Z",
 } as any;
 
+const originalServiceRequest = {
+  id: "request-1",
+  requestNumber: "REQ-2026-0001",
+  title: "Laptop replacement",
+  description: "The current laptop is failing.",
+  requesterId: "agent-1",
+  requesterName: "Support Agent",
+  projectId: null,
+  assignmentGroup: "Service Desk",
+  assigneeId: null,
+  assignedToId: null,
+  cost: "0",
+  status: "Submitted",
+  fulfillmentStatus: "Submitted",
+  fulfillmentStage: "Submitted",
+  approvalStatus: "approved",
+  serviceCatalogItemId: null,
+  customFieldValues: {},
+  catalogSchemaSnapshot: [],
+  createdAt: "2026-04-01T10:00:00.000Z",
+  targetFulfillmentDate: null,
+  completedAt: null,
+  fulfilledAssetId: null,
+} as any;
+
 let incidentState: typeof originalIncident;
+let serviceRequestState: typeof originalServiceRequest;
 let requests: { url: string; method: string; body: unknown }[];
 
 function response(data: unknown, status = 200): Response {
@@ -66,10 +92,22 @@ function renderPage() {
   );
 }
 
+function renderServiceRequestsPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ServiceRequestsPage />
+    </QueryClientProvider>,
+  );
+}
+
 beforeEach(() => {
   toastSpy.mockClear();
   authState.permissions = ["ticket_manage"];
   incidentState = { ...originalIncident };
+  serviceRequestState = { ...originalServiceRequest };
   requests = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -78,6 +116,7 @@ beforeEach(() => {
     requests.push({ url, method, body });
 
     if (url === "/api/incidents" && method === "GET") return response([incidentState]);
+    if (url === "/api/service-requests" && method === "GET") return response([serviceRequestState]);
     if (url === "/api/incidents/options") {
       return response({
         projects: [],
@@ -86,6 +125,15 @@ beforeEach(() => {
         slaPolicies: [],
       });
     }
+    if (url === "/api/assets") return response([]);
+    if (url === `/api/service-requests/${serviceRequestState.id}/catalog-approval`) return response(null);
+    if (url === `/api/service-requests/${serviceRequestState.id}/consumable-options`) {
+      return response({ stock: [], requestedQuantity: 1, dispatch: null });
+    }
+    if (
+      url === `/api/service-requests/${serviceRequestState.id}/activity`
+      || url === `/api/service-requests/${serviceRequestState.id}/attachments`
+    ) return response([]);
     if (url === `/api/incidents/${incidentState.id}/activity`) return response([]);
     if (url === `/api/incidents/${incidentState.id}/assignment` && method === "PATCH") {
       incidentState = { ...incidentState, ...body };
@@ -114,6 +162,59 @@ afterEach(() => {
 });
 
 describe("incident operations mutation state", () => {
+  it.each(["Enter", " "])("opens an incident row with %s when it has keyboard focus", async key => {
+    renderPage();
+    const incidentRow = (await screen.findByText("INC-2026-0001")).closest("tr");
+    expect(incidentRow).toBeTruthy();
+    expect(incidentRow!.tabIndex).toBe(0);
+    incidentRow!.focus();
+    expect(document.activeElement).toBe(incidentRow);
+
+    fireEvent.keyDown(incidentRow!, { key });
+
+    expect(await screen.findByRole("dialog", { name: "VPN access unavailable" })).toBeTruthy();
+  });
+
+  it.each(["Enter", " "])("opens a service-request row with %s when it has keyboard focus", async key => {
+    window.history.replaceState({}, "", "/service-requests/tracker?queue=all");
+    renderServiceRequestsPage();
+    const requestRow = (await screen.findByText("REQ-2026-0001")).closest("tr");
+    expect(requestRow).toBeTruthy();
+    expect(requestRow!.tabIndex).toBe(0);
+    requestRow!.focus();
+    expect(document.activeElement).toBe(requestRow);
+
+    fireEvent.keyDown(requestRow!, { key });
+
+    expect(await screen.findByRole("dialog", { name: "Laptop replacement" })).toBeTruthy();
+  });
+
+  it.each([
+    ["incident", "Enter"],
+    ["incident", " "],
+    ["service request", "Enter"],
+    ["service request", " "],
+  ])("does not open a %s row when a nested button receives %s", async (rowType, key) => {
+    if (rowType === "service request") {
+      window.history.replaceState({}, "", "/service-requests/tracker?queue=all");
+      renderServiceRequestsPage();
+    } else {
+      renderPage();
+    }
+    const rowText = rowType === "service request" ? "REQ-2026-0001" : "INC-2026-0001";
+    const row = (await screen.findByText(rowText)).closest("tr");
+    expect(row).toBeTruthy();
+
+    const nestedButton = document.createElement("button");
+    nestedButton.type = "button";
+    nestedButton.textContent = "Nested action";
+    row!.querySelector("td")!.append(nestedButton);
+    fireEvent.keyDown(nestedButton, { key });
+    fireEvent.click(nestedButton);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("excludes cancelled incidents from the open count and honors an overdue dashboard drilldown", async () => {
     authState.permissions = ["system_admin"];
     window.history.replaceState({}, "", "/incidents/tracker?queue=all&overdue=true");

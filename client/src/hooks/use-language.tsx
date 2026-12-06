@@ -366,6 +366,8 @@ const arabic: Record<string, string> = {
   "Active applications": "التطبيقات النشطة",
   "Open incidents by priority": "الحوادث المفتوحة حسب الأولوية",
   "Open incidents": "الحوادث المفتوحة",
+  "Open incident": "فتح تفاصيل الحادث",
+  "Open service request": "فتح تفاصيل طلب الخدمة",
   "No open incidents reported.": "لا توجد حوادث مفتوحة.",
   "CAB approvals": "اعتمادات لجنة التغيير",
   "CAB alerts are paused": "تنبيهات لجنة التغيير متوقفة مؤقتاً",
