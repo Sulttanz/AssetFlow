@@ -5149,6 +5149,50 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
 
   it.each(["approved", "rejected"] as const)(
+    "preserves submittedAt when a CAB $decision vote changes the change status",
+    async decision => {
+      const approverId = randomUUID();
+      const changeId = randomUUID();
+      const approvalId = randomUUID();
+      const submittedAt = new Date("2026-10-01T10:00:00.000Z");
+      await db.insert(users).values({
+        id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Approver",
+      });
+      await db.insert(changes).values({
+        id: changeId, changeNumber: `TEST-${changeId}`, title: `CAB ${decision} submission time`,
+        type: "standard", risk: "low", status: "submitted", cabRequired: true, submittedAt,
+      });
+      await db.insert(changeApprovals).values({
+        id: approvalId,
+        changeId,
+        approverId,
+        originalApproverId: approverId,
+        approverLabel: "CAB Approver",
+        decision: "pending",
+      });
+
+      try {
+        const vote = await storage.updateChangeApproval(
+          changeId,
+          approvalId,
+          decision,
+          `Test ${decision} vote`,
+        );
+        expect(vote).toMatchObject({ id: approvalId, decision });
+
+        const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+        expect(savedChange.status).toBe(decision);
+        expect(savedChange.submittedAt).toEqual(submittedAt);
+        expect(savedChange.approvedAt instanceof Date).toBe(decision === "approved");
+      } finally {
+        await db.delete(changes).where(eq(changes.id, changeId));
+        await db.delete(users).where(eq(users.id, approverId));
+      }
+    },
+  );
+
+  it.each(["approved", "rejected"] as const)(
     "keeps the change rejected when the %s vote commits first on a separate approval",
     async firstDecision => 
 {
