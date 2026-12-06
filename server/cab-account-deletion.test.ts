@@ -188,6 +188,80 @@ describe.skipIf(!databaseIntegrationEnabled)("CAB approvals after an approver ac
     }
   });
 
+  it.each(["deactivation", "deletion"] as const)(
+    "preserves a started change and its CAB assignment after account %s",
+    async cleanup => {
+      const suffix = randomUUID();
+      const approverId = randomUUID();
+      const changeId = randomUUID();
+      const approvalId = randomUUID();
+      const startedAt = new Date("2026-12-02T10:15:00.000Z");
+      const approvalCreatedAt = new Date("2026-12-01T09:00:00.000Z");
+
+      try {
+        await db.insert(users).values({
+          id: approverId,
+          username: `cab-started-approver-${suffix}`,
+          email: `cab-started-approver-${suffix}@example.invalid`,
+          password: "test-only",
+          firstName: "Casey",
+          lastName: "Reviewer",
+        });
+        await db.insert(changes).values({
+          id: changeId,
+          changeNumber: `CAB-TEST-${suffix}`,
+          title: "Started change survives CAB account cleanup",
+          type: "normal",
+          status: "in_progress",
+          cabRequired: true,
+          approvedAt: new Date("2026-12-01T08:00:00.000Z"),
+          actualStart: startedAt,
+        });
+        await db.insert(changeApprovals).values({
+          id: approvalId,
+          changeId,
+          approverId,
+          originalApproverId: approverId,
+          approverLabel: "Casey Reviewer",
+          decision: "pending",
+          createdAt: approvalCreatedAt,
+        });
+
+        if (cleanup === "deactivation") {
+          const deactivated = await storage.updateUser(approverId, { isActive: false });
+          expect(deactivated?.isActive).toBe(false);
+        } else {
+          expect(await storage.deleteUser(approverId)).toBe(true);
+        }
+
+        const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+        expect(savedChange).toMatchObject({
+          status: "in_progress",
+          actualStart: startedAt,
+          actualEnd: null,
+        });
+        expect(savedChange.approvedAt).toEqual(new Date("2026-12-01T08:00:00.000Z"));
+
+        const [history] = await storage.getAllChangeApprovalRecords(changeId);
+        expect(history).toMatchObject({
+          id: approvalId,
+          changeId,
+          approverId: cleanup === "deletion" ? null : approverId,
+          originalApproverId: approverId,
+          approverLabel: "Casey Reviewer",
+          decision: "pending",
+          removedAt: null,
+          createdAt: approvalCreatedAt,
+        });
+        expect(await db.select().from(changeApprovals).where(eq(changeApprovals.changeId, changeId)))
+          .toHaveLength(1);
+      } finally {
+        await db.delete(changes).where(eq(changes.id, changeId));
+        await db.delete(users).where(eq(users.id, approverId));
+      }
+    },
+  );
+
   it("keeps blocked CAB alert names tied to the assignment-time profile label", async () => {
     const suffix = randomUUID();
     const approverId = randomUUID();
