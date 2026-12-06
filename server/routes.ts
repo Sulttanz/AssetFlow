@@ -13516,6 +13516,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const body = { ...req.body };
       delete body.cabReviewVersion;
       delete body.cancellationReason;
+      delete body.cancelledAt;
+      if (body.status === "cancelled") {
+        return res.status(400).json({ message: "Use the cancellation action to record a cancellation reason and date" });
+      }
       // Submission timestamps are lifecycle data. Draft creation must not
       // accept a client-supplied value; project submissions set it below.
       delete body.submittedAt;
@@ -13625,6 +13629,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Cancellation explanations are immutable lifecycle data and are only
       // accepted by the dedicated cancellation action.
       delete body.cancellationReason;
+      delete body.cancelledAt;
+      if (body.status === "cancelled") {
+        return res.status(400).json({ message: "Use the cancellation action to record a cancellation reason and date" });
+      }
       const acknowledgedBlackoutConflicts = body.acknowledgedBlackoutConflicts;
       delete body.acknowledgedBlackoutConflicts;
       const targetIds = changeTargetSchema.parse(body);
@@ -14233,7 +14241,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const result = await storage.updateChangeWithCabStatusGuard(
         req.params.id,
-        { status: "cancelled", cancellationReason: reason },
+        { status: "cancelled", cancellationReason: reason, cancelledAt: new Date() },
         { disallowedCurrentStatuses: ["completed", "cancelled"] },
       );
       if (result.statusInvalid) {

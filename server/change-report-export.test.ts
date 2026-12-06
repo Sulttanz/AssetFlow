@@ -16,6 +16,8 @@ function makeReportRow(index: number): ChangeReportRow {
     risk: "low",
     scheduledStart: null,
     scheduledEnd: null,
+    actualEnd: null,
+    cancelledAt: null,
     createdAt: new Date("2026-10-01T00:00:00.000Z"),
     requestedByLabel: "Requested User",
     assignedToLabel: null,
@@ -37,6 +39,16 @@ describe("server-generated change report files", () => {
     expect(getChangeReportExportValue(row, "approvals")).toBe("1 approved, 0 pending");
     expect(getChangeReportExportValue(row, "supersededCabDecisions")).toBe("None");
     expect(getChangeReportExportValue(row, "createdAt")).toBe("01-10-2026");
+    expect(getChangeReportExportValue({
+      ...row,
+      actualEnd: new Date("2026-10-03T23:00:00.000Z"),
+      cancelledAt: new Date("2026-10-04T01:00:00.000Z"),
+    }, "actualEnd")).toBe("03-10-2026");
+    expect(getChangeReportExportValue({
+      ...row,
+      actualEnd: new Date("2026-10-03T23:00:00.000Z"),
+      cancelledAt: new Date("2026-10-04T01:00:00.000Z"),
+    }, "cancelledAt")).toBe("04-10-2026");
     expect(getChangeReportExportValue(
       { ...row, createdAt: new Date("2026-10-01T23:00:00.000Z") },
       "createdAt",

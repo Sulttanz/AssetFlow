@@ -1346,6 +1346,8 @@ export default function ChangesReport() {
                           <TableHead>Approvals</TableHead>
                           <TableHead>Requested By</TableHead>
                           <TableHead>Scheduled Start</TableHead>
+                          <TableHead>Actual End</TableHead>
+                          <TableHead>Cancelled At</TableHead>
                           <TableHead>Created</TableHead>
                         </>}
                     </TableRow>
@@ -1404,6 +1406,8 @@ export default function ChangesReport() {
                               </TableCell>
                               <TableCell>{c.requestedByLabel ?? <span className="text-muted-foreground">—</span>}</TableCell>
                               <TableCell className="text-sm">{c.scheduledStart ? formatDate(c.scheduledStart as any) : <span className="text-muted-foreground">—</span>}</TableCell>
+                              <TableCell className="text-sm">{c.actualEnd ? formatDate(c.actualEnd as any) : <span className="text-muted-foreground">—</span>}</TableCell>
+                              <TableCell className="text-sm">{c.cancelledAt ? formatDate(c.cancelledAt as any) : <span className="text-muted-foreground">—</span>}</TableCell>
                               <TableCell className="text-sm">{c.createdAt ? formatDate(c.createdAt as any) : "—"}</TableCell>
                             </>}
                         </TableRow>

@@ -2353,6 +2353,26 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     });
 
     try {
+      const forgedCancelledAt = "2099-12-31T23:59:59.000Z";
+      const manualUpdateResponse = await fetch(`${baseUrl}/api/changes/${changeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": userId },
+        body: JSON.stringify({ title: "Dedicated cancellation action", cancelledAt: forgedCancelledAt }),
+      });
+      expect(manualUpdateResponse.status).toBe(200);
+      const [beforeCancellation] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(beforeCancellation.cancelledAt).toBeNull();
+
+      const directStatusResponse = await fetch(`${baseUrl}/api/changes/${changeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": userId },
+        body: JSON.stringify({ status: "cancelled" }),
+      });
+      expect(directStatusResponse.status).toBe(400);
+      const [afterRejectedDirectStatus] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(afterRejectedDirectStatus.status).toBe("in_progress");
+      expect(afterRejectedDirectStatus.cancelledAt).toBeNull();
+
       const response = await fetch(`${baseUrl}/api/changes/${changeId}/cancel`, {
         method: "POST",
         headers: { "content-type": "application/json", "x-test-user": userId },
@@ -2360,15 +2380,34 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       });
       expect(response.status).toBe(200);
 
-      const responseChange = await response.json() as { status: string; actualEnd: string | null; cancellationReason: string };
+      const responseChange = await response.json() as {
+        status: string;
+        actualEnd: string | null;
+        cancellationReason: string;
+        cancelledAt: string;
+      };
       const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
 
       expect(responseChange.status).toBe("cancelled");
       expect(responseChange.actualEnd).toBeNull();
+      expect(responseChange.cancelledAt).toBeTruthy();
       expect(responseChange.cancellationReason).toBe("The maintenance window is no longer available.");
       expect(savedChange.status).toBe("cancelled");
       expect(savedChange.actualEnd).toBeNull();
+      expect(savedChange.cancelledAt).toBeInstanceOf(Date);
+      expect(new Date(responseChange.cancelledAt).getTime()).toBe(savedChange.cancelledAt!.getTime());
       expect(savedChange.cancellationReason).toBe("The maintenance window is no longer available.");
+
+      const reportResponse = await fetch(
+        `${baseUrl}/api/reports/changes?page=1&pageSize=100&cursorPaging=true&exportChangeIds=${changeId}`,
+        { headers: { "x-test-user": userId } },
+      );
+      expect(reportResponse.status).toBe(200);
+      const report = await reportResponse.json() as { changes: Array<{ actualEnd: string | null; cancelledAt: string | null }> };
+      expect(report.changes[0]).toMatchObject({
+        actualEnd: null,
+        cancelledAt: responseChange.cancelledAt,
+      });
     } finally {
       await db.delete(changes).where(eq(changes.id, changeId));
       await db.delete(users).where(eq(users.id, userId));
@@ -2402,6 +2441,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       expect(savedChange.status).toBe("approved");
       expect(savedChange.cancellationReason).toBeNull();
       expect(savedChange.actualEnd).toBeNull();
+      expect(savedChange.cancelledAt).toBeNull();
     } finally {
       await db.delete(changes).where(eq(changes.id, changeId));
       await db.delete(users).where(eq(users.id, userId));
@@ -2551,21 +2591,30 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         allowAction[firstAction]();
         const firstResponse = await requests[firstAction];
         expect(firstResponse.status).toBe(200);
-        const firstBody = await firstResponse.json() as { status: string; actualEnd: string | null };
+        const firstBody = await firstResponse.json() as {
+          status: string;
+          actualEnd: string | null;
+          cancelledAt: string | null;
+        };
         await committedPromises[firstAction];
 
         const [afterFirstCommit] = await db.select().from(changes).where(eq(changes.id, changeId));
         if (firstAction === "complete") {
           expect(firstBody.status).toBe("completed");
           expect(firstBody.actualEnd).toBeTruthy();
+          expect(firstBody.cancelledAt).toBeNull();
           expect(afterFirstCommit.status).toBe("completed");
           expect(afterFirstCommit.actualEnd).toBeInstanceOf(Date);
+          expect(afterFirstCommit.cancelledAt).toBeNull();
           expect(new Date(firstBody.actualEnd!).getTime()).toBe(afterFirstCommit.actualEnd!.getTime());
         } else {
           expect(firstBody.status).toBe("cancelled");
           expect(firstBody.actualEnd).toBeNull();
+          expect(firstBody.cancelledAt).toBeTruthy();
           expect(afterFirstCommit.status).toBe("cancelled");
           expect(afterFirstCommit.actualEnd).toBeNull();
+          expect(afterFirstCommit.cancelledAt).toBeInstanceOf(Date);
+          expect(new Date(firstBody.cancelledAt!).getTime()).toBe(afterFirstCommit.cancelledAt!.getTime());
         }
 
         allowAction[competingAction]();
@@ -2576,6 +2625,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         const [afterBothActions] = await db.select().from(changes).where(eq(changes.id, changeId));
         expect(afterBothActions.status).toBe(afterFirstCommit.status);
         expect(afterBothActions.actualEnd?.getTime() ?? null).toBe(afterFirstCommit.actualEnd?.getTime() ?? null);
+        expect(afterBothActions.cancelledAt?.getTime() ?? null).toBe(afterFirstCommit.cancelledAt?.getTime() ?? null);
       } finally {
         allowAction.complete();
         allowAction.cancel();

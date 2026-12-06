@@ -17,6 +17,8 @@ export const CHANGE_REPORT_EXPORT_FIELD_KEYS = [
   "supersededCabDecisions",
   "scheduledStart",
   "scheduledEnd",
+  "actualEnd",
+  "cancelledAt",
   "createdAt",
 ] as const;
 

@@ -20,7 +20,7 @@ export const changeReportExportRequestSchema = z.object({
       return false;
     }
   }, "Invalid time zone"),
-  fieldKeys: z.array(z.enum(CHANGE_REPORT_EXPORT_FIELD_KEYS)).min(1).max(16)
+  fieldKeys: z.array(z.enum(CHANGE_REPORT_EXPORT_FIELD_KEYS)).min(1).max(CHANGE_REPORT_EXPORT_FIELD_KEYS.length)
     .refine(keys => new Set(keys).size === keys.length, "Export fields must be unique"),
   filters: z.object({
     search: z.string().trim().max(500),
@@ -51,6 +51,8 @@ const fields: Record<ChangeReportExportFieldKey, { label: string; width: number 
   supersededCabDecisions: { label: "Replaced CAB Decisions", width: 42 },
   scheduledStart: { label: "Scheduled Start", width: 16 },
   scheduledEnd: { label: "Scheduled End", width: 16 },
+  actualEnd: { label: "Actual End", width: 16 },
+  cancelledAt: { label: "Cancelled At", width: 16 },
   createdAt: { label: "Created", width: 14 },
 };
 
@@ -167,6 +169,8 @@ export function getChangeReportExportValue(
       : "None";
     case "scheduledStart": return change.scheduledStart ? formatDateInTimeZone(change.scheduledStart, timeZone) : "N/A";
     case "scheduledEnd": return change.scheduledEnd ? formatDateInTimeZone(change.scheduledEnd, timeZone) : "N/A";
+    case "actualEnd": return change.actualEnd ? formatDateInTimeZone(change.actualEnd, timeZone) : "N/A";
+    case "cancelledAt": return change.cancelledAt ? formatDateInTimeZone(change.cancelledAt, timeZone) : "N/A";
     case "createdAt": return change.createdAt ? formatDateInTimeZone(change.createdAt, timeZone) : "N/A";
   }
 }

@@ -394,6 +394,8 @@ describe("change report page", () => {
     render(<QueryClientProvider client={queryClient}><ChangesReport /></QueryClientProvider>);
 
     expect(await screen.findByText("Mixed CAB decisions")).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Actual End" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Cancelled At" })).toBeTruthy();
     expect(summaryValue("Total")).toBe("51");
     expect(summaryValue("Draft")).toBe("1");
     expect(screen.getByText("1✓")).toBeTruthy();
@@ -950,11 +952,13 @@ describe("change report page", () => {
 
     const expectedKeys = [
       "changeNumber", "type", "title", "status", "risk", "requestedBy",
-      "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions", "createdAt", "approvals",
+      "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions",
+      "actualEnd", "cancelledAt", "createdAt", "approvals",
     ];
     const expectedLabels = [
       "Change #", "Type", "Title", "Status", "Risk", "Requested By",
-      "Affected Services", "Affected Assets", "CAB Review Resets", "Replaced CAB Decisions", "Created", "Approvals",
+      "Affected Services", "Affected Assets", "CAB Review Resets", "Replaced CAB Decisions",
+      "Actual End", "Cancelled At", "Created", "Approvals",
     ];
     await user.click(screen.getByRole("button", { name: exportType }));
 
@@ -973,6 +977,8 @@ describe("change report page", () => {
         requestedBy: "N/A",
         affectedServices: "None",
         affectedAssets: "None",
+        actualEnd: "N/A",
+        cancelledAt: "N/A",
         createdAt: formatDate(history[8].createdAt),
         approvals: "None",
         cabReviewResets: "None",
@@ -986,7 +992,7 @@ describe("change report page", () => {
       expect(vi.mocked(exportToPDF).mock.calls[0][1]).toEqual(expectedLabels);
       expect(vi.mocked(exportToPDF).mock.calls[0][0][0]).toEqual([
         "CHG-9", "normal", "Report change 9", "requested", "low", "N/A",
-        "None", "None", "None", "None", formatDate(history[8].createdAt), "None",
+        "None", "None", "None", "None", "N/A", "N/A", formatDate(history[8].createdAt), "None",
       ]);
     } else {
       await waitFor(() => expect(printMock).toHaveBeenCalledOnce());
@@ -995,7 +1001,7 @@ describe("change report page", () => {
       expect(within(table).getAllByRole("columnheader").map(header => header.textContent)).toEqual(expectedLabels);
       expect(within(table).getAllByRole("cell").slice(0, expectedLabels.length).map(cell => cell.textContent)).toEqual([
         "CHG-9", "normal", "Report change 9", "requested", "low", "N/A",
-        "None", "None", "None", "None", formatDate(history[8].createdAt), "None",
+        "None", "None", "None", "None", "N/A", "N/A", formatDate(history[8].createdAt), "None",
       ]);
     }
   });
@@ -1082,7 +1088,8 @@ describe("change report page", () => {
     await waitFor(() => expect(window.localStorage.getItem("change-report-export-fields:viewer-1")).toBe(
       JSON.stringify([
         "changeNumber", "type", "title", "status", "risk", "requestedBy",
-        "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions", "createdAt", "approvals",
+        "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions",
+        "actualEnd", "cancelledAt", "createdAt", "approvals",
       ]),
     ));
     firstViewer.unmount();
@@ -1108,7 +1115,8 @@ describe("change report page", () => {
     await waitFor(() => expect(exportToExcel).toHaveBeenCalledOnce());
     expect(vi.mocked(exportToExcel).mock.calls[0][1].map(column => column.key)).toEqual([
       "changeNumber", "type", "title", "status", "risk", "requestedBy",
-      "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions", "createdAt", "approvals",
+      "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions",
+      "actualEnd", "cancelledAt", "createdAt", "approvals",
     ]);
     returningViewer.unmount();
   });

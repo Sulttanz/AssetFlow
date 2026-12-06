@@ -98,7 +98,12 @@ beforeEach(() => {
       const payload = JSON.parse(String(options.body ?? "{}")) as { reason: string };
       const page = queryClient.getQueryData<{ changes: ReturnType<typeof change>[]; total: number }>(["/api/changes", 1, "", "all", "all"]);
       const current = page?.changes.find(row => row.id === "change-1");
-      const updated = { ...current, status: "cancelled", cancellationReason: payload.reason };
+      const updated = {
+        ...current,
+        status: "cancelled",
+        cancellationReason: payload.reason,
+        cancelledAt: "2026-12-06T12:34:00.000Z",
+      };
       if (page) {
         queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], {
           ...page,
@@ -607,6 +612,7 @@ describe("change detail CAB approvals", () => {
 
   it("requires a cancellation reason, submits it, and shows it in the record timeline", async () => {
     auth.isChangeManager = true;
+    const cancelledAt = "2026-12-06T12:34:00.000Z";
     const activeChange = { ...change([]), status: "in_progress", cabRequired: false };
     queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], {
       changes: [activeChange],
@@ -634,11 +640,16 @@ describe("change detail CAB approvals", () => {
       );
     });
     expect(await screen.findByText("The approved maintenance window changed.")).toBeTruthy();
+    expect(screen.getByText("Cancelled At")).toBeTruthy();
+    expect(screen.getByText(appFormatDateTime(cancelledAt))).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: "Timeline" }));
     const timeline = screen.getByRole("tabpanel", { name: "Timeline" });
     expect(within(timeline).getByText("Cancelled")).toBeTruthy();
     expect(within(timeline).getByText("Reason: The approved maintenance window changed.")).toBeTruthy();
+    expect(within(timeline).getByText((_, element) =>
+      element?.tagName === "P" && element.textContent?.includes(appFormatDateTime(cancelledAt)) === true,
+    )).toBeTruthy();
   });
 
   it("shows deployment stage starts and completions or failures in chronological order as read-only events", async () => {

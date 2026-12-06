@@ -131,6 +131,8 @@ describe("change report page projection", () => {
       }],
       scheduledStart: new Date("2026-10-05T10:00:00.000Z"),
       scheduledEnd: new Date("2026-10-05T11:00:00.000Z"),
+      actualEnd: null,
+      cancelledAt: null,
       createdAt: new Date("2026-10-01T10:00:00.000Z"),
       requestedByLabel: "Requesting User",
       assignedToLabel: "Assigned User",
@@ -249,7 +251,7 @@ describe("change report page projection", () => {
     expect(pageQuery?.joins).toHaveLength(2);
     expect(pageQuery?.keys).toEqual([
       "id", "changeNumber", "title", "type", "status", "priority", "risk",
-      "cabEscalationHistory", "scheduledStart", "scheduledEnd", "createdAt", "requestedByLabel", "assignedToLabel",
+      "cabEscalationHistory", "scheduledStart", "scheduledEnd", "actualEnd", "cancelledAt", "createdAt", "requestedByLabel", "assignedToLabel",
     ]);
     expect(pageQuery?.keys).not.toContain("description");
     expect(dialect.sqlToQuery(

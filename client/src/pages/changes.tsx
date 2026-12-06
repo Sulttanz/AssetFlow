@@ -95,6 +95,7 @@ interface ChangeWithDetails {
   rollbackPlan: string | null; implementationPlan: string | null; testPlan: string | null;
   scheduledStart: string | null; scheduledEnd: string | null;
   actualStart: string | null; actualEnd: string | null; cancellationReason?: string | null;
+  cancelledAt?: string | null;
   hasLateCabDecision?: boolean;
   lateCabFollowUps?: LateCabFollowUp[];
   assignedAt: string | null; submittedAt: string | null; approvedAt: string | null;
@@ -671,7 +672,7 @@ function ChangeTimeline({ change }: { change: ChangeWithDetails }) {
     { label: "Completed", ts: change.actualEnd, color: "bg-emerald-500", icon: CheckCheck },
     ...(change.status === "cancelled" ? [{
       label: "Cancelled",
-      ts: null,
+      ts: change.cancelledAt ?? null,
       color: "bg-gray-500",
       icon: Ban,
       comment: change.cancellationReason?.trim()
@@ -1697,6 +1698,7 @@ export default function Changes() {
                 <div><p className="text-xs font-medium text-muted-foreground uppercase mb-1">Scheduled End</p><p className="text-sm flex items-center gap-1"><Calendar className="h-3.5 w-3.5 text-muted-foreground" />{currentChange?.scheduledEnd ? appFormatDate(currentChange.scheduledEnd) : "—"}</p></div>
                 <div><p className="text-xs font-medium text-muted-foreground uppercase mb-1">Actual Start</p><p className="text-sm flex items-center gap-1"><Play className="h-3.5 w-3.5 text-muted-foreground" />{currentChange?.actualStart ? appFormatDateTime(currentChange.actualStart) : "—"}</p></div>
                 <div><p className="text-xs font-medium text-muted-foreground uppercase mb-1">Actual End</p><p className="text-sm flex items-center gap-1"><Square className="h-3.5 w-3.5 text-muted-foreground" />{currentChange?.actualEnd ? appFormatDateTime(currentChange.actualEnd) : "—"}</p></div>
+                <div><p className="text-xs font-medium text-muted-foreground uppercase mb-1">Cancelled At</p><p className="text-sm flex items-center gap-1"><Ban className="h-3.5 w-3.5 text-muted-foreground" />{currentChange?.cancelledAt ? appFormatDateTime(currentChange.cancelledAt) : "—"}</p></div>
               </div>
               {/* CAB Info */}
               {currentChange?.cabRequired && (

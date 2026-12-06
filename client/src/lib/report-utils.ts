@@ -21,6 +21,8 @@ export const CHANGE_REPORT_EXPORT_FIELDS = [
   { key: "supersededCabDecisions", label: "Replaced CAB Decisions", width: 42 },
   { key: "scheduledStart", label: "Scheduled Start", width: 16 },
   { key: "scheduledEnd", label: "Scheduled End", width: 16 },
+  { key: "actualEnd", label: "Actual End", width: 16 },
+  { key: "cancelledAt", label: "Cancelled At", width: 16 },
   { key: "createdAt", label: "Created", width: 14 },
 ] as const satisfies readonly { key: ChangeReportExportFieldKey; label: string; width: number }[];
 
@@ -43,15 +45,15 @@ export interface ChangeReportFilters {
 export const CHANGE_REPORT_EXPORT_PRESETS: Record<string, ChangeReportExportFieldKey[]> = {
   Excel: [
     "changeNumber", "title", "type", "status", "priority", "risk", "requestedBy",
-    "assignedTo", "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions", "scheduledStart", "scheduledEnd", "createdAt",
+    "assignedTo", "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions", "scheduledStart", "scheduledEnd", "actualEnd", "cancelledAt", "createdAt",
   ],
   PDF: [
     "changeNumber", "title", "type", "status", "risk", "requestedBy",
-    "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions", "createdAt",
+    "affectedServices", "affectedAssets", "cabReviewResets", "supersededCabDecisions", "actualEnd", "cancelledAt", "createdAt",
   ],
   Print: [
     "changeNumber", "title", "type", "status", "priority", "risk", "affectedServices",
-    "affectedAssets", "approvals", "cabReviewResets", "supersededCabDecisions", "requestedBy", "scheduledStart", "createdAt",
+    "affectedAssets", "approvals", "cabReviewResets", "supersededCabDecisions", "requestedBy", "scheduledStart", "actualEnd", "cancelledAt", "createdAt",
   ],
 };
 
@@ -208,6 +210,8 @@ const CHANGE_REPORT_PDF_COLUMN_WIDTHS: Record<ChangeReportExportFieldKey, number
   supersededCabDecisions: 78,
   scheduledStart: 30,
   scheduledEnd: 30,
+  actualEnd: 30,
+  cancelledAt: 30,
   createdAt: 27,
 };
 const CHANGE_REPORT_PDF_PAGE_WIDTHS = {
@@ -280,6 +284,8 @@ export function getChangeReportExportValue(
       : "None";
     case "scheduledStart": return change.scheduledStart ? formatDate(change.scheduledStart) : "N/A";
     case "scheduledEnd": return change.scheduledEnd ? formatDate(change.scheduledEnd) : "N/A";
+    case "actualEnd": return change.actualEnd ? formatDate(change.actualEnd) : "N/A";
+    case "cancelledAt": return change.cancelledAt ? formatDate(change.cancelledAt) : "N/A";
     case "createdAt": return change.createdAt ? formatDate(change.createdAt) : "N/A";
   }
 }

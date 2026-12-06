@@ -264,6 +264,7 @@ export const changes = pgTable("changes", {
   actualStart: timestamp("actual_start"),
   actualEnd: timestamp("actual_end"),
   cancellationReason: text("cancellation_reason"),
+  cancelledAt: timestamp("cancelled_at"),
   assignedAt: timestamp("assigned_at"),
   submittedAt: timestamp("submitted_at"),
   approvedAt: timestamp("approved_at"),
@@ -3809,6 +3810,8 @@ export type ChangeReportRow = Pick<
   "id" | "changeNumber" | "title" | "type" | "status" | "priority" | "risk" |
   "scheduledStart" | "scheduledEnd" | "createdAt"
 > & {
+  actualEnd?: Change["actualEnd"];
+  cancelledAt?: Change["cancelledAt"];
   cabEscalationHistory?: Change["cabEscalationHistory"];
   requestedByLabel: string | null;
   assignedToLabel: string | null;
