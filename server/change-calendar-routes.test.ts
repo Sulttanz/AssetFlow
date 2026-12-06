@@ -457,7 +457,30 @@ describe("change calendar routes", () => {
     expect(new Set(state.notifications.map(row => row.relatedId))).toEqual(new Set(["approved-change", "active-change"]));
     expect(state.notifications.every(row => row.type === "change_blackout")).toBe(true);
     expect(state.notifications.some(row => String(row.message).includes("20-12-2026–20-12-2026; blackout 20-12-2026–22-12-2026"))).toBe(true);
+    expect(state.notifications.every(row => String(row.message).includes("; reason: Quarter-end close"))).toBe(true);
     expect(state.notifications.some(row => row.relatedId === "submitted-change")).toBe(false);
+  });
+
+  it("keeps blackout alerts concise when no reason is provided", async () => {
+    state.managerRecipients = ["manager"];
+    state.plannedChanges = [{
+      id: "approved-change", changeNumber: "CHG-APPROVED", title: "Database release",
+      status: "approved", risk: "high",
+      scheduledStart: new Date("2026-12-20T08:00:00.000Z"),
+      scheduledEnd: new Date("2026-12-20T09:00:00.000Z"),
+    }];
+
+    const response = await request("POST", "/api/change-blackouts", {
+      title: "Release freeze",
+      startDate: "2026-12-20",
+      endDate: "2026-12-22",
+    });
+
+    expect(response.status).toBe(201);
+    expect(state.notifications).toHaveLength(1);
+    expect(state.notifications[0].message).toBe(
+      'CHG-APPROVED — Database release is affected by "Release freeze" (20-12-2026–20-12-2026; blackout 20-12-2026–22-12-2026).',
+    );
   });
 
   it("alerts only newly covered changes when an existing blackout expands", async () => {
@@ -507,6 +530,7 @@ describe("change calendar routes", () => {
     });
     expect(state.notifications[0].message).toContain("CHG-NEW — Newly affected");
     expect(state.notifications[0].message).toContain("Extended freeze");
+    expect(state.notifications[0].message).toContain("; reason: Release control");
 
     await request("PUT", "/api/change-blackouts/blackout-1", expandedPeriod);
     expect(state.notifications).toHaveLength(1);

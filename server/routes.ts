@@ -12977,7 +12977,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
   async function notifyManagersOfNewBlackoutOverlaps(
     transaction: any,
-    blackout: { id: string; title: string; startDate: string; endDate: string },
+    blackout: { id: string; title: string; reason?: string | null; startDate: string; endDate: string },
     previouslyCoveredPeriod?: { startDate: string; endDate: string },
   ) {
     const startBoundary = new Date(`${blackout.startDate}T00:00:00.000Z`);
@@ -13035,7 +13035,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         type: "change_blackout",
         severity: change.risk === "critical" || change.risk === "high" ? "high" : "medium",
         title: `Blackout affects ${change.changeNumber}`,
-        message: `${change.changeNumber} — ${change.title} is affected by "${blackout.title}" (${formatDateDisplay(change.overlapStartDate)}–${formatDateDisplay(change.overlapEndDate)}; blackout ${formatDateDisplay(blackout.startDate)}–${formatDateDisplay(blackout.endDate)}).`,
+        message: `${change.changeNumber} — ${change.title} is affected by "${blackout.title}" (${formatDateDisplay(change.overlapStartDate)}–${formatDateDisplay(change.overlapEndDate)}; blackout ${formatDateDisplay(blackout.startDate)}–${formatDateDisplay(blackout.endDate)}${blackout.reason ? `; reason: ${blackout.reason}` : ""}).`,
         link: `/changes?approval=${encodeURIComponent(change.id)}`,
         relatedType: "change",
         relatedId: change.id,
