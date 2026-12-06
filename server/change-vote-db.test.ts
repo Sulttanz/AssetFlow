@@ -6055,6 +6055,217 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     15_000,
   );
 
+  it("cancels votes on multiple changes when account deletion locks the approver first", async () => {
+    const approverId = randomUUID();
+    const changeIds = [randomUUID(), randomUUID()];
+    const approvalIds = changeIds.map(() => randomUUID());
+    const decisions = ["approved", "rejected"] as const;
+    await db.insert(users).values({
+      id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+      password: "test-only", firstName: "CAB", lastName: "Approver",
+    });
+    await db.insert(changes).values(changeIds.map((id, index) => ({
+      id, changeNumber: `TEST-${id}`, title: `Deletion-first CAB vote ${index + 1}`,
+      status: "submitted", cabRequired: true,
+    })));
+    await db.insert(changeApprovals).values(changeIds.map((changeId, index) => ({
+      id: approvalIds[index], changeId, approverId, originalApproverId: approverId,
+      approverLabel: "CAB Approver", decision: "pending",
+    })));
+
+    const deletionLockClient = await appPool.connect();
+    let deletion: Promise<boolean> | undefined;
+    const votes: ReturnType<typeof storage.updateChangeApproval>[] = [];
+    let transactionOpen = false;
+    const waitForLockingQueries = async (pattern: string, count: number) => {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const result = await appPool.query<{ waiting: number }>(`
+          SELECT count(*)::int AS waiting
+          FROM pg_stat_activity
+          WHERE wait_event_type = 'Lock'
+            AND state = 'active'
+            AND query ILIKE $1
+        `, [pattern]);
+        if (result.rows[0]?.waiting >= count) return true;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return false;
+    };
+    try {
+      await deletionLockClient.query("BEGIN");
+      transactionOpen = true;
+      await deletionLockClient.query('SELECT "id" FROM "users" WHERE "id" = $1 FOR UPDATE', [approverId]);
+
+      deletion = storage.deleteUser(approverId);
+      expect(await waitForLockingQueries('%delete from "users"%', 1)).toBe(true);
+      for (let index = 0; index < changeIds.length; index += 1) {
+        votes.push(storage.updateChangeApproval(changeIds[index], approvalIds[index], decisions[index]));
+      }
+      expect(await waitForLockingQueries('%users%for update%', changeIds.length)).toBe(true);
+
+      await deletionLockClient.query("COMMIT");
+      transactionOpen = false;
+      await expect(deletion).resolves.toBe(true);
+      await expect(Promise.all(votes)).resolves.toEqual([undefined, undefined]);
+
+      expect(await db.select().from(users).where(eq(users.id, approverId))).toEqual([]);
+      const savedApprovals = await db.select().from(changeApprovals)
+        .where(inArray(changeApprovals.id, approvalIds));
+      for (let index = 0; index < approvalIds.length; index += 1) {
+        expect(savedApprovals.find(row => row.id === approvalIds[index])).toMatchObject({
+          approverId: null, originalApproverId: approverId, decision: "pending", removedAt: null,
+          decidedAt: null,
+        });
+      }
+      const savedChanges = await db.select().from(changes).where(inArray(changes.id, changeIds));
+      for (const change of savedChanges) {
+        expect(change).toMatchObject({ status: "submitted", approvedAt: null });
+      }
+    } catch (error) {
+      if (transactionOpen) {
+        await deletionLockClient.query("ROLLBACK");
+        transactionOpen = false;
+      }
+      await Promise.allSettled([
+        ...(deletion ? [deletion] : []),
+        ...votes,
+      ]);
+      throw error;
+    } finally {
+      deletionLockClient.release();
+      await db.delete(changes).where(inArray(changes.id, changeIds));
+      await db.delete(users).where(eq(users.id, approverId));
+    }
+  }, 15_000);
+
+  it("preserves votes on multiple changes when both votes lock the account before deletion", async () => {
+    const approverId = randomUUID();
+    const changeIds = [randomUUID(), randomUUID()];
+    const approvalIds = changeIds.map(() => randomUUID());
+    const decisions = ["approved", "rejected"] as const;
+    const triggerName = `hold_multi_cab_vote_${randomUUID().replaceAll("-", "")}`;
+    const functionName = `${triggerName}_fn`;
+    const advisoryKeys = changeIds.map(() =>
+      BigInt(`0x${randomUUID().replaceAll("-", "").slice(0, 15)}`).toString(),
+    );
+    await db.insert(users).values({
+      id: approverId, username: `approver-${approverId}`, email: `${approverId}@example.invalid`,
+      password: "test-only", firstName: "CAB", lastName: "Approver",
+    });
+    await db.insert(changes).values(changeIds.map((id, index) => ({
+      id, changeNumber: `TEST-${id}`, title: `Vote-first CAB change ${index + 1}`,
+      status: "submitted", cabRequired: true,
+    })));
+    await db.insert(changeApprovals).values(changeIds.map((changeId, index) => ({
+      id: approvalIds[index], changeId, approverId, originalApproverId: approverId,
+      approverLabel: "CAB Approver", decision: "pending",
+    })));
+
+    const advisoryLockClient = await appPool.connect();
+    const advisoryLocksHeld = [false, false];
+    let triggerCreated = false;
+    let functionCreated = false;
+    let firstVote: ReturnType<typeof storage.updateChangeApproval> | undefined;
+    let secondVote: ReturnType<typeof storage.updateChangeApproval> | undefined;
+    let deletion: Promise<boolean> | undefined;
+    const waitForLockingQuery = async (pattern: string) => {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const result = await appPool.query<{ waiting: boolean }>(`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+              AND state = 'active'
+              AND query ILIKE $1
+          ) AS waiting
+        `, [pattern]);
+        if (result.rows[0]?.waiting) return true;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return false;
+    };
+    try {
+      await setupPool.query(`
+        CREATE FUNCTION "${schema}"."${functionName}"() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.id = '${changeIds[0]}' THEN
+            PERFORM pg_advisory_xact_lock(${advisoryKeys[0]}::bigint);
+          ELSIF NEW.id = '${changeIds[1]}' THEN
+            PERFORM pg_advisory_xact_lock(${advisoryKeys[1]}::bigint);
+          END IF;
+          RETURN NEW;
+        END
+        $$
+      `);
+      functionCreated = true;
+      await setupPool.query(`
+        CREATE TRIGGER "${triggerName}"
+        BEFORE UPDATE OF status ON "${schema}".changes
+        FOR EACH ROW EXECUTE FUNCTION "${schema}"."${functionName}"()
+      `);
+      triggerCreated = true;
+
+      for (let index = 0; index < advisoryKeys.length; index += 1) {
+        await advisoryLockClient.query("SELECT pg_advisory_lock($1::bigint)", [advisoryKeys[index]]);
+        advisoryLocksHeld[index] = true;
+      }
+
+      firstVote = storage.updateChangeApproval(changeIds[0], approvalIds[0], decisions[0]);
+      expect(await waitForLockingQuery("%update%changes%")).toBe(true);
+      secondVote = storage.updateChangeApproval(changeIds[1], approvalIds[1], decisions[1]);
+      expect(await waitForLockingQuery("%users%for update%")).toBe(true);
+      deletion = storage.deleteUser(approverId);
+      expect(await waitForLockingQuery('%delete from "users"%')).toBe(true);
+
+      await advisoryLockClient.query("SELECT pg_advisory_unlock($1::bigint)", [advisoryKeys[0]]);
+      advisoryLocksHeld[0] = false;
+      await expect(firstVote).resolves.toMatchObject({ decision: decisions[0], approverId });
+      expect(await waitForLockingQuery("%update%changes%")).toBe(true);
+
+      await advisoryLockClient.query("SELECT pg_advisory_unlock($1::bigint)", [advisoryKeys[1]]);
+      advisoryLocksHeld[1] = false;
+      await expect(secondVote).resolves.toMatchObject({ decision: decisions[1], approverId });
+      await expect(deletion).resolves.toBe(true);
+
+      expect(await db.select().from(users).where(eq(users.id, approverId))).toEqual([]);
+      const savedApprovals = await db.select().from(changeApprovals)
+        .where(inArray(changeApprovals.id, approvalIds));
+      const savedChanges = await db.select().from(changes).where(inArray(changes.id, changeIds));
+      for (let index = 0; index < approvalIds.length; index += 1) {
+        const approval = savedApprovals.find(row => row.id === approvalIds[index]);
+        expect(approval).toMatchObject({
+          approverId: null, originalApproverId: approverId, decision: decisions[index], removedAt: null,
+        });
+        expect(approval?.decidedAt).toBeInstanceOf(Date);
+        const change = savedChanges.find(row => row.id === changeIds[index]);
+        expect(change?.status).toBe(decisions[index]);
+        expect(change?.approvedAt instanceof Date).toBe(decisions[index] === "approved");
+      }
+    } finally {
+      for (let index = 0; index < advisoryKeys.length; index += 1) {
+        if (advisoryLocksHeld[index]) {
+          await advisoryLockClient.query("SELECT pg_advisory_unlock($1::bigint)", [advisoryKeys[index]]);
+        }
+      }
+      await Promise.allSettled([
+        ...(firstVote ? [firstVote] : []),
+        ...(secondVote ? [secondVote] : []),
+        ...(deletion ? [deletion] : []),
+      ]);
+      advisoryLockClient.release();
+      if (triggerCreated) {
+        await setupPool.query(`DROP TRIGGER IF EXISTS "${triggerName}" ON "${schema}".changes`);
+      }
+      if (functionCreated) {
+        await setupPool.query(`DROP FUNCTION IF EXISTS "${schema}"."${functionName}"()`);
+      }
+      await db.delete(changes).where(inArray(changes.id, changeIds));
+      await db.delete(users).where(eq(users.id, approverId));
+    }
+  }, 20_000);
+
   it("blocks votes on every active change when deactivation holds the approver row lock", async () => {
     const managerId = randomUUID();
     const approverId = randomUUID();
