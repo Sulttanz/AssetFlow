@@ -2528,6 +2528,46 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it.each([
+    { status: "cancelled", actualEnd: null },
+    { status: "failed", actualEnd: new Date("2026-10-03T10:00:00.000Z") },
+  ] as const)(
+    "rejects completion of a $status change without changing its saved status or finish time",
+    async ({ status, actualEnd }) => {
+      const userId = randomUUID();
+      const changeId = randomUUID();
+      const forgedActualEnd = new Date("2099-12-31T23:59:59.000Z");
+      await db.insert(users).values({
+        id: userId, username: `manager-${userId}`, email: `${userId}@example.invalid`,
+        password: "test-only", firstName: "Change", lastName: "Manager",
+      });
+      await db.insert(changes).values({
+        id: changeId, changeNumber: `TEST-${changeId}`, title: `Terminal ${status} change`,
+        type: "standard", status, risk: "low", actualEnd,
+      });
+
+      try {
+        const response = await fetch(`${baseUrl}/api/changes/${changeId}/complete`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-test-user": userId },
+          body: JSON.stringify({ actualEnd: forgedActualEnd.toISOString() }),
+        });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({
+          message: "Change must be in progress to complete",
+        });
+
+        const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+        expect(savedChange.status).toBe(status);
+        expect(savedChange.actualEnd).toEqual(actualEnd);
+        expect(savedChange.actualEnd?.getTime()).not.toBe(forgedActualEnd.getTime());
+      } finally {
+        await db.delete(changes).where(eq(changes.id, changeId));
+        await db.delete(users).where(eq(users.id, userId));
+      }
+    },
+  );
+
   it("keeps actualEnd unchanged when concurrent manual completions race", async () => {
     const managerId = randomUUID();
     const changeId = randomUUID();
