@@ -989,6 +989,72 @@ describe("change detail CAB approvals", () => {
     expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
   });
 
+  async function verifyAssigneeRecoveryFor(path: "assignment" | "edit") {
+    auth.isAdmin = true;
+    const cachedUsers = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    const freshUsers = [
+      cachedUsers[0],
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: false },
+      { id: "fresh-reviewer", username: "fresh", firstName: "Fresh", lastName: "Reviewer", isActive: true },
+      { id: "disabled-reviewer", username: "disabled", firstName: "Disabled", lastName: "Reviewer", isActive: false },
+    ];
+    const { user } = await openApprovals([], [], [], [], cachedUsers, 1, { impactAnalysis });
+    await waitFor(() => expect(queryClient.getQueryState(["/api/users"])?.fetchStatus).toBe("idle"));
+
+    let requestCount = 0;
+    const userListRequests = vi.fn(async () => {
+      requestCount += 1;
+      return requestCount === 1
+        ? { ok: false, status: 503, text: async () => "Temporary user-list failure" }
+        : { ok: true, json: async () => freshUsers };
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/users") return userListRequests();
+      if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) };
+      if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] };
+      if (url === "/api/changes/change-1") return { ok: true, json: async () => queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(["/api/changes", 1, "", "all", "all"])?.changes[0] };
+      return { ok: true, json: async () => [] };
+    }));
+
+    const detailDialog = screen.getByRole("dialog", { name: "CAB review fixture" });
+    if (path === "assignment") {
+      await user.click(within(detailDialog).getByRole("button", { name: "Assign" }));
+    } else {
+      queryClient.setQueryData(["/api/cmdb/change-options"], impactOptions);
+      await user.click(within(detailDialog).getByRole("button", { name: "Edit" }));
+    }
+    const assigneeDialog = screen.getByRole("dialog", {
+      name: path === "assignment" ? "Assign Change" : "Edit Change",
+    });
+    expect(await within(assigneeDialog).findByRole("alert")).toBeTruthy();
+    expect(userListRequests).toHaveBeenCalledTimes(1);
+
+    const assigneePicker = path === "assignment"
+      ? within(assigneeDialog).getAllByRole("combobox")[0]
+      : within(assigneeDialog).getAllByRole("combobox")[4];
+    await user.click(assigneePicker);
+    expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Fresh Reviewer" })).toBeNull();
+    await user.keyboard("{Escape}");
+
+    await user.click(within(assigneeDialog).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(within(assigneeDialog).queryByRole("alert")).toBeNull());
+    expect(userListRequests).toHaveBeenCalledTimes(2);
+    await user.click(assigneePicker);
+    expect(await screen.findByRole("option", { name: "Fresh Reviewer" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Alice" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Disabled Reviewer" })).toBeNull();
+  }
+
+  it.each(["assignment", "edit"] as const)(
+    "restores only currently active assignee choices after retrying a failed %s refresh",
+    verifyAssigneeRecoveryFor,
+  );
+
   it("refreshes account eligibility each time the CAB approver picker opens", async () => {
     auth.isAdmin = true;
     const users = [
