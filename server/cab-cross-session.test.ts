@@ -14,6 +14,7 @@ const store = vi.hoisted(() => ({
   getUserPermissions: vi.fn(),
   getUserRoles: vi.fn(),
   getUser: vi.fn(),
+  updateUser: vi.fn(),
   getAuditLogs: vi.fn(),
   getChanges: vi.fn(),
   getChangesPage: vi.fn(),
@@ -72,6 +73,8 @@ vi.mock("./auth", () => ({
   requirePermission: () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
   requireAnyPermission: () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
   hashPassword: vi.fn(),
+  invalidateUserSessions: vi.fn().mockResolvedValue(undefined),
+  withUserSessionLock: async (_userId: string, operation: () => Promise<unknown>) => operation(),
   cabStreamHasAccess: streamAccess,
 }));
 
@@ -739,6 +742,73 @@ describe("CAB route notifications across signed-in sessions", () => {
     streams.push(stream);
     return stream;
   }
+
+  it("signals manager streams when a pending CAB approver is disabled or re-enabled", async () => {
+    const manager = await login("manager");
+    const approval: Approval = {
+      id: "approval-account-status-change",
+      changeId: change.id,
+      approverId: "reviewer",
+      originalApproverId: "reviewer",
+      decision: "pending",
+      removedAt: null,
+      removedById: null,
+      decidedAt: null,
+    };
+    approvals.push(approval);
+    const assignmentBefore = { ...approval };
+    let reviewerAccount = {
+      id: "reviewer",
+      username: "reviewer",
+      email: "reviewer@example.invalid",
+      firstName: "Casey",
+      lastName: "Reviewer",
+      isActive: true,
+    };
+    store.getUser.mockImplementation(async (id: string) =>
+      id === reviewerAccount.id ? { ...reviewerAccount } : undefined,
+    );
+    store.updateUser.mockImplementation(async (_id: string, patch: Partial<typeof reviewerAccount>) => {
+      reviewerAccount = { ...reviewerAccount, ...patch };
+      return { ...reviewerAccount };
+    });
+    store.getDisabledCabAlertChanges.mockImplementation(async () => reviewerAccount.isActive ? [] : [{
+      id: change.id,
+      changeNumber: change.changeNumber,
+      title: change.title,
+      type: change.type,
+      approverLabel: "Casey Reviewer",
+      approverAccountStatus: "disabled",
+    }]);
+
+    const stream = await openStream(manager);
+    try {
+      const getBlockedAlerts = async () => {
+        const response = await request("/api/alerts", manager);
+        expect(response.status).toBe(200);
+        return (await response.json()).filter((alert: { title: string }) =>
+          alert.title.startsWith("Blocked CAB:"));
+      };
+      expect(await getBlockedAlerts()).toEqual([]);
+
+      const disableResponse = await request("/api/users/reviewer", manager, "PUT", { isActive: false });
+      expect(disableResponse.status).toBe(200);
+      await stream.next();
+      expect(await getBlockedAlerts()).toHaveLength(1);
+      expect(reviewerAccount.isActive).toBe(false);
+
+      const enableResponse = await request("/api/users/reviewer", manager, "PUT", { isActive: true });
+      expect(enableResponse.status).toBe(200);
+      await stream.next();
+      expect(await getBlockedAlerts()).toEqual([]);
+      expect(reviewerAccount.isActive).toBe(true);
+      expect(approvals).toEqual([assignmentBefore]);
+    } finally {
+      stream.abort();
+      await stream.closed;
+    }
+    await vi.waitFor(() => expect(cabLeases).toHaveLength(0));
+  });
 
   it("returns a retryable error when lease admission fails and admits a later request", async () => {
     const cookie = await login("alice");

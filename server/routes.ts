@@ -1515,6 +1515,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!user) {
         return res.status(404).json({ message: "User not found" });
       }
+
+      // CAB blocker alerts derive from the current account status. Broadcast a
+      // data-free change signal so manager tabs refresh promptly; periodic alert
+      // polling remains the fallback if a stream misses it.
+      if (oldUser && oldUser.isActive !== user.isActive) {
+        await publishCabChange();
+      }
       
       // Log audit
       if (oldUser) {
