@@ -1005,6 +1005,96 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("rejects change creation for an explicitly inactive assignee", async () => {
+    const managerId = randomUUID();
+    const assigneeId = randomUUID();
+    const title = `Inactive initial assignee ${randomUUID()}`;
+    await db.insert(users).values([
+      {
+        id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "Change", lastName: "Manager",
+      },
+      {
+        id: assigneeId, username: `inactive-${assigneeId}`, email: `${assigneeId}@example.invalid`,
+        password: "test-only", firstName: "Inactive", lastName: "Assignee", isActive: false,
+      },
+    ]);
+    const permissionsSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    try {
+      const response = await fetch(`${baseUrl}/api/changes`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-user": managerId },
+        body: JSON.stringify({ title, type: "standard", risk: "low", assignedToId: assigneeId }),
+      });
+      expect(response.status).toBe(400);
+      expect(await db.select().from(changes).where(eq(changes.title, title))).toHaveLength(0);
+    } finally {
+      permissionsSpy.mockRestore();
+      await db.delete(changes).where(eq(changes.title, title));
+      await db.delete(users).where(inArray(users.id, [managerId, assigneeId]));
+    }
+  }, 15_000);
+
+  it("rejects change creation when account deactivation commits first", async () => {
+    const assigneeId = randomUUID();
+    const title = `Creation after account deactivation ${randomUUID()}`;
+    await db.insert(users).values({
+      id: assigneeId, username: `assignee-${assigneeId}`, email: `${assigneeId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Assignee", isActive: true,
+    });
+
+    const deactivationClient = await appPool.connect();
+    let createPromise: Promise<Awaited<ReturnType<typeof storage.createChange>>> | undefined;
+    let transactionOpen = false;
+    try {
+      await deactivationClient.query("BEGIN");
+      transactionOpen = true;
+      await deactivationClient.query(
+        'UPDATE "users" SET "is_active" = FALSE WHERE "id" = $1',
+        [assigneeId],
+      );
+      createPromise = storage.createChange({ title, assignedToId: assigneeId });
+
+      const lockWaitDeadline = Date.now() + 5_000;
+      let creationWaitingOnAssignee = false;
+      while (Date.now() < lockWaitDeadline) {
+        const result = await appPool.query<{ waiting: boolean }>(`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+              AND state = 'active'
+              AND query ILIKE '%FOR UPDATE%'
+              AND query ILIKE '%users%'
+          ) AS waiting
+        `);
+        if (result.rows[0]?.waiting) {
+          creationWaitingOnAssignee = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(creationWaitingOnAssignee).toBe(true);
+      await deactivationClient.query("COMMIT");
+      transactionOpen = false;
+
+      await expect(createPromise).rejects.toMatchObject({
+        status: 400,
+        code: "CHANGE_ASSIGNEE_INACTIVE",
+      });
+      const [savedUser] = await db.select().from(users).where(eq(users.id, assigneeId));
+      expect(savedUser.isActive).toBe(false);
+      expect(await db.select().from(changes).where(eq(changes.title, title))).toHaveLength(0);
+    } catch (error) {
+      if (transactionOpen) await deactivationClient.query("ROLLBACK");
+      await createPromise?.catch(() => undefined);
+      throw error;
+    } finally {
+      deactivationClient.release();
+      await db.delete(changes).where(eq(changes.title, title));
+      await db.delete(users).where(eq(users.id, assigneeId));
+    }
+  }, 15_000);
+
   it("preserves captured CAB labels after approver and remover profile changes", async () => {
     const managerId = randomUUID();
     const approverId = randomUUID();

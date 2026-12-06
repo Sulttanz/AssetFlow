@@ -3017,6 +3017,12 @@ export class MemStorage implements IStorage {
     if (options?.syncTargets || options?.initialApproverIds?.length) {
       throw new Error("Transactional change targets and reviewers require database storage");
     }
+    if (change.assignedToId != null && this.users.get(change.assignedToId)?.isActive !== true) {
+      throw Object.assign(new Error("Only explicitly active accounts can be assigned to a change"), {
+        status: 400,
+        code: "CHANGE_ASSIGNEE_INACTIVE",
+      });
+    }
     const id = randomUUID(); const now = new Date();
     const created: Change = {
       ...change, id, changeNumber: `CHG-${String(++this.changeSequence).padStart(6, "0")}`,
@@ -4966,6 +4972,7 @@ export class DatabaseStorage implements IStorage {
   }
   async createChange(change: InsertChange, options?: ChangeSaveOptions): Promise<Change> {
     return db.transaction(async tx => {
+      await requireActiveChangeAssignee(tx, change.assignedToId);
       // Allocate in PostgreSQL even if an untyped internal caller supplies a number.
       const [created] = await tx.insert(changes).values({ ...change, changeNumber: sql`DEFAULT` }).returning();
       await options?.syncTargets?.(tx, created.id);
