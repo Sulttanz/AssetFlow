@@ -120,3 +120,8 @@ isValidation = true
 [postMerge]
 path = "scripts/post-merge.sh"
 timeoutMs = 120000
+
+[userenv]
+
+[userenv.production]
+PUBLIC_APP_URL = "https://sulttanz.replit.app"
