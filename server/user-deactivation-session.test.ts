@@ -92,6 +92,9 @@ vi.mock("./storage", () => ({
     getTickets: vi.fn(async () => []),
     getPendingCabAlertChanges: vi.fn(async () => []),
     getDisabledCabAlertChanges: vi.fn(async () => []),
+    getChange: vi.fn(),
+    getChangeApprovals: vi.fn(),
+    updateChangeApproval: vi.fn(),
     getPermissions: vi.fn(async () => []),
     getRolesWithDetails: vi.fn(async () => []),
     createAuditLog: vi.fn(async (log: Record<string, unknown>) => {
@@ -218,6 +221,7 @@ vi.mock("connect-pg-simple", () => ({
 
 import { comparePasswords, hashPassword, withUserSessionLock } from "./auth";
 import { registerRoutes } from "./routes";
+import { storage } from "./storage";
 
 describe("user deactivation session revocation", () => {
   let server: Server;
@@ -607,6 +611,60 @@ describe("user deactivation session revocation", () => {
       });
       expect(JSON.stringify(authTestState.auditLogs)).not.toContain("private-session-content");
     } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("keeps a pending CAB review usable through the original session after revocation blocks deactivation", async () => {
+    const targetSession = await signIn("target");
+    const adminSession = await signIn("admin");
+    const approval = {
+      id: "pending-review", changeId: "pending-change", approverId: "target",
+      originalApproverId: "target", approverLabel: "Target Approver",
+      decision: "pending", comments: null, decidedAt: null, removedAt: null,
+      reviewVersion: 1, decisionHistory: [],
+    };
+    const before = structuredClone(approval);
+    const permissions = vi.spyOn(storage, "getUserPermissions").mockImplementation(async id =>
+      id === "admin" ? ["system_admin", "user_update", "user_view"] : ["change_approve"],
+    );
+    const getChange = vi.spyOn(storage, "getChange").mockResolvedValue({
+      id: "pending-change", status: "submitted", cabReviewVersion: 1,
+    } as any);
+    const getApprovals = vi.spyOn(storage, "getChangeApprovals").mockImplementation(async () => [approval] as any);
+    const recordVote = vi.spyOn(storage, "updateChangeApproval").mockImplementation(async (_changeId, _id, decision, comments) => {
+      Object.assign(approval, { decision, comments, decidedAt: new Date() });
+      return approval as any;
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    authTestState.sessionDeleteError = new Error("Session revocation unavailable");
+    try {
+      expect((await setAccountActive(adminSession, false)).status).toBe(500);
+      expect(authTestState.users.get("target").isActive).toBe(true);
+      expect(approval).toEqual(before);
+      expect(recordVote).not.toHaveBeenCalled();
+      expect(authTestState.auditLogs.filter(log => log.tableName === "change_approvals")).toEqual([]);
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: targetSession } })).status).toBe(200);
+
+      const voted = await fetch(`${baseUrl}/api/changes/pending-change/approvals/pending-review`, {
+        method: "PUT",
+        headers: { cookie: targetSession, "content-type": "application/json" },
+        body: JSON.stringify({ decision: "approved", comments: "Reviewed after blocked deactivation" }),
+      });
+      expect(voted.status).toBe(200);
+      expect(await voted.json()).toMatchObject({
+        id: approval.id, approverId: "target", decision: "approved",
+        comments: "Reviewed after blocked deactivation",
+      });
+      expect(recordVote).toHaveBeenCalledWith(
+        "pending-change", "pending-review", "approved", "Reviewed after blocked deactivation", 1,
+      );
+      expect(authTestState.auditLogs.filter(log => log.tableName === "change_approvals")).toHaveLength(1);
+    } finally {
+      permissions.mockRestore();
+      getChange.mockRestore();
+      getApprovals.mockRestore();
+      recordVote.mockRestore();
       errorLog.mockRestore();
     }
   });
