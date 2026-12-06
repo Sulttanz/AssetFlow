@@ -362,6 +362,102 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("records manager follow-up for late CAB decisions without changing the vote or change status", async () => {
+    const managerId = randomUUID();
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const lateApprovalId = randomUUID();
+    const onTimeApprovalId = randomUUID();
+    const actualStart = new Date("2026-10-15T12:00:00.000Z");
+    const lateDecisionAt = new Date(actualStart.getTime() + 60_000);
+    await db.insert(users).values([
+      { id: managerId, username: `follow-up-manager-${managerId}`, password: "test-only", firstName: "Casey", lastName: "Manager" },
+      { id: approverId, username: `follow-up-approver-${approverId}`, password: "test-only", firstName: "Riley", lastName: "Approver" },
+    ]);
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-LATE-FOLLOW-UP-${randomUUID()}`,
+      title: "Late CAB decision follow-up",
+      status: "in_progress",
+      actualStart,
+    });
+    await db.insert(changeApprovals).values([
+      {
+        id: lateApprovalId,
+        changeId,
+        approverId,
+        originalApproverId: approverId,
+        approverLabel: "Riley Approver",
+        decision: "approved",
+        decidedAt: lateDecisionAt,
+      },
+      {
+        id: onTimeApprovalId,
+        changeId,
+        approverId,
+        originalApproverId: approverId,
+        approverLabel: "Riley Approver",
+        decision: "rejected",
+        decidedAt: new Date(actualStart.getTime() - 60_000),
+      },
+    ]);
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockImplementation(async userId =>
+      userId === managerId ? ["change_manage"] : [],
+    );
+    const postNote = async (approvalId: string, userId: string, note: string) => {
+      const response = await fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}/follow-ups`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-user": userId },
+        body: JSON.stringify({ note }),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    try {
+      const onTimeResponse = await postNote(onTimeApprovalId, managerId, "Reviewed this decision");
+      expect(onTimeResponse.status).toBe(409);
+      const unauthorizedResponse = await postNote(lateApprovalId, approverId, "Reviewed this decision");
+      expect(unauthorizedResponse.status).toBe(403);
+
+      const before = await storage.getChange(changeId);
+      const saveResponse = await postNote(lateApprovalId, managerId, "Reviewed and retained the approved decision.");
+      expect(saveResponse.status).toBe(201);
+      expect(saveResponse.body).toMatchObject({
+        approvalId: lateApprovalId,
+        approverLabel: "Riley Approver",
+        decision: "approved",
+        managerLabel: "Casey Manager",
+        note: "Reviewed and retained the approved decision.",
+      });
+
+      const after = await storage.getChange(changeId);
+      expect(after).toMatchObject({
+        status: before?.status,
+        actualStart: before?.actualStart,
+        approvals: expect.arrayContaining([
+          expect.objectContaining({ id: lateApprovalId, decision: "approved", decidedAt: lateDecisionAt }),
+        ]),
+      });
+      const detailResponse = await fetch(`${baseUrl}/api/changes/${changeId}`, {
+        headers: { "x-test-user": managerId },
+      });
+      const detail = await detailResponse.json();
+      expect(detailResponse.status).toBe(200);
+      expect(detail.lateCabFollowUps).toEqual([
+        expect.objectContaining({
+          id: saveResponse.body.id,
+          approvalId: lateApprovalId,
+          approverLabel: "Riley Approver",
+          decision: "approved",
+          managerLabel: "Casey Manager",
+          note: "Reviewed and retained the approved decision.",
+        }),
+      ]);
+    } finally {
+      permissionSpy.mockRestore();
+    }
+  });
+
   it("reloads saved targets and keeps relationship exposure identical in review, tracker, risk and report responses", async () => {
     const userId = randomUUID();
     const applicationId = randomUUID();

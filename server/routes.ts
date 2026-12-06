@@ -13466,7 +13466,47 @@ export async function registerRoutes(app: Express): Promise<Server> {
           new Date(approval.decidedAt).getTime() > actualStartTime,
         ),
       }));
-      res.json({ ...ch, approvals, impactAnalysis, linkedProjectTask: linkedProjectTask ?? null, blackoutConflicts });
+      const approvalIds = [...(ch.approvals ?? []), ...(ch.removedApprovals ?? [])].map(approval => approval.id);
+      const followUpAuditRows = approvalIds.length > 0
+        ? await db.select({
+          id: auditLogs.id,
+          recordId: auditLogs.recordId,
+          newValues: auditLogs.newValues,
+          actorName: auditLogs.actorName,
+          timestamp: auditLogs.timestamp,
+        }).from(auditLogs).where(and(
+          eq(auditLogs.tableName, "change_approvals"),
+          eq(auditLogs.action, "CREATE"),
+          inArray(auditLogs.recordId, approvalIds),
+        )).orderBy(desc(auditLogs.timestamp))
+        : [];
+      const lateCabFollowUps = followUpAuditRows.flatMap(row => {
+        try {
+          const payload = JSON.parse(row.newValues ?? "") as Record<string, unknown>;
+          if (
+            payload.kind !== "late_cab_follow_up" ||
+            typeof payload.approvalId !== "string" ||
+            payload.approvalId !== row.recordId ||
+            (payload.decision !== "approved" && payload.decision !== "rejected") ||
+            typeof payload.approverLabel !== "string" ||
+            typeof payload.decidedAt !== "string" ||
+            typeof payload.note !== "string"
+          ) return [];
+          return [{
+            id: row.id,
+            approvalId: payload.approvalId,
+            approverLabel: payload.approverLabel,
+            decision: payload.decision,
+            decidedAt: payload.decidedAt,
+            managerLabel: typeof payload.managerLabel === "string" ? payload.managerLabel : row.actorName || "Change manager",
+            note: payload.note,
+            recordedAt: row.timestamp.toISOString(),
+          }];
+        } catch {
+          return [];
+        }
+      });
+      res.json({ ...ch, approvals, lateCabFollowUps, impactAnalysis, linkedProjectTask: linkedProjectTask ?? null, blackoutConflicts });
     } catch (error) { respondWithApiError(res, error, "Failed to fetch change"); }
   });
 
@@ -13967,6 +14007,79 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.json(approval);
     } catch (error) { respondWithApiError(res, error, "Failed to update approval"); }
+  });
+
+  app.post("/api/changes/:changeId/approvals/:approvalId/follow-ups", requireAuth, requireModule("itsm"), async (req, res) => {
+    try {
+      const userId = (req.user as any).id as string;
+      const permissions = await storage.getUserPermissions(userId);
+      if (!permissions.some(permission => ["system_admin", "change_manage"].includes(permission))) {
+        return res.status(403).json({ message: "Only change managers can record CAB follow-up notes" });
+      }
+
+      const note = typeof req.body?.note === "string" ? req.body.note.trim() : "";
+      if (!note || note.length > 2000) {
+        return res.status(400).json({ message: "Follow-up notes must contain 1 to 2000 characters" });
+      }
+
+      const [change, approval] = await Promise.all([
+        storage.getChange(req.params.changeId),
+        storage.getChangeApprovals(req.params.changeId).then(approvals =>
+          approvals.find(item => item.id === req.params.approvalId),
+        ),
+      ]);
+      if (!change) return res.status(404).json({ message: "Change not found" });
+      if (!approval) return res.status(404).json({ message: "CAB approval not found for this change" });
+      const actualStartTime = change.actualStart ? new Date(change.actualStart).getTime() : null;
+      const decisionTime = approval.decidedAt ? new Date(approval.decidedAt).getTime() : null;
+      if (
+        (approval.decision !== "approved" && approval.decision !== "rejected") ||
+        actualStartTime === null ||
+        decisionTime === null ||
+        decisionTime <= actualStartTime
+      ) {
+        return res.status(409).json({ message: "Follow-up notes are only available for a recorded CAB decision made after implementation started" });
+      }
+
+      const manager = await storage.getUser(userId);
+      const managerLabel = manager
+        ? [manager.firstName, manager.lastName].filter(Boolean).join(" ").trim() || manager.username
+        : "Change manager";
+      const [auditRow] = await db.insert(auditLogs).values({
+        userId,
+        action: "CREATE",
+        tableName: "change_approvals",
+        recordId: approval.id,
+        recordName: `CAB follow-up for ${change.changeNumber}`,
+        newValues: JSON.stringify({
+          kind: "late_cab_follow_up",
+          approvalId: approval.id,
+          approverLabel: approval.approverLabel,
+          decision: approval.decision,
+          decidedAt: new Date(approval.decidedAt!).toISOString(),
+          managerLabel,
+          note,
+        }),
+        timestamp: new Date(),
+        ipAddress: req.ip || null,
+        userAgent: req.get("user-agent") || null,
+      }).returning({
+        id: auditLogs.id,
+        timestamp: auditLogs.timestamp,
+      });
+      return res.status(201).json({
+        id: auditRow.id,
+        approvalId: approval.id,
+        approverLabel: approval.approverLabel,
+        decision: approval.decision,
+        decidedAt: new Date(approval.decidedAt!).toISOString(),
+        managerLabel,
+        note,
+        recordedAt: auditRow.timestamp.toISOString(),
+      });
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to record CAB follow-up");
+    }
   });
 
   // ── Change Post-Implementation Review (PIR) ──────────────────────────────

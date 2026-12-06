@@ -3771,6 +3771,16 @@ export type InsertChangePIR = z.infer<typeof insertChangePIRSchema>;
 
 export type ChangeWithDetails = Change & {
   hasLateCabDecision?: boolean;
+  lateCabFollowUps?: {
+    id: string;
+    approvalId: string;
+    approverLabel: string;
+    decision: "approved" | "rejected";
+    decidedAt: string;
+    managerLabel: string;
+    note: string;
+    recordedAt: string;
+  }[];
   requestedBy?: Pick<User, "id" | "username" | "firstName" | "lastName">;
   assignedTo?: Pick<User, "id" | "username" | "firstName" | "lastName"> & { isActive?: boolean | null };
   department?: Department;

@@ -203,6 +203,53 @@ describe("change list pages", () => {
     expect(screen.queryByText("Late CAB decision")).toBeNull();
   });
 
+  it("lets change managers save a follow-up for a late CAB decision and shows it in history", async () => {
+    auth.isChangeManager = true;
+    const approvalRow = {
+      ...approval("late-vote", "approved"),
+      recordedAfterStart: true,
+    };
+    const row = {
+      ...change([approvalRow]),
+      status: "in_progress",
+      actualStart: "2026-06-01T10:15:00.000Z",
+      lateCabFollowUps: [],
+    };
+    queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], { changes: [row], total: 1 });
+    const savedNote = {
+      id: "follow-up-1",
+      approvalId: "late-vote",
+      approverLabel: "late-vote Reviewer",
+      decision: "approved",
+      decidedAt: "2026-06-02T14:30:00.000Z",
+      managerLabel: "Alice Manager",
+      note: "Reviewed the late approval and recorded the business reason.",
+      recordedAt: "2026-06-03T14:30:00.000Z",
+    } as const;
+    const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (url === "/api/changes/change-1/approvals/late-vote/follow-ups" && options?.method === "POST") {
+        return { ok: true, json: async () => savedNote } as Response;
+      }
+      return baseFetch(url, options);
+    });
+
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
+    await user.click(await screen.findByText("CAB review fixture"));
+    await user.click(screen.getByRole("tab", { name: /Approvals \(/ }));
+
+    const noteField = screen.getByRole("textbox", { name: "Manager follow-up for late CAB decision by late-vote Reviewer" });
+    await user.type(noteField, savedNote.note);
+    await user.click(screen.getByRole("button", { name: "Record follow-up" }));
+
+    expect(await screen.findByText(savedNote.note)).toBeTruthy();
+    expect(screen.getByText(/Alice Manager/)).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "Timeline" }));
+    expect(await screen.findByText("Manager follow-up on late CAB approved for late-vote Reviewer")).toBeTruthy();
+    expect(screen.getByText(/Alice Manager: Reviewed the late approval/)).toBeTruthy();
+  });
+
   it("does not show deleted CAB blocker details to non-managers", async () => {
     const row = change([{
       ...approval("deleted-pending", "pending", null),

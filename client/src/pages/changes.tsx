@@ -48,6 +48,16 @@ interface ChangeApproval {
   approver?: { id: string; username: string; firstName: string | null; lastName: string | null; isActive?: boolean | null };
   removedBy?: { id: string; username: string; firstName: string | null; lastName: string | null };
 }
+interface LateCabFollowUp {
+  id: string;
+  approvalId: string;
+  approverLabel: string;
+  decision: "approved" | "rejected";
+  decidedAt: string;
+  managerLabel: string;
+  note: string;
+  recordedAt: string;
+}
 interface ChangeStage {
   id: string; changeId: string; environment: string; order: number; status: string;
   assignedToId: string | null; dueDate: string | null;
@@ -86,6 +96,7 @@ interface ChangeWithDetails {
   scheduledStart: string | null; scheduledEnd: string | null;
   actualStart: string | null; actualEnd: string | null;
   hasLateCabDecision?: boolean;
+  lateCabFollowUps?: LateCabFollowUp[];
   assignedAt: string | null; submittedAt: string | null; approvedAt: string | null;
   cabRequired: boolean | null; cabScheduledFor: string | null;
   cabReviewVersion?: number;
@@ -603,6 +614,13 @@ function ChangeTimeline({ change }: { change: ChangeWithDetails }) {
         ts: a.removedAt, color: "bg-gray-400", icon: UserCog,
       }] : []),
     ]),
+    ...(change.lateCabFollowUps ?? []).map(followUp => ({
+      label: `Manager follow-up on late CAB ${followUp.decision} for ${followUp.approverLabel}`,
+      ts: followUp.recordedAt,
+      color: "bg-amber-500",
+      icon: UserCog,
+      comment: `${followUp.managerLabel}: ${followUp.note}`,
+    })),
     ...(change.cabEscalationHistory ?? []).map(escalation => ({
       label: `CAB review reset: Review ${escalation.reviewVersion} by ${escalation.actorLabel || (escalation.actorId ? `account ${escalation.actorId}` : "actor not recorded")}`,
       ts: escalation.escalatedAt,
@@ -738,6 +756,7 @@ export default function Changes() {
   const [filterStatus, setFilterStatus] = useState("all");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selectedChange, setSelectedChange] = useState<ChangeWithDetails | null>(null);
+  const [lateFollowUpDrafts, setLateFollowUpDrafts] = useState<Record<string, string>>({});
   const [alertLinkUnavailable, setAlertLinkUnavailable] = useState(false);
   const [detailTab, setDetailTab] = useState("details");
   const [editingChange, setEditingChange] = useState<ChangeWithDetails | null>(null);
@@ -937,6 +956,31 @@ export default function Changes() {
         variant: "destructive",
       });
     },
+  });
+
+  const lateCabFollowUpMutation = useMutation({
+    mutationFn: async ({ changeId, approvalId, note }: { changeId: string; approvalId: string; note: string }) => {
+      const response = await apiRequest(
+        "POST",
+        `/api/changes/${encodeURIComponent(changeId)}/approvals/${encodeURIComponent(approvalId)}/follow-ups`,
+        { note },
+      );
+      return response.json() as Promise<LateCabFollowUp>;
+    },
+    onSuccess: (followUp, variables) => {
+      setLateFollowUpDrafts(current => ({ ...current, [variables.approvalId]: "" }));
+      queryClient.setQueryData(["/api/changes", variables.changeId], (current: ChangeWithDetails | undefined) =>
+        current
+          ? { ...current, lateCabFollowUps: [followUp, ...(current.lateCabFollowUps ?? []).filter(item => item.id !== followUp.id)] }
+          : current,
+      );
+      toast({ title: "Follow-up recorded" });
+    },
+    onError: (error: Error) => toast({
+      title: "Could not record follow-up",
+      description: getMutationErrorMessage(error, "Please try again."),
+      variant: "destructive",
+    }),
   });
 
   const pirMutation = useMutation({
@@ -1792,6 +1836,8 @@ export default function Changes() {
               {currentChange?.approvals?.map(a => {
                 const isPending = a.decision === "pending" || a.decision === null;
                 const isMyPendingApproval = isPending && a.approverId === (user as any)?.id && a.approver?.isActive !== false;
+                const approvalFollowUps = (currentChange?.lateCabFollowUps ?? []).filter(note => note.approvalId === a.id);
+                const followUpDraft = lateFollowUpDrafts[a.id] ?? "";
                 return (
                 <div key={a.id} className={cn(
                   "rounded-md border p-3 space-y-3",
@@ -1867,6 +1913,50 @@ export default function Changes() {
                     )}
                     </div>
                   </div>
+                  {approvalFollowUps.length > 0 && (
+                    <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50/50 p-3" aria-label={`Manager follow-ups for ${a.approverLabel}`}>
+                      {approvalFollowUps.map(note => (
+                        <div key={note.id} className="border-b border-amber-200 pb-2 last:border-0 last:pb-0">
+                          <p className="text-xs font-semibold text-amber-950">
+                            {note.managerLabel} · {appFormatDateTime(note.recordedAt)}
+                          </p>
+                          <p className="mt-1 whitespace-pre-wrap text-sm text-amber-950">{note.note}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {a.recordedAfterStart && canManageChange && (
+                    <div className="space-y-2 rounded-md border border-amber-200 p-3">
+                      <label htmlFor={`late-cab-follow-up-${a.id}`} className="text-sm font-medium">
+                        Record manager follow-up
+                      </label>
+                      <Textarea
+                        id={`late-cab-follow-up-${a.id}`}
+                        aria-label={`Manager follow-up for late CAB decision by ${a.approverLabel}`}
+                        placeholder="Record the review or action taken."
+                        maxLength={2000}
+                        value={followUpDraft}
+                        onChange={event => setLateFollowUpDrafts(current => ({ ...current, [a.id]: event.target.value }))}
+                        className="min-h-20"
+                      />
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="text-xs text-muted-foreground">Saved with the decision and manager in change history.</p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={!followUpDraft.trim() || lateCabFollowUpMutation.isPending}
+                          onClick={() => currentChange && lateCabFollowUpMutation.mutate({
+                            changeId: currentChange.id,
+                            approvalId: a.id,
+                            note: followUpDraft.trim(),
+                          })}
+                        >
+                          {lateCabFollowUpMutation.isPending ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : null}
+                          Record follow-up
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                   {isMyPendingApproval && (
                     <div className="space-y-2 rounded-md border border-amber-200 bg-background/80 p-3">
                       <p className="text-xs font-semibold text-amber-900">Your CAB vote is pending</p>
