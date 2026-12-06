@@ -202,9 +202,9 @@ describe("change calendar conflict detection", () => {
 
     const expectedCell = document.querySelector(`[data-calendar-date="${expectedDate}"]`);
     expect(expectedCell).not.toBeNull();
-    const entry = await within(expectedCell as HTMLElement).findByRole("link", { name: /CHG-TZ-1/ });
-    expect(entry).toBeTruthy();
-    expect(within(entry).getByLabelText("Collision")).toBeTruthy();
+    const collisionWarning = await within(expectedCell as HTMLElement)
+      .findByLabelText("Collision: overlaps change CHG-TZ-2");
+    expect(collisionWarning.closest("a")?.getAttribute("title")).toContain("Collision: overlaps change CHG-TZ-2");
     expect(document.querySelector(`[data-calendar-date="${otherDate}"]`)?.textContent).not.toContain("CHG-TZ-1");
   });
 
@@ -251,7 +251,8 @@ describe("change calendar conflict detection", () => {
     const parisCell = document.querySelector('[data-calendar-date="2027-01-01"]') as HTMLElement;
     const parisEvent = await within(parisCell).findByRole("link", { name: /CHG-TZ-SHARED/ });
     expect(parisEvent.getAttribute("title")).toContain("12:30 AM–1:30 AM");
-    expect(within(parisEvent).getByLabelText("Collision")).toBeTruthy();
+    expect(within(parisEvent).getByLabelText("Collision: blackout New Year freeze")).toBeTruthy();
+    expect(parisEvent.getAttribute("title")).toContain("Collision: blackout New Year freeze");
     expect(document.querySelector('[data-calendar-date="2026-12-31"]')?.textContent).not.toContain("CHG-TZ-SHARED");
     expect(changes[0].scheduledStart).toBe("2026-12-31T23:30:00.000Z");
     expect(changes[0].scheduledEnd).toBe("2027-01-01T00:30:00.000Z");

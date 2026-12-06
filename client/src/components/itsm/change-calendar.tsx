@@ -140,12 +140,24 @@ export function getCalendarCollisionIds(
   dayBlackouts: Blackout[],
   timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
 ) {
-  return new Set(dayChanges
-    .filter((change) =>
-      dayBlackouts.some((blackout) => blackoutOverlapsChange(change, blackout, timeZone)) ||
-      dayChanges.some((other) => other.id !== change.id && changeWindowsOverlap(change, other)),
-    )
-    .map((change) => change.id));
+  return new Set(getCalendarCollisionDescriptions(dayChanges, dayBlackouts, timeZone).keys());
+}
+export function getCalendarCollisionDescriptions(
+  dayChanges: CalendarChange[],
+  dayBlackouts: Blackout[],
+  timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
+) {
+  return new Map(dayChanges.flatMap((change) => {
+    const conflicts = [
+      ...dayChanges
+        .filter((other) => other.id !== change.id && changeWindowsOverlap(change, other))
+        .map((other) => `overlaps change ${other.changeNumber}`),
+      ...dayBlackouts
+        .filter((blackout) => blackoutOverlapsChange(change, blackout, timeZone))
+        .map((blackout) => `blackout ${blackout.title}`),
+    ];
+    return conflicts.length ? [[change.id, conflicts.join("; ")] as const] : [];
+  }));
 }
 const exportDate = (value: string) => {
   const [year, month, day] = value.slice(0, 10).split("-");
@@ -277,7 +289,7 @@ function getVisibleDays(month: Date) {
   return days;
 }
 
-function EventPill({ change, collision, timeZone }: { change: CalendarChange; collision: boolean; timeZone: string }) {
+function EventPill({ change, collisionDescription, timeZone }: { change: CalendarChange; collisionDescription?: string; timeZone: string }) {
   const start = timeLabel(change.scheduledStart, timeZone);
   const end = timeLabel(change.scheduledEnd, timeZone);
   const time = start ? `${start}${end ? `–${end}` : ""}` : "";
@@ -291,11 +303,16 @@ function EventPill({ change, collision, timeZone }: { change: CalendarChange; co
   return (
     <Link
       href={`/changes?approval=${encodeURIComponent(change.id)}`}
-      title={`${change.changeNumber} · ${change.title}${time ? ` · ${time}` : ""}`}
-      className={`group block min-w-0 rounded-r border-l-[3px] px-1.5 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#245e53] ${riskTone} ${collision ? "ring-1 ring-inset ring-[#b65b4b]" : ""}`}
+      title={`${change.changeNumber} · ${change.title}${time ? ` · ${time}` : ""}${collisionDescription ? ` · Collision: ${collisionDescription}` : ""}`}
+      className={`group block min-w-0 rounded-r border-l-[3px] px-1.5 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#245e53] ${collisionDescription ? "ring-1 ring-inset ring-[#b65b4b]" : ""}`}
     >
       <span className="flex min-w-0 items-center gap-1">
-        {collision && <AlertTriangle className="h-3 w-3 shrink-0 text-[#a7483e]" aria-label="Collision" />}
+        {collisionDescription && (
+          <AlertTriangle
+            className="h-3 w-3 shrink-0 text-[#a7483e]"
+            aria-label={`Collision: ${collisionDescription}`}
+          />
+        )}
         <span className="truncate font-mono text-[9px] font-bold tracking-[-.02em] sm:text-[10px]">
           {change.changeNumber}
         </span>
@@ -388,8 +405,8 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
       return range !== null && range.startDate <= key && range.endDate >= key;
     });
     const dayBlackouts = blackouts.filter((blackout) => blackout.startDate <= key && blackout.endDate >= key);
-    const collisions = getCalendarCollisionIds(dayChanges, dayBlackouts, timeZone);
-    return { dayChanges, dayBlackouts, collisions };
+    const collisionDescriptions = getCalendarCollisionDescriptions(dayChanges, dayBlackouts, timeZone);
+    return { dayChanges, dayBlackouts, collisionDescriptions };
   };
 
   function startCreate() {
@@ -604,7 +621,7 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
                 const key = isoDate(day);
                 const inMonth = day.getMonth() === month.getMonth();
                 const today = key === todayDate;
-                const { dayChanges, dayBlackouts, collisions } = dayRecords(day);
+                const { dayChanges, dayBlackouts, collisionDescriptions } = dayRecords(day);
                 return (
                   <div
                     key={key}
@@ -660,7 +677,7 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
                           key={change.id}
                           change={change}
                           timeZone={timeZone}
-                          collision={collisions.has(change.id)}
+                          collisionDescription={collisionDescriptions.get(change.id)}
                         />
                       ))}
                       {dayChanges.length > 3 && (
