@@ -1866,6 +1866,61 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
   }, 15_000);
 
   it.each([
+    { scenario: "ignoring a backdated timestamp", submittedAt: "2000-01-01T00:00:00.000Z" },
+    { scenario: "ignoring a malformed timestamp", submittedAt: "not-a-valid-timestamp" },
+  ])("creates a draft without trusting a client submission timestamp ($scenario)", async ({ submittedAt }) => {
+    const userId = randomUUID();
+    const createdIds: string[] = [];
+    const scheduledStart = "2027-01-05T09:00:00.000Z";
+    const scheduledEnd = "2027-01-05T10:00:00.000Z";
+    await db.insert(users).values({
+      id: userId, username: `manager-${userId}`, email: `${userId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    try {
+      const response = await fetch(`${baseUrl}/api/changes`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-user": userId },
+        body: JSON.stringify({
+          title: `Draft with untrusted submission time ${randomUUID()}`,
+          type: "standard",
+          risk: "low",
+          status: "draft",
+          submittedAt,
+          scheduledStart,
+          scheduledEnd,
+        }),
+      });
+      expect(response.status).toBe(201);
+      const created = await response.json() as {
+        id: string;
+        status: string;
+        submittedAt: string | null;
+        scheduledStart: string | null;
+        scheduledEnd: string | null;
+      };
+      createdIds.push(created.id);
+      expect(created).toMatchObject({
+        status: "draft",
+        submittedAt: null,
+        scheduledStart,
+        scheduledEnd,
+      });
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, created.id));
+      expect(savedChange.status).toBe("draft");
+      expect(savedChange.submittedAt).toBeNull();
+      expect(savedChange.scheduledStart?.toISOString()).toBe(scheduledStart);
+      expect(savedChange.scheduledEnd?.toISOString()).toBe(scheduledEnd);
+    } finally {
+      permissionSpy.mockRestore();
+      if (createdIds.length) await db.delete(changes).where(inArray(changes.id, createdIds));
+      await db.delete(users).where(eq(users.id, userId));
+    }
+  });
+
+  it.each([
     { scenario: "without a client timestamp", submittedAt: undefined },
     { scenario: "ignoring a backdated client timestamp", submittedAt: "2000-01-01T00:00:00.000Z" },
   ])("persists the server submission time when a project change is created for review $scenario", async ({ submittedAt }) => {

@@ -13515,6 +13515,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const user = req.user as any;
       const body = { ...req.body };
       delete body.cabReviewVersion;
+      // Submission timestamps are lifecycle data. Draft creation must not
+      // accept a client-supplied value; project submissions set it below.
+      delete body.submittedAt;
       const acknowledgedBlackoutConflicts = body.acknowledgedBlackoutConflicts;
       delete body.acknowledgedBlackoutConflicts;
       const targetIds = changeTargetSchema.parse(body);
