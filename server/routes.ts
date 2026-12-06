@@ -135,6 +135,7 @@ import {
   sendProfileEmailVerification,
 } from "./outbound-email";
 import { canonicalServerPurpose } from "@shared/server-purpose";
+import { getServerDistribution } from "./server-distribution";
 
 // Per-process total is included in structured logs for operational aggregation.
 let accountSecurityNotificationDeliveryFailureCount = 0;
@@ -5034,6 +5035,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       })));
     } catch (error) {
       respondWithApiError(res, error, "Failed to load hosted infrastructure");
+    }
+  });
+
+  app.get("/api/servers/distribution", requireAuth, requireModule("cmdb"), requireAnyPermission("asset_update", "cmdb_view", "system_admin"), async (_req, res) => {
+    try {
+      res.json(await getServerDistribution());
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to load server distribution");
     }
   });
 

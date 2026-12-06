@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { assets, cmdbApplications, dropdownOptions, insertServerSchema, serverPortServices, serverStatusHistory, servers, users } from "@shared/schema";
+import { applicationServerLinks, assets, cmdbApplications, dropdownOptions, insertServerSchema, serverPortServices, serverStatusHistory, servers, users } from "@shared/schema";
 import { normalizeServerPurpose, STANDARD_SERVER_PURPOSES } from "@shared/server-purpose";
 import { buildServerPurposeOptions } from "../client/src/lib/server-purpose-options";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
@@ -183,6 +183,32 @@ describe.runIf(integrationEnabled)("server purpose API with disposable PostgreSQ
     expect(all.data.data.find((row: any) => row.id === legacy.id).purpose).toBeNull();
     expect((await db.select().from(servers).where(eq(servers.id, legacy.id)))[0].purpose).toBeNull();
   }, 20_000);
+
+  it("counts distinct servers by purpose, environment and status without multiplying linked applications", async () => {
+    const [serverRow] = await db.insert(servers).values({
+      hostname: `${prefix}-distribution`, osPlatform: "linux", environment: "staging", status: "degraded", purpose: "database",
+    }).returning();
+    const applications = await db.insert(cmdbApplications).values([
+      { name: `${prefix} Report A`, category: "finance", hostingType: "on_prem" },
+      { name: `${prefix} Report B`, category: "finance", hostingType: "on_prem" },
+    ]).returning();
+    await db.insert(applicationServerLinks).values(applications.map(application => ({ applicationId: application.id, serverId: serverRow.id })));
+    const expected = await db.select().from(servers);
+    const report = await request("/api/servers/distribution", "GET", undefined, "cmdb_view");
+    expect(report.response.status).toBe(200);
+    expect(report.data.total).toBe(new Set(expected.map(row => row.id)).size);
+    expect(report.data.purposes.reduce((sum: number, row: any) => sum + row.total, 0)).toBe(expected.length);
+    const database = report.data.purposes.find((row: any) => row.value === "database");
+    expect(database.total).toBe(expected.filter(row => row.purpose?.trim().toLowerCase() === "database").length);
+    expect(database.environments.staging).toBe(expected.filter(row => row.purpose === "database" && row.environment === "staging").length);
+    expect(database.statuses.degraded).toBe(expected.filter(row => row.purpose === "database" && row.status === "degraded").length);
+    expect(report.data.purposes.find((row: any) => row.value === "").total).toBe(expected.filter(row => !row.purpose?.trim()).length);
+    expect((await fetch(`${baseUrl}/api/servers/distribution`)).status).toBe(401);
+    expect((await request("/api/servers/distribution", "GET", undefined, "employee_view")).response.status).toBe(403);
+    const moduleSpy = vi.spyOn(storage, "getModuleSetting");
+    moduleSpy.mockResolvedValueOnce({ moduleKey: "cmdb", enabled: false } as any);
+    expect((await request("/api/servers/distribution", "GET", undefined, "cmdb_view")).response.status).toBe(403);
+  });
 
   it("returns disabled seeded purposes only when all dropdown options are requested", async () => {
     const [soc] = await db.select().from(dropdownOptions).where(and(

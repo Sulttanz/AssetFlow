@@ -22,6 +22,7 @@ import { SearchableCombobox } from "@/components/ui/searchable-combobox";
 import { useLanguage } from "@/hooks/use-language";
 import { normalizeServerPurpose } from "@shared/server-purpose";
 import { buildServerPurposeOptions } from "@/lib/server-purpose-options";
+import { ServerDistributionReport } from "@/components/cmdb/server-distribution-report";
 
 type ServerRecord = {
   id: string;
@@ -265,6 +266,7 @@ export default function Servers() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/servers"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/servers/distribution"] });
       queryClient.invalidateQueries({ queryKey: ["/api/servers/by-asset"] });
       if (editing) queryClient.invalidateQueries({ queryKey: ["/api/servers", editing.id, "topology"] });
       queryClient.invalidateQueries({ queryKey: ["/api/applications"] });
@@ -351,6 +353,8 @@ export default function Servers() {
   return (
     <div className="space-y-6 p-4 md:p-6">
       <Header title={t("Servers & Infrastructure")} description={t("Track configuration, lifecycle, recovery policy, and infrastructure dependencies.")} showAddButton={canManageCmdb} onAddClick={startCreate} addButtonText={t("Add Server")} showSearch={false} />
+
+      <ServerDistributionReport />
 
       <FilterBar className="flex-col lg:flex-row lg:items-center" aria-label={t("Server search and filters")}>
         <div className="relative min-w-0 flex-1">
