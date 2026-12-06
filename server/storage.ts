@@ -53,9 +53,15 @@ export type ChangeSaveOptions = {
   ) => Promise<void>;
   // Create the initial review assignments with the change and target links.
   initialApproverIds?: string[];
+  assignmentAuditContext?: ChangeAssignmentAuditContext;
 };
 
 type ChangeTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type ChangeAssignmentAuditContext = {
+  actorId: string;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+};
 
 async function createChangeApprovalWithinTransaction(
   tx: ChangeTransaction,
@@ -195,6 +201,76 @@ async function requireActiveChangeAssignee(tx: any, userId?: string | null) {
       code: "CHANGE_ASSIGNEE_INACTIVE",
     });
   }
+}
+
+async function recordChangeAssignmentClear(
+  tx: ChangeTransaction,
+  context: ChangeAssignmentAuditContext,
+  assignment: {
+    changeId: string;
+    changeNumber: string;
+    changeTitle: string;
+    recordId: string;
+    tableName: "changes" | "change_environment_stages";
+    recordName: string;
+    previousAssigneeId: string;
+    environment?: string;
+  },
+) {
+  const [actor] = await tx.select({
+    username: users.username,
+    firstName: users.firstName,
+    lastName: users.lastName,
+  }).from(users).where(eq(users.id, context.actorId));
+  if (!actor) {
+    throw Object.assign(new Error("Assignment clear audit actor could not be resolved"), {
+      code: "CHANGE_ASSIGNMENT_AUDIT_ACTOR_MISSING",
+    });
+  }
+  const [previousAssignee] = await tx.select({
+    username: users.username,
+    firstName: users.firstName,
+    lastName: users.lastName,
+  }).from(users).where(eq(users.id, assignment.previousAssigneeId));
+  const actorLabel = [actor.firstName, actor.lastName].filter(Boolean).join(" ") || actor.username || context.actorId;
+  const previousAssigneeLabel = previousAssignee
+    ? [previousAssignee.firstName, previousAssignee.lastName].filter(Boolean).join(" ") ||
+      previousAssignee.username ||
+      assignment.previousAssigneeId
+    : assignment.previousAssigneeId;
+  const clearedAt = new Date().toISOString();
+  const recordContext = {
+    changeId: assignment.changeId,
+    changeNumber: assignment.changeNumber,
+    changeTitle: assignment.changeTitle,
+    ...(assignment.environment ? { environment: assignment.environment } : {}),
+  };
+
+  await tx.insert(auditLogs).values({
+    userId: context.actorId,
+    actorName: actorLabel,
+    action: "UPDATE",
+    tableName: assignment.tableName,
+    recordId: assignment.recordId,
+    recordName: assignment.recordName,
+    oldValues: JSON.stringify({
+      ...recordContext,
+      assignedToId: assignment.previousAssigneeId,
+      previousAssigneeId: assignment.previousAssigneeId,
+      previousAssigneeLabel,
+    }),
+    newValues: JSON.stringify({
+      ...recordContext,
+      assignedToId: null,
+      previousAssigneeId: assignment.previousAssigneeId,
+      previousAssigneeLabel,
+      clearedById: context.actorId,
+      clearedByLabel: actorLabel,
+      clearedAt,
+    }),
+    ipAddress: context.ipAddress ?? null,
+    userAgent: context.userAgent ?? null,
+  });
 }
 
 export async function computeTicketSlaDates(
@@ -503,7 +579,7 @@ export interface IStorage {
   }>>;
   getChange(id: string): Promise<ChangeWithDetails | undefined>;
   createChange(change: InsertChange, options?: ChangeSaveOptions): Promise<Change>;
-  updateChange(id: string, change: Partial<InsertChange>): Promise<Change | undefined>;
+  updateChange(id: string, change: Partial<InsertChange>, assignmentAuditContext?: ChangeAssignmentAuditContext): Promise<Change | undefined>;
   updateChangeWithCabStatusGuard(id: string, change: Partial<InsertChange>, options?: ChangeSaveOptions & {
     allowedCurrentStatuses?: string[];
     disallowedCurrentStatuses?: string[];
@@ -2973,12 +3049,61 @@ export class MemStorage implements IStorage {
     this.changes.set(id, created);
     return created;
   }
-  async updateChange(id: string, change: Partial<InsertChange>): Promise<Change | undefined> {
+  async updateChange(
+    id: string,
+    change: Partial<InsertChange>,
+    assignmentAuditContext?: ChangeAssignmentAuditContext,
+  ): Promise<Change | undefined> {
     const existing = this.changes.get(id);
     if (!existing) return undefined;
     const definedChanges = Object.fromEntries(
       Object.entries(change).filter(([, value]) => value !== undefined),
     ) as Partial<InsertChange>;
+    if (
+      assignmentAuditContext &&
+      existing.assignedToId &&
+      Object.hasOwn(change, "assignedToId") &&
+      change.assignedToId === null
+    ) {
+      const actor = this.users.get(assignmentAuditContext.actorId);
+      const previousAssignee = this.users.get(existing.assignedToId);
+      if (!actor) throw new Error("Assignment clear audit actor could not be resolved");
+      const actorLabel = [actor.firstName, actor.lastName].filter(Boolean).join(" ") || actor.username;
+      const previousAssigneeLabel = previousAssignee
+        ? [previousAssignee.firstName, previousAssignee.lastName].filter(Boolean).join(" ") ||
+          previousAssignee.username ||
+          existing.assignedToId
+        : existing.assignedToId;
+      await this.createAuditLog({
+        userId: assignmentAuditContext.actorId,
+        actorName: actorLabel,
+        action: "UPDATE",
+        tableName: "changes",
+        recordId: existing.id,
+        recordName: `Change ${existing.changeNumber}: ${existing.title}`,
+        oldValues: JSON.stringify({
+          changeId: existing.id,
+          changeNumber: existing.changeNumber,
+          changeTitle: existing.title,
+          assignedToId: existing.assignedToId,
+          previousAssigneeId: existing.assignedToId,
+          previousAssigneeLabel,
+        }),
+        newValues: JSON.stringify({
+          changeId: existing.id,
+          changeNumber: existing.changeNumber,
+          changeTitle: existing.title,
+          assignedToId: null,
+          previousAssigneeId: existing.assignedToId,
+          previousAssigneeLabel,
+          clearedById: assignmentAuditContext.actorId,
+          clearedByLabel: actorLabel,
+          clearedAt: new Date().toISOString(),
+        }),
+        ipAddress: assignmentAuditContext.ipAddress ?? null,
+        userAgent: assignmentAuditContext.userAgent ?? null,
+      });
+    }
     const updated: Change = {
       ...existing,
       ...definedChanges,
@@ -3003,7 +3128,7 @@ export class MemStorage implements IStorage {
     ) {
       return { change: undefined, cabPending: false, statusInvalid: true };
     }
-    return { change: await this.updateChange(id, change), cabPending: false };
+    return { change: await this.updateChange(id, change, options?.assignmentAuditContext), cabPending: false };
   }
   async deleteChange(id: string): Promise<boolean> { return this.changes.delete(id); }
   async getChangeApprovals(_changeId: string): Promise<ChangeApproval[]> { return []; }
@@ -4854,11 +4979,34 @@ export class DatabaseStorage implements IStorage {
       return created;
     });
   }
-  async updateChange(id: string, change: Partial<InsertChange>): Promise<Change | undefined> {
+  async updateChange(id: string, change: Partial<InsertChange>, assignmentAuditContext?: ChangeAssignmentAuditContext): Promise<Change | undefined> {
     return db.transaction(async tx => {
+      const [current] = await tx.select({
+        assignedToId: changes.assignedToId,
+        changeNumber: changes.changeNumber,
+        title: changes.title,
+      }).from(changes).where(eq(changes.id, id)).for("update");
+      if (!current) return undefined;
       await requireActiveChangeAssignee(tx, change.assignedToId);
       const [updated] = await tx.update(changes).set({ ...change, updatedAt: new Date() })
         .where(eq(changes.id, id)).returning();
+      if (
+        updated &&
+        assignmentAuditContext &&
+        current.assignedToId &&
+        Object.hasOwn(change, "assignedToId") &&
+        change.assignedToId === null
+      ) {
+        await recordChangeAssignmentClear(tx, assignmentAuditContext, {
+          changeId: updated.id,
+          changeNumber: current.changeNumber,
+          changeTitle: current.title,
+          recordId: updated.id,
+          tableName: "changes",
+          recordName: `Change ${current.changeNumber}: ${current.title}`,
+          previousAssigneeId: current.assignedToId,
+        });
+      }
       return updated;
     });
   }
@@ -4879,6 +5027,9 @@ export class DatabaseStorage implements IStorage {
       // route's potentially stale preflight read.
       const [current] = await tx.select({
         status: changes.status,
+        assignedToId: changes.assignedToId,
+        changeNumber: changes.changeNumber,
+        title: changes.title,
         cabRequired: changes.cabRequired,
         cabReviewVersion: changes.cabReviewVersion,
         cabEscalationHistory: changes.cabEscalationHistory,
@@ -5068,6 +5219,23 @@ export class DatabaseStorage implements IStorage {
         await ensureDefaultChangeStagesInTransaction(tx, updated.id);
       }
       if (updated) await options?.syncTargets?.(tx, updated.id);
+      if (
+        updated &&
+        options?.assignmentAuditContext &&
+        current.assignedToId &&
+        Object.hasOwn(change, "assignedToId") &&
+        change.assignedToId === null
+      ) {
+        await recordChangeAssignmentClear(tx, options.assignmentAuditContext, {
+          changeId: updated.id,
+          changeNumber: current.changeNumber,
+          changeTitle: current.title,
+          recordId: updated.id,
+          tableName: "changes",
+          recordName: `Change ${current.changeNumber}: ${current.title}`,
+          previousAssigneeId: current.assignedToId,
+        });
+      }
       return { change: updated, cabPending: false, cabReviewReset };
     });
   }
@@ -5094,7 +5262,11 @@ export class DatabaseStorage implements IStorage {
       return ensureDefaultChangeStagesInTransaction(tx, changeId);
     });
   }
-  async updateChangeStage(id: string, data: Partial<InsertChangeEnvironmentStage> & { deployedById?: string | null }): Promise<ChangeEnvironmentStage | undefined> {
+  async updateChangeStage(
+    id: string,
+    data: Partial<InsertChangeEnvironmentStage> & { deployedById?: string | null },
+    assignmentAuditContext?: ChangeAssignmentAuditContext,
+  ): Promise<ChangeEnvironmentStage | undefined> {
     return db.transaction(async tx => {
       const [current] = await tx.select().from(changeEnvironmentStages)
         .where(eq(changeEnvironmentStages.id, id))
@@ -5107,6 +5279,28 @@ export class DatabaseStorage implements IStorage {
         .set({ ...update, updatedAt: new Date() })
         .where(eq(changeEnvironmentStages.id, id))
         .returning();
+      if (
+        updated &&
+        assignmentAuditContext &&
+        current.assignedToId &&
+        Object.hasOwn(data, "assignedToId") &&
+        data.assignedToId === null
+      ) {
+        const [change] = await tx.select({
+          changeNumber: changes.changeNumber,
+          title: changes.title,
+        }).from(changes).where(eq(changes.id, current.changeId));
+        await recordChangeAssignmentClear(tx, assignmentAuditContext, {
+          changeId: current.changeId,
+          changeNumber: change?.changeNumber ?? current.changeId,
+          changeTitle: change?.title ?? "",
+          recordId: updated.id,
+          tableName: "change_environment_stages",
+          recordName: `Deployment stage ${current.environment} on change ${change?.changeNumber ?? current.changeId}`,
+          previousAssigneeId: current.assignedToId,
+          environment: current.environment,
+        });
+      }
       return updated;
     });
   }

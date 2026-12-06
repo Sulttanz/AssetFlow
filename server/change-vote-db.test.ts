@@ -778,6 +778,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     const changeId = randomUUID();
     const previouslyAssignedChangeId = randomUUID();
     const previouslyAssignedUpdateChangeId = randomUUID();
+    const partialUpdateChangeId = randomUUID();
     const stageChangeId = randomUUID();
     const stageId = randomUUID();
 
@@ -817,6 +818,10 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         id: previouslyAssignedUpdateChangeId, changeNumber: `TEST-${previouslyAssignedUpdateChangeId}`,
         title: "Previously assigned change update", status: "draft", assignedToId: inactiveAssigneeId,
       },
+      {
+        id: partialUpdateChangeId, changeNumber: `TEST-${partialUpdateChangeId}`,
+        title: "Keep assignment on partial update", status: "draft", assignedToId: activeAssigneeId,
+      },
     ]);
     await db.insert(changeEnvironmentStages).values({
       id: stageId, changeId: stageChangeId, environment: "development", order: 1,
@@ -835,6 +840,12 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     const assignStage = (assignedToId: string | null) => fetch(`${baseUrl}/api/changes/${stageChangeId}/stages/${stageId}`, {
       method: "PUT", headers, body: JSON.stringify({ assignedToId }),
     });
+    const updatePartialChange = (targetChangeId: string) => fetch(`${baseUrl}/api/changes/${targetChangeId}`, {
+      method: "PUT", headers, body: JSON.stringify({ title: "Only the title changed" }),
+    });
+    const assignWithoutOwnerField = (targetChangeId: string) => fetch(`${baseUrl}/api/changes/${targetChangeId}/assign`, {
+      method: "POST", headers, body: JSON.stringify({ departmentId: null }),
+    });
 
     try {
       for (const assigneeId of [inactiveAssigneeId, statusMissingAssigneeId]) {
@@ -852,9 +863,18 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       expect(unchangedChange.assignedToId).toBeNull();
       expect(unchangedStage.assignedToId).toBe(inactiveAssigneeId);
 
+      expect((await updatePartialChange(partialUpdateChangeId)).status).toBe(200);
+      expect((await assignWithoutOwnerField(partialUpdateChangeId)).status).toBe(200);
+      const [partialUpdateChange] = await db.select().from(changes).where(eq(changes.id, partialUpdateChangeId));
+      expect(partialUpdateChange.assignedToId).toBe(activeAssigneeId);
+
       expect((await assignChange(null, previouslyAssignedChangeId)).status).toBe(200);
       expect((await updateChangeAssignment(null, previouslyAssignedUpdateChangeId)).status).toBe(200);
       expect((await assignStage(null)).status).toBe(200);
+      expect((await assignChange(null, randomUUID())).status).toBe(404);
+      expect((await fetch(`${baseUrl}/api/changes/${stageChangeId}/stages/${randomUUID()}`, {
+        method: "PUT", headers, body: JSON.stringify({ assignedToId: null }),
+      })).status).toBe(404);
       const [clearedChange] = await db.select().from(changes).where(eq(changes.id, previouslyAssignedChangeId));
       const [clearedUpdateChange] = await db.select().from(changes).where(eq(changes.id, previouslyAssignedUpdateChangeId));
       const [clearedStage] = await db.select().from(changeEnvironmentStages)
@@ -862,6 +882,44 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       expect(clearedChange.assignedToId).toBeNull();
       expect(clearedUpdateChange.assignedToId).toBeNull();
       expect(clearedStage.assignedToId).toBeNull();
+      const [changeClearAudit] = await db.select().from(auditLogs).where(eq(auditLogs.recordId, previouslyAssignedChangeId));
+      const [formClearAudit] = await db.select().from(auditLogs).where(eq(auditLogs.recordId, previouslyAssignedUpdateChangeId));
+      const [stageClearAudit] = await db.select().from(auditLogs).where(eq(auditLogs.recordId, stageId));
+      expect(changeClearAudit).toMatchObject({
+        userId: managerId,
+        actorName: "Change Manager",
+        action: "UPDATE",
+        tableName: "changes",
+        recordName: expect.stringContaining(`TEST-${previouslyAssignedChangeId}`),
+      });
+      expect(JSON.parse(changeClearAudit.oldValues!)).toMatchObject({
+        assignedToId: inactiveAssigneeId,
+        previousAssigneeId: inactiveAssigneeId,
+        previousAssigneeLabel: "Inactive Assignee",
+      });
+      expect(JSON.parse(changeClearAudit.newValues!)).toMatchObject({
+        assignedToId: null,
+        clearedById: managerId,
+        clearedByLabel: "Change Manager",
+      });
+      expect(formClearAudit).toMatchObject({
+        userId: managerId,
+        tableName: "changes",
+        recordId: previouslyAssignedUpdateChangeId,
+      });
+      expect(stageClearAudit).toMatchObject({
+        userId: managerId,
+        tableName: "change_environment_stages",
+        recordId: stageId,
+        recordName: expect.stringContaining("development"),
+      });
+      expect(JSON.parse(stageClearAudit.oldValues!)).toMatchObject({
+        changeId: stageChangeId,
+        environment: "development",
+        previousAssigneeId: inactiveAssigneeId,
+      });
+      expect(await db.select().from(auditLogs).where(eq(auditLogs.recordId, partialUpdateChangeId))).toHaveLength(0);
+      expect(await db.select().from(auditLogs).where(eq(auditLogs.recordId, stageChangeId))).toHaveLength(0);
 
       expect((await assignChange(activeAssigneeId)).status).toBe(200);
       expect((await updateChangeAssignment(activeAssigneeId)).status).toBe(200);
@@ -871,6 +929,8 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         .where(eq(changeEnvironmentStages.id, stageId));
       expect(assignedChange.assignedToId).toBe(activeAssigneeId);
       expect(assignedStage.assignedToId).toBe(activeAssigneeId);
+      expect(await db.select().from(auditLogs).where(eq(auditLogs.recordId, previouslyAssignedChangeId))).toHaveLength(1);
+      expect(await db.select().from(auditLogs).where(eq(auditLogs.recordId, stageId))).toHaveLength(1);
     } finally {
       permissionSpy.mockRestore();
     }

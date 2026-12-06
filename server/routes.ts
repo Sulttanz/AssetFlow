@@ -13435,8 +13435,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (body.scheduledEnd)   body.scheduledEnd   = new Date(body.scheduledEnd);
       if (body.actualStart)    body.actualStart    = new Date(body.actualStart);
       if (body.actualEnd)      body.actualEnd      = new Date(body.actualEnd);
-      if (!body.assignedToId)  body.assignedToId   = null;
-      if (!body.departmentId)  body.departmentId   = null;
+      if (body.assignedToId !== undefined && !body.assignedToId) body.assignedToId = null;
+      if (body.departmentId !== undefined && !body.departmentId) body.departmentId = null;
       const blackoutConflicts = await getChangeBlackoutConflicts({
         scheduledStart: body.scheduledStart !== undefined ? body.scheduledStart : oldChange?.scheduledStart,
         scheduledEnd: body.scheduledEnd !== undefined ? body.scheduledEnd : oldChange?.scheduledEnd,
@@ -13449,6 +13449,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // then derives CAB requirements from the locked resulting type/risk and
       // validates approvals from that same vote state.
       const result = await storage.updateChangeWithCabStatusGuard(req.params.id, body, {
+        assignmentAuditContext: {
+          actorId: (req.user as any).id,
+          ipAddress: req.ip,
+          userAgent: req.get("user-agent"),
+        },
         escalationActor: {
           id: (req.user as any).id,
           label: [
@@ -13838,11 +13843,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/changes/:id/assign", requireAuth, requireModule("itsm"), requirePermission("change_manage"), async (req, res) => {
     try {
       const { assignedToId, departmentId } = req.body;
-      const change = await storage.updateChange(req.params.id, {
-        assignedToId: assignedToId || null,
-        departmentId: departmentId || null,
-        assignedAt: assignedToId ? new Date() : null,
-      } as any);
+      const updates: Record<string, unknown> = {};
+      if (Object.hasOwn(req.body, "assignedToId")) {
+        updates.assignedToId = assignedToId || null;
+        updates.assignedAt = assignedToId ? new Date() : null;
+      }
+      if (Object.hasOwn(req.body, "departmentId")) updates.departmentId = departmentId || null;
+      const change = await storage.updateChange(req.params.id, updates as any, {
+        actorId: (req.user as any).id,
+        ipAddress: req.ip,
+        userAgent: req.get("user-agent"),
+      });
       if (!change) return res.status(404).json({ message: "Change not found" });
       res.json(await storage.getChange(req.params.id));
     } catch (e) { console.error(e); respondWithApiError(res, e, "Failed to assign change"); }
@@ -13988,7 +13999,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (status === "in_progress") updates.completedAt = null;
       if ((status === "completed" || status === "failed") && !req.body.completedAt) updates.completedAt = new Date();
       if (status === "in_progress" || status === "completed" || status === "failed") updates.deployedById = user.id;
-      const stage = await storage.updateChangeStage(req.params.stageId, updates);
+      const stage = await storage.updateChangeStage(req.params.stageId, updates, {
+        actorId: user.id,
+        ipAddress: req.ip,
+        userAgent: req.get("user-agent"),
+      });
       if (!stage) return res.status(404).json({ message: "Stage not found" });
       res.json(await storage.getChange(req.params.id));
     } catch (e) { console.error(e); respondWithApiError(res, e, "Failed to update stage"); }
