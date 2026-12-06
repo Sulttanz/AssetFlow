@@ -231,4 +231,72 @@ describe.skipIf(!databaseIntegrationEnabled)("CAB approvals after an approver ac
       await db.delete(users).where(eq(users.id, approverId));
     }
   });
+
+  it("keeps a manager username as the CAB removal label after account deletion", async () => {
+    const suffix = randomUUID();
+    const managerId = randomUUID();
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const managerUsername = `cab-manager-${suffix}`;
+
+    try {
+      await db.insert(users).values([
+        {
+          id: managerId,
+          username: managerUsername,
+          email: `${managerUsername}@example.invalid`,
+          password: "test-only",
+          firstName: "",
+          lastName: "",
+        },
+        {
+          id: approverId,
+          username: `cab-approver-${suffix}`,
+          email: `cab-approver-${suffix}@example.invalid`,
+          password: "test-only",
+          firstName: "Casey",
+          lastName: "Reviewer",
+        },
+      ]);
+      await db.insert(changes).values({
+        id: changeId,
+        changeNumber: `CAB-TEST-${suffix}`,
+        title: "CAB removal username fallback",
+        type: "normal",
+        status: "submitted",
+        cabRequired: true,
+      });
+
+      const approval = await storage.createChangeApproval({ changeId, approverId, decision: "pending" });
+      const removed = await storage.removeChangeApproval(approval.id, managerId);
+      expect(removed).toMatchObject({ removedById: managerId, removedByLabel: managerUsername });
+
+      expect(await storage.deleteUser(managerId)).toBe(true);
+      const [historyRecord] = await storage.getAllChangeApprovalRecords(changeId);
+      expect(historyRecord).toMatchObject({
+        id: approval.id,
+        approverLabel: "Casey Reviewer",
+        removedById: null,
+        removedByLabel: managerUsername,
+      });
+
+      const [audit] = await db.select().from(auditLogs).where(eq(auditLogs.recordId, approval.id));
+      expect(audit).toMatchObject({
+        userId: null,
+        actorName: managerUsername,
+        action: "DELETE",
+        tableName: "change_approvals",
+        recordName: `CAB approver Casey Reviewer on change ${changeId}`,
+      });
+      expect(JSON.parse(audit.newValues!)).toMatchObject({
+        approverLabel: "Casey Reviewer",
+        removedById: managerId,
+        removedByLabel: managerUsername,
+      });
+    } finally {
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, managerId));
+      await db.delete(users).where(eq(users.id, approverId));
+    }
+  });
 });
