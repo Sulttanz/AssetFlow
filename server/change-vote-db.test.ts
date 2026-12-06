@@ -7080,6 +7080,99 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("clears a deleted-reviewer blocker from the change list after a manager removes the assignment", async () => {
+    const managerId = randomUUID();
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    await db.insert(users).values([
+      {
+        id: managerId,
+        username: `manager-${managerId}`,
+        email: `${managerId}@example.invalid`,
+        password: "test-only",
+        firstName: "CAB",
+        lastName: "Manager",
+      },
+      {
+        id: approverId,
+        username: `approver-${approverId}`,
+        email: `${approverId}@example.invalid`,
+        password: "test-only",
+        firstName: "Casey",
+        lastName: "Reviewer",
+      },
+    ]);
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Deleted CAB blocker removal",
+      status: "submitted",
+      requestedById: managerId,
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId,
+      changeId,
+      approverId,
+      originalApproverId: approverId,
+      approverLabel: "Casey Reviewer",
+      decision: "pending",
+    });
+    const permissionsSpy = vi.spyOn(storage, "getUserPermissions")
+      .mockResolvedValue(["change_manage", "change_view_all"]);
+
+    const getListedChange = async () => {
+      const response = await fetch(`${baseUrl}/api/changes?page=1&pageSize=100`, {
+        headers: { "x-test-user": managerId },
+      });
+      expect(response.status).toBe(200);
+      const page = await response.json();
+      const listed = page.changes.find((row: { id: string }) => row.id === changeId);
+      expect(listed).toBeDefined();
+      return listed;
+    };
+
+    try {
+      expect(await storage.deleteUser(approverId)).toBe(true);
+
+      const blockedChange = await getListedChange();
+      expect(blockedChange.approvals).toMatchObject([{
+        id: approvalId,
+        approverId: null,
+        originalApproverId: approverId,
+        approverLabel: "Casey Reviewer",
+        decision: "pending",
+        removedAt: null,
+      }]);
+
+      const removeResponse = await fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
+        method: "DELETE",
+        headers: { "x-test-user": managerId },
+      });
+      expect(removeResponse.status).toBe(200);
+      expect(await removeResponse.json()).toEqual({ success: true });
+
+      const refreshedChange = await getListedChange();
+      expect(refreshedChange.approvals).toEqual([]);
+      expect(refreshedChange.removedApprovals).toMatchObject([{
+        id: approvalId,
+        approverId: null,
+        originalApproverId: approverId,
+        approverLabel: "Casey Reviewer",
+        decision: "pending",
+        removedById: managerId,
+        removedByLabel: "CAB Manager",
+      }]);
+      expect(refreshedChange.removedApprovals[0].removedAt).toBeTruthy();
+    } finally {
+      permissionsSpy.mockRestore();
+      await db.delete(auditLogs).where(eq(auditLogs.recordId, approvalId));
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, approverId));
+      await db.delete(users).where(eq(users.id, managerId));
+    }
+  });
+
   it("preserves removed CAB history when account deletion races assignment removal", async () => {
     const managerId = randomUUID();
     const approverId = randomUUID();

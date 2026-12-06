@@ -190,6 +190,67 @@ describe("change list pages", () => {
     expect(screen.queryByText(/Deleted CAB blocker:/)).toBeNull();
   });
 
+  it("clears the deleted CAB blocker after manager removal and the refreshed list", async () => {
+    auth.isChangeManager = true;
+    const deletedPending = {
+      ...approval("deleted-pending", "pending", null),
+      originalApproverId: "deleted-user",
+      approverLabel: "Casey Reviewer",
+      approver: undefined,
+    };
+    const row = change([deletedPending]);
+    const listKey = ["/api/changes", 1, "", "all", "all"];
+    queryClient.setQueryData(listKey, { changes: [row], total: 1 });
+    queryClient.setQueryData(["/api/users"], []);
+    const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (options?.method === "DELETE") {
+        expect(url).toBe("/api/changes/change-1/approvals/deleted-pending");
+        const page = queryClient.getQueryData<{ changes: ReturnType<typeof change>[]; total: number }>(listKey);
+        const current = page?.changes.find(candidate => candidate.id === "change-1");
+        expect(current).toBeDefined();
+        const updatedChange = {
+          ...current!,
+          approvals: [],
+          removedApprovals: [{
+            ...deletedPending,
+            removedAt: "2026-06-03T10:00:00.000Z",
+            removedByLabel: "Manager",
+          }],
+        };
+        queryClient.setQueryData(listKey, {
+          ...page!,
+          changes: page!.changes.map(candidate => candidate.id === "change-1" ? updatedChange : candidate),
+        });
+        queryClient.setQueryData(["/api/changes", "change-1"], updatedChange);
+        return { ok: true, json: async () => ({ success: true }) } as Response;
+      }
+      return normalFetch(url, options);
+    });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
+
+    const blockerLink = await screen.findByRole("link", {
+      name: "Review deleted CAB blocker for CHG-1: Casey Reviewer",
+    });
+    await user.click(blockerLink);
+    const panel = within(await screen.findByRole("tabpanel", { name: /Approvals \(/ }));
+    expect(panel.getByText("Casey Reviewer (deleted account)")).toBeTruthy();
+
+    await user.click(panel.getByRole("button", { name: "Remove — as CAB approver" }));
+    await user.click(screen.getByRole("button", { name: "Remove Approver" }));
+    await waitFor(() => {
+      expect(panel.getByText("Removed assignments")).toBeTruthy();
+    });
+    expect(panel.queryByText("Casey Reviewer (deleted account)")).toBeNull();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: /Review deleted CAB blocker/ })).toBeNull();
+    });
+    expect(queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(listKey)?.changes[0]?.approvals).toEqual([]);
+  });
+
   it("shows direct and relationship-derived targets to a reviewer without edit access", async () => {
     const { user } = await openApprovals([], [], [], [], undefined, 1, { impactAnalysis });
     await user.click(screen.getByRole("tab", { name: "Impact & Blast Radius" }));
