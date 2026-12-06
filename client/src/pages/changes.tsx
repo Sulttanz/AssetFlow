@@ -125,6 +125,19 @@ interface Department { id: string; name: string; }
 interface ChangePage { changes: ChangeWithDetails[]; total: number; }
 const PAGE_SIZE = 25;
 
+function isUserSummaryList(value: unknown): value is UserSummary[] {
+  return Array.isArray(value) && value.every(account => {
+    if (!account || typeof account !== "object") return false;
+    const candidate = account as Record<string, unknown>;
+    return typeof candidate.id === "string"
+      && candidate.id.length > 0
+      && typeof candidate.username === "string"
+      && (candidate.firstName === null || typeof candidate.firstName === "string")
+      && (candidate.lastName === null || typeof candidate.lastName === "string")
+      && (candidate.isActive === undefined || candidate.isActive === null || typeof candidate.isActive === "boolean");
+  });
+}
+
 // ── Helpers ── (isPendingCAB must come before constants that use it) ───────────
 function isPendingCAB(c: ChangeWithDetails) {
   if (!c.cabRequired) return false;
@@ -808,12 +821,15 @@ export default function Changes() {
     refetchInterval: canManageChange && selectedChange && detailTab === "approvals" ? 15_000 : false,
     refetchIntervalInBackground: false,
   });
-  const allUsers = approverUsersQuery.data ?? [];
+  const usersResponse: unknown = approverUsersQuery.data;
+  const malformedUserResponse = usersResponse !== undefined && !isUserSummaryList(usersResponse);
+  const allUsers = isUserSummaryList(usersResponse) ? usersResponse : [];
   const activeUsers = allUsers.filter(account => account.isActive === true);
   const refetchUsers = approverUsersQuery.refetch;
   const assignmentUsersAreVerified = assignmentUsersRefreshState === "ready"
     && !approverUsersQuery.isError
-    && !approverUsersQuery.isFetching;
+    && !approverUsersQuery.isFetching
+    && !malformedUserResponse;
   const assignmentCandidates = assignmentUsersAreVerified ? activeUsers : [];
   const { data: departments = [] } = useQuery<Department[]>({ queryKey: ["/api/departments"], enabled: canManageChange && isModuleEnabled("asset_management") });
 
@@ -1016,8 +1032,9 @@ export default function Changes() {
   async function refreshAssignmentUsers() {
     setAssignmentUsersRefreshState("refreshing");
     const result = await refetchUsers();
-    setAssignmentUsersRefreshState(result.isSuccess ? "ready" : "error");
-    return result.isSuccess;
+    const isValidResponse = result.isSuccess && isUserSummaryList(result.data);
+    setAssignmentUsersRefreshState(isValidResponse ? "ready" : "error");
+    return isValidResponse;
   }
 
   async function openChangeAssignment(change: ChangeWithDetails) {
@@ -1096,17 +1113,18 @@ export default function Changes() {
     approverPickerInteractionRef.current += 1;
   }, [currentChange?.id]);
   useEffect(() => {
-    if (approverUsersQuery.isError) {
+    if (approverUsersQuery.isError || malformedUserResponse) {
       setAddApproverUserId("");
       setApproverUsersRefreshState("error");
       setApproverPickerOpen(false);
     }
-  }, [approverUsersQuery.isError]);
+  }, [approverUsersQuery.isError, malformedUserResponse]);
   useEffect(() => {
     if (
       approverUsersRefreshState === "error"
       && approverUsersQuery.isSuccess
       && !approverUsersQuery.isFetching
+      && !malformedUserResponse
     ) {
       setApproverUsersRefreshState("ready");
     }
@@ -1115,6 +1133,7 @@ export default function Changes() {
     approverUsersQuery.dataUpdatedAt,
     approverUsersQuery.isFetching,
     approverUsersQuery.isSuccess,
+    malformedUserResponse,
   ]);
   const myApproval = currentChange?.approvals?.find(a => a.approverId === (user as any)?.id);
   const unavailableApproverIds = new Set([
@@ -1124,7 +1143,8 @@ export default function Changes() {
   ]);
   const approverUsersAreVerified = approverUsersRefreshState === "ready"
     && !approverUsersQuery.isError
-    && !approverUsersQuery.isFetching;
+    && !approverUsersQuery.isFetching
+    && !malformedUserResponse;
   const canAddSelectedApprover = approverUsersAreVerified
     && !!addApproverUserId
     && !unavailableApproverIds.has(addApproverUserId)
@@ -1148,9 +1168,10 @@ export default function Changes() {
     setAddApproverUserId("");
     const result = await refetchUsers();
     if (approverChangeGenerationRef.current !== changeGenerationAtStart) return;
-    setApproverUsersRefreshState(result.isSuccess ? "ready" : "error");
+    const isValidResponse = result.isSuccess && isUserSummaryList(result.data);
+    setApproverUsersRefreshState(isValidResponse ? "ready" : "error");
     if (openPickerOnSuccess && approverPickerInteractionRef.current === interactionAtStart) {
-      setApproverPickerOpen(result.isSuccess);
+      setApproverPickerOpen(isValidResponse);
     }
   }
   const isWorking = workflowMutation.isPending || assignMutation.isPending;
@@ -1693,7 +1714,10 @@ export default function Changes() {
                   changeId={currentChange.id}
                   status={currentChange.status}
                   allUsers={allUsers}
-                  refreshUsers={async () => (await refetchUsers()).isSuccess}
+                  refreshUsers={async () => {
+                    const result = await refetchUsers();
+                    return result.isSuccess && isUserSummaryList(result.data);
+                  }}
                   onUpdate={() => {
                     queryClient.invalidateQueries({ queryKey: ["/api/changes"] });
                   }}

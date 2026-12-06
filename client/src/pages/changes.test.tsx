@@ -1314,6 +1314,64 @@ describe("change detail CAB approvals", () => {
     expect(userListRequests).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps CAB candidates unavailable after a malformed user response until retry succeeds", async () => {
+    auth.isAdmin = true;
+    const cachedUsers = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    const freshUsers = [
+      cachedUsers[0],
+      { id: "fresh-reviewer", username: "fresh", firstName: "Fresh", lastName: "Reviewer", isActive: true },
+      { id: "disabled-reviewer", username: "disabled", firstName: "Disabled", lastName: "Reviewer", isActive: false },
+    ];
+    const { user, panel } = await openApprovals([], [], [], [], cachedUsers);
+    let userListRequests = 0;
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url === "/api/users") {
+        userListRequests += 1;
+        if (userListRequests === 1) {
+          return Promise.resolve({ ok: true, json: async () => ({ users: freshUsers }) });
+        }
+        if (userListRequests === 2) {
+          return Promise.resolve({ ok: true, json: async () => [{ id: "incomplete-account" }] });
+        }
+        return Promise.resolve({ ok: true, json: async () => freshUsers });
+      }
+      if (url.startsWith("/api/changes?")) return Promise.resolve({ ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) });
+      if (url === "/api/changes/pending-votes") return Promise.resolve({ ok: true, json: async () => [] });
+      if (url === "/api/changes/change-1") return Promise.resolve({ ok: true, json: async () => queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(["/api/changes", 1, "", "all", "all"])?.changes[0] });
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }));
+
+    await user.click(within(panel).getByRole("combobox"));
+    expect(await within(panel).findByText("Could not refresh account eligibility. No users are available until a refresh succeeds.")).toBeTruthy();
+    const addButton = within(panel).getByRole("button", { name: "Add Approver" }) as HTMLButtonElement;
+    expect(addButton.disabled).toBe(true);
+    expect((within(panel).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Fresh Reviewer" })).toBeNull();
+    expect(userListRequests).toBe(1);
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Retry" }));
+    expect(await within(panel).findByText("Could not refresh account eligibility. No users are available until a refresh succeeds.")).toBeTruthy();
+    expect(addButton.disabled).toBe(true);
+    expect((within(panel).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Fresh Reviewer" })).toBeNull();
+    expect(userListRequests).toBe(2);
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("option", { name: "Fresh Reviewer" })).toBeTruthy();
+    expect(within(panel).queryByText("Could not refresh account eligibility. No users are available until a refresh succeeds.")).toBeNull();
+    expect(screen.queryByRole("option", { name: "Riley Reviewer" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Disabled Reviewer" })).toBeNull();
+    expect(userListRequests).toBe(3);
+
+    fireEvent.click(screen.getByRole("option", { name: "Fresh Reviewer" }));
+    expect(addButton.disabled).toBe(false);
+  });
+
   async function verifyCabCandidateRecoveryForRole(role: "administrator" | "change manager") {
     auth.isAdmin = role === "administrator";
     auth.isChangeManager = role === "change manager";
