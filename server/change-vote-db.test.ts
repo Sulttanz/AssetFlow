@@ -9824,6 +9824,119 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("lets a waiting start succeed after the first start fails during default-stage creation", async () => {
+    const managerId = randomUUID();
+    const changeId = randomUUID();
+    const expectedStages = [
+      { environment: "development", order: 1, status: "pending" },
+      { environment: "testing", order: 2, status: "pending" },
+      { environment: "staging", order: 3, status: "pending" },
+      { environment: "production", order: 4, status: "pending" },
+    ];
+    await db.insert(users).values({
+      id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Queued starts recover after stage failure",
+      type: "standard", risk: "low", status: "approved", cabRequired: false,
+    });
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const blocker = await appPool.connect();
+    const requests: Promise<Response>[] = [];
+    let transactionOpen = false;
+
+    try {
+      await appPool.query("CREATE SEQUENCE fail_default_change_stage_once START 1");
+      await appPool.query(`
+        CREATE FUNCTION fail_first_default_stage() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.environment = 'testing' AND nextval('fail_default_change_stage_once') = 1 THEN
+            RAISE EXCEPTION 'one-shot stage setup failure';
+          END IF;
+          RETURN NEW;
+        END;
+        $$;
+      `);
+      await appPool.query(`
+        CREATE TRIGGER fail_first_default_stage
+        BEFORE INSERT ON change_environment_stages
+        FOR EACH ROW EXECUTE FUNCTION fail_first_default_stage();
+      `);
+
+      await blocker.query("BEGIN");
+      transactionOpen = true;
+      const locked = await blocker.query('SELECT id FROM changes WHERE id = $1 FOR UPDATE', [changeId]);
+      expect(locked.rowCount).toBe(1);
+      for (let index = 0; index < 2; index++) {
+        requests.push(fetch(`${baseUrl}/api/changes/${changeId}/start`, {
+          method: "POST",
+          headers: { "x-test-user": managerId },
+        }));
+      }
+      await vi.waitFor(async () => {
+        const result = await appPool.query<{ waiting: number }>(`
+          SELECT COUNT(*)::int AS waiting
+          FROM pg_stat_activity AS activity
+          WHERE activity.datname = current_database()
+            AND activity.state = 'active'
+            AND activity.wait_event_type = 'Lock'
+            AND activity.query ILIKE '%FOR UPDATE%'
+            AND activity.query ILIKE '%"changes"%'
+            AND EXISTS (
+              SELECT 1 FROM pg_locks
+              WHERE pid = activity.pid AND relation = $1::regclass
+            )
+        `, [`"${schema}".changes`]);
+        expect(result.rows[0].waiting).toBe(2);
+      }, { timeout: 5_000, interval: 10 });
+
+      await blocker.query("COMMIT");
+      transactionOpen = false;
+      const responses = await Promise.all(requests);
+      expect(responses.map(response => response.status).sort()).toEqual([200, 500]);
+      const successfulIndex = responses.findIndex(response => response.status === 200);
+      const body = await responses[successfulIndex].json();
+      expect(body).toMatchObject({
+        id: changeId, status: "in_progress", assignedToId: managerId, actualEnd: null,
+        actualStart: expect.any(String), assignedAt: expect.any(String), stages: expectedStages,
+      });
+      const failedBody = await responses[1 - successfulIndex].json();
+      expect(failedBody.message).toBe("Failed to start change");
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange).toMatchObject({
+        status: "in_progress", assignedToId: managerId,
+        actualStart: new Date(body.actualStart), assignedAt: new Date(body.assignedAt),
+      });
+      const savedStages = await db.select().from(changeEnvironmentStages)
+        .where(eq(changeEnvironmentStages.changeId, changeId))
+        .orderBy(changeEnvironmentStages.order);
+      expect(savedStages).toHaveLength(4);
+      expect(savedStages.map(({ environment, order, status }) => ({ environment, order, status })))
+        .toEqual(expectedStages);
+      expect(body.stages.map((stage: { id: string }) => stage.id))
+        .toEqual(savedStages.map(stage => stage.id));
+      const sequence = await appPool.query<{ last_value: string }>(
+        "SELECT last_value::text FROM fail_default_change_stage_once",
+      );
+      expect(sequence.rows[0].last_value).toBe("2");
+    } finally {
+      if (transactionOpen) await blocker.query("ROLLBACK");
+      blocker.release();
+      await Promise.allSettled(requests);
+      await appPool.query("DROP TRIGGER IF EXISTS fail_first_default_stage ON change_environment_stages");
+      await appPool.query("DROP FUNCTION IF EXISTS fail_first_default_stage()");
+      await appPool.query("DROP SEQUENCE IF EXISTS fail_default_change_stage_once");
+      permissionSpy.mockRestore();
+      await db.delete(changeEnvironmentStages).where(eq(changeEnvironmentStages.changeId, changeId));
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, managerId));
+    }
+  }, 15_000);
+
   it("rolls back a failed stage setup and repairs it on a start retry", async () => {
     const managerId = randomUUID();
     const changeId = randomUUID();
