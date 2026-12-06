@@ -1684,7 +1684,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 ;
 
 
-  it("records a new manual submission time and preserves it on later edits", async () =>
+  it("uses server time when a rejected change is resubmitted with a client timestamp", async () =>
 {
     const userId = randomUUID();
     const changeId = randomUUID();
@@ -1705,13 +1705,22 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       body: JSON.stringify(body),
     });
 
-    const submitResponse = await update({ status: "submitted" });
+    const forgedSubmission = new Date("2099-12-31T23:59:59.000Z");
+    const resubmissionStartedAt = Date.now();
+    const submitResponse = await update({
+      status: "submitted",
+      submittedAt: forgedSubmission.toISOString(),
+    });
+    const resubmissionFinishedAt = Date.now();
     expect(submitResponse.status).toBe(200);
     const submittedResponse = await submitResponse.json() as { submittedAt: string };
     const [submitted] = await db.select().from(changes).where(eq(changes.id, changeId));
     expect(submitted.status).toBe("submitted");
     expect(submitted.submittedAt).toBeInstanceOf(Date);
     expect(submitted.submittedAt!.getTime()).toBeGreaterThan(previousSubmission.getTime());
+    expect(submitted.submittedAt!.getTime()).toBeGreaterThanOrEqual(resubmissionStartedAt);
+    expect(submitted.submittedAt!.getTime()).toBeLessThanOrEqual(resubmissionFinishedAt);
+    expect(submitted.submittedAt!.getTime()).not.toBe(forgedSubmission.getTime());
     expect(new Date(submittedResponse.submittedAt).getTime()).toBe(submitted.submittedAt!.getTime());
 
     const clientSuppliedTime = new Date("2026-11-30T12:34:56.000Z");
