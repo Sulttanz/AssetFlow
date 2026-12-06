@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import 
 {
@@ -6246,8 +6247,30 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       approverLabel: "CAB Approver", decision: "pending",
     });
     const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const eventMessages: string[] = [];
+    const stateAtPublish: Array<Promise<{ removedAt: Date | null | undefined; auditCount: number }>> = [];
+    let unsubscribeCabEvents: (() => Promise<void>) | undefined;
 
     try {
+      const { subscribeToCabEvents } = await import("./cab-events");
+      const eventResponse = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        writableEnded: false,
+        write: (message: string) => {
+          eventMessages.push(message);
+          stateAtPublish.push((async () => {
+            const [approvalAtPublish] = await db.select().from(changeApprovals)
+              .where(eq(changeApprovals.id, approvalId));
+            const auditsAtPublish = await db.select().from(auditLogs)
+              .where(eq(auditLogs.recordId, approvalId));
+            return { removedAt: approvalAtPublish?.removedAt, auditCount: auditsAtPublish.length };
+          })());
+          return true;
+        },
+      });
+      unsubscribeCabEvents = await subscribeToCabEvents(eventResponse as any, managerId, randomUUID()) ?? undefined;
+      if (!unsubscribeCabEvents) throw new Error("Could not subscribe to CAB change events for the test");
+
       await appPool.query(`
         CREATE FUNCTION reject_cab_removal_audit() RETURNS trigger AS $$
         BEGIN
@@ -6285,6 +6308,8 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       const [missingAudit] = await db.select().from(auditLogs).where(eq(auditLogs.recordId, approvalId));
       expect(missingAudit).toBeUndefined();
       expect(await storage.getChangeApprovals(changeId)).toHaveLength(1);
+      expect(eventMessages).toEqual([]);
+      expect(stateAtPublish).toHaveLength(0);
 
       await appPool.query("DROP TRIGGER reject_cab_removal_audit ON audit_logs");
       const retryResponse = await fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
@@ -6316,9 +6341,15 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         ipAddress: "198.51.100.42",
         userAgent: "cab-removal-successful-retry",
       });
+      expect(eventMessages).toEqual(["event: cab-change\ndata: {}\n\n"]);
+      const publishState = await Promise.all(stateAtPublish);
+      expect(publishState).toHaveLength(1);
+      expect(publishState[0]?.removedAt).toBeInstanceOf(Date);
+      expect(publishState[0]?.auditCount).toBe(1);
     } finally {
       await appPool.query("DROP TRIGGER IF EXISTS reject_cab_removal_audit ON audit_logs");
       await appPool.query("DROP FUNCTION IF EXISTS reject_cab_removal_audit()");
+      await unsubscribeCabEvents?.();
       permissionSpy.mockRestore();
     }
   });
