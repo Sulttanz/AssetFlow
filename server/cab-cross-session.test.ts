@@ -26,6 +26,7 @@ const store = vi.hoisted(() => ({
   removeChangeApproval: vi.fn(),
   updateChangeApproval: vi.fn(),
   updateChange: vi.fn(),
+  updateChangeWithCabStatusGuard: vi.fn(),
   createAuditLog: vi.fn(),
   getAssets: vi.fn(),
   getMaintenanceSchedules: vi.fn(),
@@ -121,6 +122,7 @@ describe("CAB route notifications across signed-in sessions", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    store.updateChangeWithCabStatusGuard.mockReset();
     vi.spyOn(projectWorkspace, "getProjectRiskReviewAlerts").mockResolvedValue([]);
     vi.spyOn(projectWorkspace, "getUnownedProjectRiskReviewAlerts").mockResolvedValue([]);
     cabLeases.length = 0;
@@ -460,6 +462,75 @@ describe("CAB route notifications across signed-in sessions", () => {
         removedAt: null,
       }]);
     }
+  });
+
+  it("restores a manager blocker when a rejected change is resubmitted with a pending deleted approver", async () => {
+    const manager = await login("manager");
+    const assignedApproval: Approval = {
+      id: "approval-deleted-reviewer",
+      changeId: change.id,
+      approverId: null,
+      originalApproverId: "deleted-reviewer",
+      decision: "pending",
+      removedAt: null,
+      removedById: null,
+      decidedAt: null,
+    };
+    approvals.push(assignedApproval);
+    change.status = "rejected";
+    store.getDisabledCabAlertChanges.mockImplementation(async () =>
+      change.status === "submitted" ? [{
+        id: change.id,
+        changeNumber: change.changeNumber,
+        title: change.title,
+        type: change.type,
+        approverLabel: "Former Reviewer",
+        approverAccountStatus: "deleted",
+      }] : []);
+
+    const rejectedAlertsResponse = await request("/api/alerts", manager);
+    expect(rejectedAlertsResponse.status).toBe(200);
+    expect((await rejectedAlertsResponse.json()).filter((alert: { title: string }) =>
+      alert.title.startsWith("Blocked CAB:"))).toEqual([]);
+
+    const rejectedHistoryResponse = await request("/api/changes?page=1&pageSize=25", manager);
+    expect((await rejectedHistoryResponse.json()).changes[0].approvals).toMatchObject([{
+      id: assignedApproval.id,
+      decision: "pending",
+      removedAt: null,
+    }]);
+
+    store.updateChangeWithCabStatusGuard.mockImplementationOnce(async (
+      changeId: string,
+      updates: Record<string, unknown>,
+      options: { allowedCurrentStatuses: string[] },
+    ) => {
+      expect(changeId).toBe(change.id);
+      expect(options.allowedCurrentStatuses).toEqual(["draft", "rejected"]);
+      if (change.status !== "rejected") return { statusInvalid: true };
+      change.status = String(updates.status);
+      return { change: { ...change } };
+    });
+    const submitResponse = await request(`/api/changes/${change.id}/submit`, manager, "POST");
+    expect(submitResponse.status).toBe(200);
+    expect((await submitResponse.json()).status).toBe("submitted");
+
+    const resubmittedAlertsResponse = await request("/api/alerts", manager);
+    const blockers = (await resubmittedAlertsResponse.json()).filter((alert: { title: string }) =>
+      alert.title.startsWith("Blocked CAB:"));
+    expect(blockers).toMatchObject([{
+      type: "cab",
+      title: `Blocked CAB: ${change.changeNumber}`,
+      changeId: change.id,
+      link: `/changes?approval=${change.id}`,
+    }]);
+
+    const resubmittedHistoryResponse = await request("/api/changes?page=1&pageSize=25", manager);
+    expect((await resubmittedHistoryResponse.json()).changes[0].approvals).toMatchObject([{
+      id: assignedApproval.id,
+      decision: "pending",
+      removedAt: null,
+    }]);
   });
 
   it("restores a manager blocker when a reactivated reviewer is disabled again", async () => {

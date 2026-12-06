@@ -39,6 +39,8 @@ describe("CAB alert storage query", () => {
     { id: "change-8", changeNumber: "CHG-000008", title: "Failed with deleted reviewer", type: "normal", status: "failed", approverLabel: "Former Reviewer", approverId: null, approverIsActive: null, createdAt: new Date("2026-10-06T10:00:00Z") },
     { id: "change-9", changeNumber: "CHG-000009", title: "Cancelled with disabled reviewer", type: "normal", status: "cancelled", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-07T10:00:00Z") },
     { id: "change-10", changeNumber: "CHG-000010", title: "Cancelled with deleted reviewer", type: "normal", status: "cancelled", approverLabel: "Former Reviewer", approverId: null, approverIsActive: null, createdAt: new Date("2026-10-08T10:00:00Z") },
+    { id: "change-11", changeNumber: "CHG-000011", title: "Rejected with disabled reviewer", type: "normal", status: "rejected", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-09T10:00:00Z") },
+    { id: "change-12", changeNumber: "CHG-000012", title: "Rejected with deleted reviewer", type: "normal", status: "rejected", approverLabel: "Former Reviewer", approverId: null, approverIsActive: null, createdAt: new Date("2026-10-10T10:00:00Z") },
   ];
   let query: {
     selection?: Record<string, unknown>;
@@ -58,6 +60,8 @@ describe("CAB alert storage query", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     disabledApproverRows[0].approverIsActive = false;
+    disabledApproverRows.filter(row => row.id === "change-11" || row.id === "change-12")
+      .forEach(row => { row.status = "rejected"; });
     query = {};
     database.selectDistinct.mockImplementation((selection: Record<string, unknown>) => {
       query = {};
@@ -192,6 +196,41 @@ describe("CAB alert storage query", () => {
     expect(query.whereSql).toContain('"changes"."status" = $3');
     expect(query.whereParams).toEqual([false, "pending", "submitted"]);
     expect(query.selection).toHaveProperty("approverLabel");
+  });
+
+  it("restores blockers when a rejected change with pending assignments is resubmitted", async () => {
+    const storage = new DatabaseStorage();
+    const rejectedIds = ["change-11", "change-12"];
+    const labels = ["Inactive Reviewer", "Former Reviewer"];
+
+    for (const id of rejectedIds) {
+      expect((await storage.getDisabledCabAlertChanges()).map(row => row.id)).not.toContain(id);
+    }
+
+    disabledApproverRows
+      .filter(row => rejectedIds.includes(row.id))
+      .forEach(row => { row.status = "submitted"; });
+
+    const resubmitted = await storage.getDisabledCabAlertChanges();
+    expect(resubmitted.filter(row => rejectedIds.includes(row.id))).toEqual([
+      {
+        id: "change-11",
+        changeNumber: "CHG-000011",
+        title: "Rejected with disabled reviewer",
+        type: "normal",
+        approverLabel: labels[0],
+        approverAccountStatus: "disabled",
+      },
+      {
+        id: "change-12",
+        changeNumber: "CHG-000012",
+        title: "Rejected with deleted reviewer",
+        type: "normal",
+        approverLabel: labels[1],
+        approverAccountStatus: "deleted",
+      },
+    ]);
+    expect(query.whereParams).toEqual([false, "pending", "submitted"]);
   });
 
   it("excludes failed and cancelled blockers without hiding their pending approval history", async () => {
