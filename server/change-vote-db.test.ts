@@ -10002,6 +10002,114 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     15_000,
   );
 
+  it("leaves removed CAB decision history unchanged when escalation resets active approvals", async () => {
+    const managerId = randomUUID();
+    const activeApproverId = randomUUID();
+    const removedApproverId = randomUUID();
+    const changeId = randomUUID();
+    const activeApprovalId = randomUUID();
+    const removedApprovalId = randomUUID();
+    const activeDecisionAt = new Date("2026-10-18T09:00:00.000Z");
+    const removedDecisionAt = new Date("2026-10-18T09:30:00.000Z");
+    const removedAt = new Date("2026-10-18T10:00:00.000Z");
+    await db.insert(users).values([
+      {
+        id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "CAB", lastName: "Manager",
+      },
+      {
+        id: activeApproverId, username: `approver-${activeApproverId}`, email: `${activeApproverId}@example.invalid`,
+        password: "test-only", firstName: "Current", lastName: "Approver",
+      },
+      {
+        id: removedApproverId, username: `approver-${removedApproverId}`, email: `${removedApproverId}@example.invalid`,
+        password: "test-only", firstName: "Removed", lastName: "Approver",
+      },
+    ]);
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Escalation with removed CAB history",
+      type: "standard", risk: "low", status: "submitted", cabRequired: true,
+      cabReviewVersion: 1,
+    });
+    await db.insert(changeApprovals).values([
+      {
+        id: activeApprovalId, changeId, approverId: activeApproverId,
+        originalApproverId: activeApproverId, approverLabel: "Current Approver",
+        decision: "approved", comments: "Approved on active review",
+        decidedAt: activeDecisionAt, reviewVersion: 1, decisionHistory: [],
+      },
+      {
+        id: removedApprovalId, changeId, approverId: removedApproverId,
+        originalApproverId: removedApproverId, approverLabel: "Removed Approver",
+        decision: "rejected", comments: "Final decision before removal",
+        decidedAt: removedDecisionAt, reviewVersion: 1,
+        decisionHistory: [{
+          decision: "approved",
+          comments: "Earlier decision",
+          decidedAt: "2026-10-18T09:15:00.000Z",
+          supersededAt: "2026-10-18T09:20:00.000Z",
+          reviewVersion: 1,
+          reason: "The approver recorded a later decision.",
+        }],
+        removedAt, removedById: managerId, removedByLabel: "CAB Manager",
+      },
+    ]);
+    const [removedBefore] = await db.select().from(changeApprovals)
+      .where(eq(changeApprovals.id, removedApprovalId));
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    try {
+      const response = await fetch(`${baseUrl}/api/changes/${changeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": managerId },
+        body: JSON.stringify({ risk: "high" }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        risk: "high", status: "submitted", cabRequired: true,
+        cabReviewVersion: 2, cabReviewReset: true,
+      });
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange).toMatchObject({
+        risk: "high", cabReviewVersion: 2, status: "submitted", cabRequired: true,
+      });
+      expect(savedChange.cabEscalationHistory).toEqual([
+        expect.objectContaining({
+          previousRisk: "low", resultingRisk: "high",
+          previousReviewVersion: 1, reviewVersion: 2,
+        }),
+      ]);
+
+      const [activeAfter] = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.id, activeApprovalId));
+      expect(activeAfter).toMatchObject({
+        decision: "pending", comments: null, decidedAt: null, reviewVersion: 2,
+        removedAt: null,
+      });
+      expect(activeAfter.decisionHistory).toEqual([
+        expect.objectContaining({
+          decision: "approved",
+          comments: "Approved on active review",
+          decidedAt: activeDecisionAt.toISOString(),
+          reviewVersion: 1,
+          supersededAt: expect.any(String),
+        }),
+      ]);
+
+      const [removedAfter] = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.id, removedApprovalId));
+      expect(removedAfter).toEqual(removedBefore);
+      expect(JSON.stringify(removedAfter)).toBe(JSON.stringify(removedBefore));
+      expect(await storage.getChangeApprovals(changeId)).toEqual([activeAfter]);
+      expect(await storage.getAllChangeApprovalRecords(changeId)).toHaveLength(2);
+    } finally {
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+  }, 15_000);
+
   it("persists every CAB review reset even when no approvers have been assigned", async () => {
     const managerId = randomUUID();
     const changeId = randomUUID();
