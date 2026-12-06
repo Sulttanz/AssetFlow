@@ -208,6 +208,53 @@ describe("change calendar conflict detection", () => {
     expect(document.querySelector(`[data-calendar-date="${otherDate}"]`)?.textContent).not.toContain("CHG-TZ-1");
   });
 
+  it.each([
+    ["America/Los_Angeles", ["2026-12-31", "2027-01-01"], ["2026-12-30", "2027-01-02"]],
+    ["Pacific/Kiritimati", ["2026-12-31", "2027-01-01"], ["2027-01-02"]],
+  ] as const)(
+    "renders blackout warnings only on covered local days in %s",
+    async (timeZone, coveredDates, uncoveredDates) => {
+      process.env.TZ = timeZone;
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-15T12:00:00.000Z"));
+
+      const changes = [
+        change("CHG-TZ-BLACKOUT", "2026-12-31T00:15:00.000Z", "2027-01-03T00:15:00.000Z"),
+      ];
+      const blackouts = [{
+        id: "BLACKOUT-TZ-RANGE",
+        title: "Year-end freeze",
+        reason: null,
+        startDate: "2026-12-31",
+        endDate: "2027-01-01",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      }];
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ changes, blackouts }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })));
+      renderedQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+      render(createElement(
+        QueryClientProvider,
+        { client: renderedQueryClient },
+        createElement(ChangeCalendar, { canManage: false }),
+      ));
+
+      for (const date of coveredDates) {
+        const cell = document.querySelector(`[data-calendar-date="${date}"]`) as HTMLElement;
+        const event = await within(cell).findByRole("link", { name: /CHG-TZ-BLACKOUT/ });
+        expect(within(event).getByLabelText("Collision: blackout Year-end freeze")).toBeTruthy();
+      }
+
+      for (const date of uncoveredDates) {
+        const cell = document.querySelector(`[data-calendar-date="${date}"]`) as HTMLElement;
+        const event = await within(cell).findByRole("link", { name: /CHG-TZ-BLACKOUT/ });
+        expect(within(event).queryByLabelText("Collision: blackout Year-end freeze")).toBeNull();
+      }
+    },
+  );
+
   it("changes event dates, times, and blackout markers without changing stored timestamps", async () => {
     process.env.TZ = "America/Los_Angeles";
     HTMLElement.prototype.scrollIntoView = vi.fn();
