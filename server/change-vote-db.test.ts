@@ -58,6 +58,10 @@ import
 const testDatabaseUrl = process.env.VITEST_TEST_DATABASE_URL
 ;
 
+const authTestState = vi.hoisted(() => ({
+  permissionMiddleware: null as null | ((permission: string) => any),
+}));
+
 const databaseIntegrationEnabled =
   process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" &&
   process.env.VITEST_NATIVE_PG === "1" &&
@@ -95,7 +99,10 @@ vi.mock("./auth", () => (
 ,
   requireAuth: (req: express.Request, res: express.Response, next: express.NextFunction) =>
     req.isAuthenticated() ? next() : res.sendStatus(401),
-  requirePermission: () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
+  requirePermission: (permission: string) => (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const realMiddleware = authTestState.permissionMiddleware;
+    return realMiddleware ? realMiddleware(permission)(req, res, next) : next();
+  },
   requireAnyPermission: () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
   hashPassword: vi.fn(),
 }
@@ -2283,6 +2290,51 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       expect(new Date(responseChange.actualEnd).getTime()).toBe(savedChange.actualEnd!.getTime());
     } finally {
       await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, userId));
+    }
+  });
+
+  it("rejects dedicated completion for a user without change_manage", async () => {
+    const userId = randomUUID();
+    const changeId = randomUUID();
+    const roleId = randomUUID();
+    const { requirePermission: realRequirePermission } =
+      await vi.importActual<typeof import("./auth")>("./auth");
+
+    await db.insert(users).values({
+      id: userId, username: `employee-${userId}`, email: `${userId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Employee",
+    });
+    await db.insert(roles).values({
+      id: roleId,
+      name: `completion-test-no-manager-${roleId}`,
+      isSystemRole: false,
+    });
+    await db.insert(userRoles).values({ userId, roleId });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Unauthorized completion",
+      type: "standard", status: "in_progress", risk: "low", actualEnd: null,
+    });
+
+    try {
+      expect(await storage.getUserPermissions(userId)).not.toContain("change_manage");
+      authTestState.permissionMiddleware = realRequirePermission;
+
+      const response = await fetch(`${baseUrl}/api/changes/${changeId}/complete`, {
+        method: "POST",
+        headers: { "x-test-user": userId },
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: "Insufficient permissions" });
+
+      const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(savedChange.status).toBe("in_progress");
+      expect(savedChange.actualEnd).toBeNull();
+    } finally {
+      authTestState.permissionMiddleware = null;
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(userRoles).where(eq(userRoles.userId, userId));
+      await db.delete(roles).where(eq(roles.id, roleId));
       await db.delete(users).where(eq(users.id, userId));
     }
   });
