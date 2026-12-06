@@ -299,4 +299,128 @@ describe.skipIf(!databaseIntegrationEnabled)("CAB approvals after an approver ac
       await db.delete(users).where(eq(users.id, approverId));
     }
   });
+
+  it("keeps one CAB removal and its manager label when account deletion queues behind it", async () => {
+    const suffix = randomUUID();
+    const managerId = randomUUID();
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    await db.insert(users).values([
+      {
+        id: managerId,
+        username: `cab-race-manager-${suffix}`,
+        email: `cab-race-manager-${suffix}@example.invalid`,
+        password: "test-only",
+        firstName: "Taylor",
+        lastName: "Manager",
+      },
+      {
+        id: approverId,
+        username: `cab-race-approver-${suffix}`,
+        email: `cab-race-approver-${suffix}@example.invalid`,
+        password: "test-only",
+        firstName: "Casey",
+        lastName: "Reviewer",
+      },
+    ]);
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `CAB-TEST-${suffix}`,
+      title: "Concurrent CAB removal and manager deletion",
+      type: "normal",
+      status: "submitted",
+      cabRequired: true,
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId,
+      changeId,
+      approverId,
+      originalApproverId: approverId,
+      approverLabel: "Casey Reviewer",
+      decision: "pending",
+    });
+
+    const lockClient = await appPool.connect();
+    let transactionOpen = false;
+    let removal: ReturnType<typeof storage.removeChangeApproval> | undefined;
+    let deletion: ReturnType<typeof storage.deleteUser> | undefined;
+    const waitForLockingQuery = async (pattern: string) => {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const result = await appPool.query<{ waiting: boolean }>(`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+              AND state = 'active'
+              AND query ILIKE $1
+          ) AS waiting
+        `, [pattern]);
+        if (result.rows[0]?.waiting) return true;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return false;
+    };
+
+    try {
+      await lockClient.query("BEGIN");
+      transactionOpen = true;
+      await lockClient.query('SELECT "id" FROM "users" WHERE "id" = $1 FOR UPDATE', [managerId]);
+
+      // Queue removal first on the manager row, then queue deletion behind it.
+      // Releasing the fixture lock makes PostgreSQL serialize both operations.
+      removal = storage.removeChangeApproval(approvalId, managerId);
+      expect(await waitForLockingQuery('%from "users"%for key share%')).toBe(true);
+      deletion = storage.deleteUser(managerId);
+      expect(await waitForLockingQuery('%delete from "users"%')).toBe(true);
+
+      await lockClient.query("COMMIT");
+      transactionOpen = false;
+      await expect(removal).resolves.toMatchObject({
+        id: approvalId,
+        removedById: managerId,
+        removedByLabel: "Taylor Manager",
+      });
+      await expect(deletion).resolves.toBe(true);
+
+      const [history] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
+      expect(history).toMatchObject({
+        id: approvalId,
+        changeId,
+        approverId,
+        originalApproverId: approverId,
+        approverLabel: "Casey Reviewer",
+        decision: "pending",
+        removedById: null,
+        removedByLabel: "Taylor Manager",
+      });
+      expect(history.removedAt).toBeInstanceOf(Date);
+      expect(await db.select().from(changeApprovals).where(eq(changeApprovals.changeId, changeId))).toHaveLength(1);
+      expect(await storage.getChangeApprovals(changeId)).toEqual([]);
+      expect(await storage.getAllChangeApprovalRecords(changeId)).toHaveLength(1);
+
+      const removalAudits = await db.select().from(auditLogs).where(eq(auditLogs.recordId, approvalId));
+      expect(removalAudits).toHaveLength(1);
+      expect(removalAudits[0]).toMatchObject({
+        userId: null,
+        actorName: "Taylor Manager",
+        action: "DELETE",
+        tableName: "change_approvals",
+        recordName: `CAB approver Casey Reviewer on change ${changeId}`,
+      });
+      expect(JSON.parse(removalAudits[0].newValues!)).toMatchObject({
+        approverLabel: "Casey Reviewer",
+        removedById: managerId,
+        removedByLabel: "Taylor Manager",
+      });
+    } finally {
+      if (transactionOpen) await lockClient.query("ROLLBACK");
+      await Promise.allSettled([removal, deletion].filter((operation): operation is Promise<unknown> => !!operation));
+      lockClient.release();
+      await db.delete(auditLogs).where(eq(auditLogs.recordId, approvalId));
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, approverId));
+      await db.delete(users).where(eq(users.id, managerId));
+    }
+  }, 15_000);
 });

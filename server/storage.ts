@@ -5184,15 +5184,20 @@ export class DatabaseStorage implements IStorage {
     removedById: string,
     auditContext: { ipAddress?: string | null; userAgent?: string | null } = {},
   ): Promise<ChangeApproval | undefined> {
-    const [remover] = await db.select().from(users).where(eq(users.id, removedById));
-    if (!remover) throw new Error("CAB remover account not found");
-    const removedByLabel = [remover.firstName, remover.lastName].filter(Boolean).join(" ") || remover.username;
-    const [target] = await db.select({ changeId: changeApprovals.changeId })
-      .from(changeApprovals)
-      .where(eq(changeApprovals.id, id));
-    if (!target) return undefined;
-
     return db.transaction(async tx => {
+      // Serialize removal with account deletion and snapshot the actor before
+      // locking the change/approval rows. A deleted manager must not leave an
+      // unlabelled removal or make its audit insert race the user foreign key.
+      const [remover] = await tx.select().from(users)
+        .where(eq(users.id, removedById))
+        .for("key share");
+      if (!remover) throw new Error("CAB remover account not found");
+      const removedByLabel = [remover.firstName, remover.lastName].filter(Boolean).join(" ") || remover.username;
+      const [target] = await tx.select({ changeId: changeApprovals.changeId })
+        .from(changeApprovals)
+        .where(eq(changeApprovals.id, id));
+      if (!target) return undefined;
+
       // Use the same parent-row lock as voting so membership changes and vote
       // status calculations see a single serialized set of active approvals.
       const [change] = await tx.select({ id: changes.id, status: changes.status }).from(changes)
