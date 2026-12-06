@@ -1122,6 +1122,9 @@ export default function Changes() {
   const selectedApproverWasDisabled = approverUsersAreVerified
     && !!addApproverUserId
     && allUsers.some(account => account.id === addApproverUserId && account.isActive === false);
+  const selectedApproverNoLongerExists = approverUsersAreVerified
+    && !!addApproverUserId
+    && !allUsers.some(account => account.id === addApproverUserId);
   async function refreshApproverUsers() {
     setApproverUsersRefreshState("refreshing");
     setAddApproverUserId("");
@@ -1911,6 +1914,11 @@ export default function Changes() {
                       {selectedApproverWasDisabled && (
                         <p role="status" className="text-xs text-amber-800">
                           This account was disabled and can’t be added. Select another active account.
+                        </p>
+                      )}
+                      {selectedApproverNoLongerExists && (
+                        <p role="status" className="text-xs text-amber-800">
+                          This account no longer exists. Select another active account.
                         </p>
                       )}
                       {(approverUsersRefreshState === "refreshing" || approverUsersQuery.isFetching) && (

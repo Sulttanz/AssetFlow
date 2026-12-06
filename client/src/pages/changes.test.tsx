@@ -1243,6 +1243,44 @@ describe("change detail CAB approvals", () => {
     expect(addButton.disabled).toBe(false);
   });
 
+  it("explains when a selected account was deleted from the refreshed user list", async () => {
+    auth.isAdmin = true;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const users = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+    ];
+    const { user, panel } = await openApprovals([], [], [], [], users);
+    let latestUsers = users;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/users") return { ok: true, json: async () => latestUsers };
+      if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) };
+      if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] };
+      if (url === "/api/changes/change-1") return { ok: true, json: async () => queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(["/api/changes", 1, "", "all", "all"])?.changes[0] };
+      return { ok: true, json: async () => [] };
+    }));
+
+    await user.click(within(panel).getByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "Riley Reviewer" }));
+    const addButton = within(panel).getByRole("button", { name: "Add Approver" }) as HTMLButtonElement;
+    expect(addButton.disabled).toBe(false);
+
+    latestUsers = users.filter(account => account.id !== "reviewer");
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+
+    await waitFor(() => {
+      expect(queryClient.getQueryData<UserSummaryFixture[]>(["/api/users"])?.some(account => account.id === "reviewer")).toBe(false);
+      expect(addButton.disabled).toBe(true);
+    });
+    expect(within(panel).getByText("This account no longer exists. Select another active account.")).toBeTruthy();
+    expect(within(panel).queryByText("This account was disabled and can’t be added. Select another active account.")).toBeNull();
+
+    await user.click(within(panel).getByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "Alice" }));
+    expect(within(panel).queryByText("This account no longer exists. Select another active account.")).toBeNull();
+    expect(addButton.disabled).toBe(false);
+  });
+
   it("hides self-assignment for a previously removed member", async () => {
     const { panel } = await openApprovals([], ["alice"]);
     expect(within(panel).queryByRole("button", { name: "Add myself as approver" })).toBeNull();
