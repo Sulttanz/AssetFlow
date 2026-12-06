@@ -54,6 +54,7 @@ describe("self profile routes", () => {
     const otherEmails = new Set((options.otherEmails ?? []).map(email => email.toLowerCase()));
     const sentVerificationUrls: string[] = [];
     const changedPasswords: string[] = [];
+    let passwordCleanupFailed = false;
     const auditProfileUpdate = vi.fn();
     const auditPasswordChange = vi.fn();
     const auditThemePreference = vi.fn();
@@ -130,7 +131,7 @@ describe("self profile routes", () => {
         if (userId !== profile.id) return "not_found";
         if (currentPassword !== "current-password") return "invalid_current_password";
         changedPasswords.push(newPassword);
-        return "changed";
+        return passwordCleanupFailed ? "changed_session_cleanup_failed" : "changed";
       },
       auditProfileUpdate,
       auditPasswordChange,
@@ -157,6 +158,7 @@ describe("self profile routes", () => {
       auditChangeReportPageSize,
       changedPasswords,
       sentVerificationUrls,
+      setPasswordCleanupFailed: (failed: boolean) => { passwordCleanupFailed = failed; },
       expirePendingToken: () => {
         if (pendingExpiresAt) pendingExpiresAt = new Date(0);
       },
@@ -371,6 +373,29 @@ describe("self profile routes", () => {
       body: JSON.stringify({ currentPassword: "current-password", newPassword: "New-strong-password-123" }),
     });
     expect(changed.status).toBe(200);
+    expect(changedPasswords).toEqual(["New-strong-password-123"]);
+    expect(auditPasswordChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a completed password change when old-session cleanup fails", async () => {
+    const { request, setPasswordCleanupFailed, auditPasswordChange, changedPasswords } = await startApi();
+    setPasswordCleanupFailed(true);
+
+    const response = await request("/api/profile/password", {
+      method: "POST",
+      headers: { "x-user-id": "user-1" },
+      body: JSON.stringify({
+        currentPassword: "current-password",
+        newPassword: "New-strong-password-123",
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      success: true,
+      sessionCleanupFailed: true,
+      message: "Your password was changed. Older sessions are blocked, but their saved records could not be removed.",
+    });
     expect(changedPasswords).toEqual(["New-strong-password-123"]);
     expect(auditPasswordChange).toHaveBeenCalledTimes(1);
   });

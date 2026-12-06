@@ -121,10 +121,16 @@ export default function ProfilePage() {
         currentPassword,
         newPassword,
       });
-      return response.json() as Promise<{ success: boolean }>;
+      return response.json() as Promise<{ success: boolean; sessionCleanupFailed?: boolean }>;
     },
-    onSuccess: () => {
-      toast({ title: t("Password updated"), description: t("Your sign-in password was changed.") });
+    onSuccess: (result) => {
+      toast(result.sessionCleanupFailed
+        ? {
+            title: t("Password changed; old sessions are blocked."),
+            description: t("Your new password is active. Older sessions are rejected, but their saved records could not be deleted."),
+            variant: "destructive",
+          }
+        : { title: t("Password updated"), description: t("Your sign-in password was changed.") });
     },
   });
 

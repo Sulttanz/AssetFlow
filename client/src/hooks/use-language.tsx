@@ -599,6 +599,8 @@ const arabic: Record<string, string> = {
   "Your personal details were saved.": "تم حفظ بياناتك الشخصية.",
   "Password updated": "تم تحديث كلمة المرور",
   "Your sign-in password was changed.": "تم تغيير كلمة مرور تسجيل الدخول.",
+  "Password changed; old sessions are blocked.": "تم تغيير كلمة المرور وحظر الجلسات القديمة.",
+  "Your new password is active. Older sessions are rejected, but their saved records could not be deleted.": "كلمة المرور الجديدة مفعّلة. تم رفض الجلسات القديمة، لكن تعذر حذف سجلاتها المحفوظة.",
   "Loading your profile…": "جارٍ تحميل ملفك الشخصي…",
   "Your profile could not be loaded.": "تعذر تحميل ملفك الشخصي.",
   "Email verification": "التحقق من البريد الإلكتروني",

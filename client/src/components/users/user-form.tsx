@@ -14,6 +14,7 @@ import { queryClient } from "@/lib/queryClient";
 import { insertUserSchema, type User, type Role } from "@shared/schema";
 import { getRoleDisplayName } from "@shared/role-catalog";
 import { useModules } from "@/hooks/use-modules";
+import { useLanguage } from "@/hooks/use-language";
 import { z } from "zod";
 
 // Create separate schemas for create and edit operations
@@ -65,6 +66,7 @@ interface UserFormProps {
 
 export default function UserForm({ user, onSuccess, onCancel }: UserFormProps) {
   const { toast } = useToast();
+  const { t } = useLanguage();
   const { isModuleEnabled } = useModules();
   const projectsEnabled = isModuleEnabled("project_management");
   const isEdit = !!user;
@@ -227,15 +229,24 @@ export default function UserForm({ user, onSuccess, onCancel }: UserFormProps) {
           }
         }
       }
-      return { updatedUser, roleWarnings };
+      return { updatedUser, roleWarnings, sessionCleanupFailed: updatedUser.sessionCleanupFailed === true };
     },
-    onSuccess: async ({ roleWarnings }) => {
+    onSuccess: async ({ roleWarnings, sessionCleanupFailed }) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["/api/users"] }),
         queryClient.invalidateQueries({ queryKey: ["/api/users", user!.id, "roles"] }),
         queryClient.invalidateQueries({ queryKey: ["/api/users", user!.id, "projects"] }),
       ]);
-      toast(roleWarnings.length
+      toast(sessionCleanupFailed
+        ? {
+            title: t("Password changed; old sessions are blocked."),
+            description: [
+              t("Your new password is active. Older sessions are rejected, but their saved records could not be deleted."),
+              ...roleWarnings,
+            ].join(" "),
+            variant: "destructive",
+          }
+        : roleWarnings.length
         ? { title: "Profile saved; role assignment incomplete", description: roleWarnings.join(" "), variant: "destructive" }
         : { title: "Success", description: "User updated successfully" });
       onSuccess();

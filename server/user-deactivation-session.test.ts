@@ -216,7 +216,7 @@ vi.mock("connect-pg-simple", () => ({
     },
 }));
 
-import { hashPassword, withUserSessionLock } from "./auth";
+import { comparePasswords, hashPassword, withUserSessionLock } from "./auth";
 import { registerRoutes } from "./routes";
 
 describe("user deactivation session revocation", () => {
@@ -399,6 +399,46 @@ describe("user deactivation session revocation", () => {
     expect(passwordChangeClient.release).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the current password-change session usable if old-session cleanup fails", async () => {
+    const currentSession = await signIn("target");
+    const oldSession = addSecondSession(currentSession);
+    const unrelatedSession = await signIn("other");
+    const newPassword = "New-correct-horse-battery-123!";
+    authTestState.sessionDeleteError = new Error("Session store unavailable: private-session-content");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const changed = await fetch(`${baseUrl}/api/profile/password`, {
+        method: "POST",
+        headers: { cookie: currentSession, "content-type": "application/json" },
+        body: JSON.stringify({
+          currentPassword: "correct horse battery staple",
+          newPassword,
+        }),
+      });
+
+      expect(changed.status).toBe(200);
+      expect(await changed.json()).toMatchObject({
+        success: true,
+        sessionCleanupFailed: true,
+        message: expect.stringMatching(/password was changed.*older sessions are blocked/i),
+      });
+      expect(await comparePasswords(newPassword, authTestState.users.get("target")!.password)).toBe(true);
+      expect(Array.from(authTestState.sessions.values())
+        .filter(saved => saved.passport?.user === "target")).toHaveLength(2);
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: currentSession } })).status).toBe(200);
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: oldSession } })).status).toBe(401);
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: unrelatedSession } })).status).toBe(200);
+      expect(errorLog).toHaveBeenCalledWith("Password changed but old session cleanup failed", {
+        operation: "self_service_password_change",
+        userId: "target",
+        errorType: "Error",
+      });
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
   it("revokes the reset user's sessions while keeping the administrator and unrelated users signed in", async () => {
     const targetSession = await signIn("target");
     const secondTargetSession = addSecondSession(targetSession);
@@ -431,6 +471,45 @@ describe("user deactivation session revocation", () => {
     });
     expect(oldPasswordLogin.status).toBe(401);
     expect(await signIn("target", newPassword)).toBeTruthy();
+  });
+
+  it("reports a completed administrator reset when saved session cleanup fails", async () => {
+    const targetSession = await signIn("target");
+    const secondTargetSession = addSecondSession(targetSession);
+    const unrelatedSession = await signIn("other");
+    const administratorSession = await signIn("admin");
+    const newPassword = "Admin-reset-password-2026!";
+    authTestState.sessionDeleteError = new Error("Session store unavailable: private-session-content");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const reset = await fetch(`${baseUrl}/api/users/target`, {
+        method: "PUT",
+        headers: { cookie: administratorSession, "content-type": "application/json" },
+        body: JSON.stringify({ password: newPassword }),
+      });
+
+      expect(reset.status).toBe(200);
+      expect(await reset.json()).toMatchObject({
+        sessionCleanupFailed: true,
+        message: expect.stringMatching(/password changed.*older sessions are blocked/i),
+      });
+      expect(await comparePasswords(newPassword, authTestState.users.get("target")!.password)).toBe(true);
+      expect(Array.from(authTestState.sessions.values())
+        .filter(saved => saved.passport?.user === "target")).toHaveLength(2);
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: targetSession } })).status).toBe(401);
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: secondTargetSession } })).status).toBe(401);
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: administratorSession } })).status).toBe(200);
+      expect((await fetch(`${baseUrl}/api/user`, { headers: { cookie: unrelatedSession } })).status).toBe(200);
+      expect(errorLog).toHaveBeenCalledWith("Password changed but old session cleanup failed", {
+        operation: "administrator_password_reset",
+        actorUserId: "admin",
+        targetUserId: "target",
+        errorType: "Error",
+      });
+    } finally {
+      errorLog.mockRestore();
+    }
   });
 
   it("rejects a login verified with the old password before the password change", async () => {

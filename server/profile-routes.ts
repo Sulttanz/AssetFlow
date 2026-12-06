@@ -65,7 +65,11 @@ export const selfPasswordChangeSchema = z.object({
     .regex(/[^A-Za-z0-9]/, "Include a symbol."),
 }).strict();
 
-export type ProfilePasswordChangeResult = "changed" | "invalid_current_password" | "not_found";
+export type ProfilePasswordChangeResult =
+  | "changed"
+  | "changed_session_cleanup_failed"
+  | "invalid_current_password"
+  | "not_found";
 export type EmailVerificationResult = "verified" | "expired" | "invalid" | "email_taken";
 
 export type ProfileRouteServices = {
@@ -426,7 +430,13 @@ export function registerProfileRoutes(
         return res.status(400).json({ message: "Current password is incorrect." });
       }
       await services.auditPasswordChange?.(req);
-      return res.json({ success: true });
+      return res.json({
+        success: true,
+        ...(result === "changed_session_cleanup_failed" ? {
+          sessionCleanupFailed: true,
+          message: "Your password was changed. Older sessions are blocked, but their saved records could not be removed.",
+        } : {}),
+      });
     } catch (error) {
       console.error("Failed to change signed-in user password:", error);
       return res.status(500).json({ message: "Unable to change your password right now." });

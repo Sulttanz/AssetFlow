@@ -1184,7 +1184,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const updated = await storage.updateUser(userId, { password, lastLogin });
         if (!updated) return "not_found";
         currentSession.loginStamp = lastLogin.toISOString();
-        await invalidateOtherUserSessions(userId, currentSessionId);
+        try {
+          await invalidateOtherUserSessions(userId, currentSessionId);
+        } catch (error) {
+          console.error("Password changed but old session cleanup failed", {
+            operation: "self_service_password_change",
+            userId,
+            errorType: error instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name)
+              ? error.name
+              : "UnknownError",
+          });
+          return "changed_session_cleanup_failed";
+        }
         return "changed";
       }),
     setPendingEmailVerification: async (userId, email, tokenHash, expiresAt) => {
@@ -1439,6 +1450,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         };
       }
 
+      let sessionCleanupFailed = false;
       const user = oldUser?.isActive && validatedData.isActive === false
         ? await withUserSessionLock(req.params.id, async () => {
             if (isPasswordReset) {
@@ -1543,9 +1555,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
               // their own account; otherwise revoke every session for the target.
               if (req.user?.id === req.params.id) {
                 req.session.loginStamp = lastLogin.toISOString();
-                await invalidateOtherUserSessions(req.params.id, req.sessionID);
+                try {
+                  await invalidateOtherUserSessions(req.params.id, req.sessionID);
+                } catch (error) {
+                  sessionCleanupFailed = true;
+                  console.error("Password changed but old session cleanup failed", {
+                    operation: "administrator_password_reset",
+                    actorUserId: req.user?.id,
+                    targetUserId: req.params.id,
+                    errorType: error instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name)
+                      ? error.name
+                      : "UnknownError",
+                  });
+                }
               } else {
-                await invalidateUserSessions(req.params.id);
+                try {
+                  await invalidateUserSessions(req.params.id);
+                } catch (error) {
+                  sessionCleanupFailed = true;
+                  console.error("Password changed but old session cleanup failed", {
+                    operation: "administrator_password_reset",
+                    actorUserId: req.user?.id,
+                    targetUserId: req.params.id,
+                    errorType: error instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name)
+                      ? error.name
+                      : "UnknownError",
+                  });
+                }
               }
               return updated;
             })
@@ -1570,7 +1606,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Remove password from response for security
       const { password, ...userWithoutPassword } = user;
-      res.json(userWithoutPassword);
+      res.json({
+        ...userWithoutPassword,
+        ...(sessionCleanupFailed ? {
+          sessionCleanupFailed: true,
+          message: "Password changed. Older sessions are blocked, but their saved records could not be removed.",
+        } : {}),
+      });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return res.status(400).json({ message: "Invalid user data", errors: error.issues });
