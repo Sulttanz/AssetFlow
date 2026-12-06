@@ -4990,13 +4990,14 @@ export class DatabaseStorage implements IStorage {
   }
   async updateChange(id: string, change: Partial<InsertChange>, assignmentAuditContext?: ChangeAssignmentAuditContext): Promise<Change | undefined> {
     return db.transaction(async tx => {
+      // Match guarded lifecycle updates and CAB removal: account before change.
+      await requireActiveChangeAssignee(tx, change.assignedToId);
       const [current] = await tx.select({
         assignedToId: changes.assignedToId,
         changeNumber: changes.changeNumber,
         title: changes.title,
       }).from(changes).where(eq(changes.id, id)).for("update");
       if (!current) return undefined;
-      await requireActiveChangeAssignee(tx, change.assignedToId);
       const [updated] = await tx.update(changes).set({ ...change, updatedAt: new Date() })
         .where(eq(changes.id, id)).returning();
       if (
@@ -5030,6 +5031,10 @@ export class DatabaseStorage implements IStorage {
     },
   ) {
     return db.transaction(async tx => {
+      // Account locks precede the parent change lock so a start that assigns
+      // its caller cannot deadlock with CAB removal, which snapshots the
+      // remover account before locking the same change row.
+      await requireActiveChangeAssignee(tx, change.assignedToId);
       // CAB votes and competing guarded updates serialize on this parent row.
       // Each risk/type escalation must derive its resulting fields, history
       // append, and review version from the latest committed change, not the
@@ -5055,7 +5060,6 @@ export class DatabaseStorage implements IStorage {
       if (options?.disallowedCurrentStatuses?.includes(current.status)) {
         return { change: undefined, cabPending: false, statusInvalid: true };
       }
-      await requireActiveChangeAssignee(tx, change.assignedToId);
 
       let guardedChange: Partial<InsertChange> & { cabEscalationHistory?: Change["cabEscalationHistory"] } = change;
       const resultantType = change.type ?? current.type;

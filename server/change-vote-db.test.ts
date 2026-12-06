@@ -8143,6 +8143,282 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     15_000,
   );
 
+  it.each(["start", "removal"] as const)(
+    "keeps CAB removal and change start consistent when %s commits first",
+    async first => {
+      const managerId = randomUUID();
+      const rejectedApproverId = randomUUID();
+      const pendingApproverId = randomUUID();
+      const changeId = randomUUID();
+      const rejectedApprovalId = randomUUID();
+      const pendingApprovalId = randomUUID();
+      const submittedAt = new Date("2026-10-01T10:00:00.000Z");
+
+      await db.insert(users).values([
+        { id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+          password: "test-only", firstName: "CAB", lastName: "Manager" },
+        { id: rejectedApproverId, username: `approver-${rejectedApproverId}`,
+          email: `${rejectedApproverId}@example.invalid`, password: "test-only",
+          firstName: "CAB", lastName: "Approver" },
+        { id: pendingApproverId, username: `approver-${pendingApproverId}`,
+          email: `${pendingApproverId}@example.invalid`, password: "test-only",
+          firstName: "CAB", lastName: "Approver" },
+      ]);
+      await db.insert(changes).values({
+        id: changeId,
+        changeNumber: `TEST-${changeId}`,
+        title: "CAB removal versus change start",
+        type: "standard",
+        risk: "low",
+        status: "approved",
+        cabRequired: false,
+        submittedAt,
+      });
+      await db.insert(changeApprovals).values([
+        {
+          id: rejectedApprovalId,
+          changeId,
+          approverId: rejectedApproverId,
+          originalApproverId: rejectedApproverId,
+          approverLabel: "CAB Approver",
+          decision: "rejected",
+          decidedAt: submittedAt,
+        },
+        {
+          id: pendingApprovalId,
+          changeId,
+          approverId: pendingApproverId,
+          originalApproverId: pendingApproverId,
+          approverLabel: "CAB Approver",
+          decision: "pending",
+        },
+      ]);
+
+      const blocker = await appPool.connect();
+      let transactionOpen = false;
+      let startRequest: Promise<Response> | undefined;
+      let removalRequest: Promise<Response> | undefined;
+      let blockerPid = 0;
+      const waitForLockWaiters = async (expected: number) => {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const { rows: [{ waiting }] } = await appPool.query<{ waiting: number }>(`
+            WITH RECURSIVE blocked_chain(pid) AS (
+              SELECT activity.pid
+              FROM pg_stat_activity AS activity
+              WHERE $1 = ANY(pg_blocking_pids(activity.pid))
+                AND activity.wait_event_type = 'Lock'
+                AND activity.state = 'active'
+                AND (
+                  (
+                    activity.query ILIKE '%FOR UPDATE%'
+                    AND (
+                      activity.query ILIKE '%"changes"%'
+                      OR activity.query ILIKE '%"users"%'
+                    )
+                  )
+                  OR (
+                    activity.query ILIKE '%FOR KEY SHARE%'
+                    AND activity.query ILIKE '%"users"%'
+                  )
+                )
+              UNION
+              SELECT activity.pid
+              FROM pg_stat_activity AS activity
+              JOIN blocked_chain AS upstream
+                ON upstream.pid = ANY(pg_blocking_pids(activity.pid))
+              WHERE activity.wait_event_type = 'Lock'
+                AND activity.state = 'active'
+                AND (
+                  (
+                    activity.query ILIKE '%FOR UPDATE%'
+                    AND (
+                      activity.query ILIKE '%"changes"%'
+                      OR activity.query ILIKE '%"users"%'
+                    )
+                  )
+                  OR (
+                    activity.query ILIKE '%FOR KEY SHARE%'
+                    AND activity.query ILIKE '%"users"%'
+                  )
+                )
+            )
+            SELECT COUNT(*)::int AS waiting
+            FROM blocked_chain
+          `, [blockerPid]);
+          if (waiting >= expected) return;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        throw new Error(`Expected ${expected} HTTP operation(s) waiting on the change row lock`);
+      };
+      const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+
+      try {
+        await blocker.query("BEGIN");
+        transactionOpen = true;
+        const { rows: [{ pid }] } = await blocker.query<{ pid: number }>(
+          "SELECT pg_backend_pid() AS pid",
+        );
+        blockerPid = pid;
+        await blocker.query('SELECT id FROM "changes" WHERE id = $1 FOR UPDATE', [changeId]);
+
+        const start = () => fetch(`${baseUrl}/api/changes/${changeId}/start`, {
+          method: "POST",
+          headers: { "x-test-user": managerId },
+        });
+        const remove = () => fetch(
+          `${baseUrl}/api/changes/${changeId}/approvals/${pendingApprovalId}`,
+          { method: "DELETE", headers: { "x-test-user": managerId } },
+        );
+
+        if (first === "start") {
+          startRequest = start();
+          await waitForLockWaiters(1);
+          removalRequest = remove();
+        } else {
+          removalRequest = remove();
+          await waitForLockWaiters(1);
+          startRequest = start();
+        }
+        await waitForLockWaiters(2);
+        await blocker.query("COMMIT");
+        transactionOpen = false;
+
+        const [startResponse, removalResponse] = await Promise.all([startRequest, removalRequest]);
+        expect(removalResponse.status).toBe(200);
+        expect(await removalResponse.json()).toEqual({ success: true });
+        const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+        const [removedApproval] = await db.select().from(changeApprovals)
+          .where(eq(changeApprovals.id, pendingApprovalId));
+
+        expect(removedApproval.removedAt).toBeInstanceOf(Date);
+        expect(removedApproval.removedById).toBe(managerId);
+        expect(savedChange.submittedAt).toEqual(submittedAt);
+        if (first === "start") {
+          expect(startResponse.status).toBe(200);
+          const started = await startResponse.json();
+          expect(started).toMatchObject({ status: "in_progress", actualStart: expect.any(String) });
+          expect(savedChange.status).toBe("in_progress");
+          expect(savedChange.actualStart).toEqual(new Date(started.actualStart));
+          expect(await storage.getChangeStages(changeId)).toHaveLength(4);
+        } else {
+          expect(startResponse.status).toBe(400);
+          expect(await startResponse.json()).toMatchObject({
+            message: "Change must be approved before starting",
+          });
+          expect(savedChange.status).toBe("rejected");
+          expect(savedChange.actualStart).toBeNull();
+          expect(savedChange.approvedAt).toBeNull();
+          expect(await storage.getChangeStages(changeId)).toHaveLength(0);
+        }
+      } finally {
+        if (transactionOpen) await blocker.query("ROLLBACK").catch(() => {});
+        blocker.release();
+        await Promise.allSettled([
+          ...(startRequest ? [startRequest] : []),
+          ...(removalRequest ? [removalRequest] : []),
+        ]);
+        permissionSpy.mockRestore();
+        await db.delete(auditLogs).where(eq(auditLogs.recordId, pendingApprovalId));
+        await db.delete(changes).where(eq(changes.id, changeId));
+        await db.delete(users).where(inArray(users.id, [
+          managerId, rejectedApproverId, pendingApproverId,
+        ]));
+      }
+    },
+    15_000,
+  );
+
+  it.each(["start", "assignment"] as const)(
+    "finishes concurrent start and explicit assignment when %s reaches the account lock first",
+    async first => {
+      const managerId = randomUUID();
+      const changeId = randomUUID();
+      await db.insert(users).values({
+        id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "Change", lastName: "Manager",
+      });
+      await db.insert(changes).values({
+        id: changeId, changeNumber: `TEST-${changeId}`, title: "Start versus explicit assignment",
+        type: "standard", risk: "low", status: "approved", cabRequired: false,
+      });
+      const blocker = await appPool.connect();
+      const requests: Partial<Record<"start" | "assignment", Promise<Response>>> = {};
+      let transactionOpen = false;
+      let blockerPid = 0;
+      const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+      const waitForAccountWaiters = async (expected: number) => {
+        await vi.waitFor(async () => {
+          const { rows: [{ waiting }] } = await appPool.query<{ waiting: number }>(`
+            WITH RECURSIVE blocked_chain(pid) AS (
+              SELECT activity.pid FROM pg_stat_activity AS activity
+              WHERE $1 = ANY(pg_blocking_pids(activity.pid))
+                AND activity.datname = current_database()
+                AND activity.wait_event_type = 'Lock'
+                AND activity.query ILIKE '%"users"%'
+                AND activity.query ILIKE '%FOR UPDATE%'
+              UNION
+              SELECT activity.pid FROM pg_stat_activity AS activity
+              JOIN blocked_chain AS upstream ON upstream.pid = ANY(pg_blocking_pids(activity.pid))
+              WHERE activity.datname = current_database()
+                AND activity.wait_event_type = 'Lock'
+                AND activity.query ILIKE '%"users"%'
+                AND activity.query ILIKE '%FOR UPDATE%'
+            )
+            SELECT COUNT(*)::int AS waiting FROM blocked_chain
+          `, [blockerPid]);
+          expect(waiting).toBe(expected);
+        }, { timeout: 5_000, interval: 10 });
+      };
+      try {
+        await blocker.query("BEGIN");
+        transactionOpen = true;
+        const { rows: [{ pid }] } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+        blockerPid = pid;
+        await blocker.query('SELECT id FROM "users" WHERE id = $1 FOR UPDATE', [managerId]);
+        const request = (operation: "start" | "assignment") => fetch(
+          `${baseUrl}/api/changes/${changeId}/${operation === "start" ? "start" : "assign"}`,
+          {
+            method: "POST",
+            headers: { "x-test-user": managerId, "content-type": "application/json" },
+            ...(operation === "assignment" ? { body: JSON.stringify({ assignedToId: managerId }) } : {}),
+          },
+        );
+        // Start queues on the account first. The old assignment path would
+        // hold the parent while waiting here, then deadlock after this release.
+        requests[first] = request(first);
+        await waitForAccountWaiters(1);
+        const second = first === "start" ? "assignment" : "start";
+        requests[second] = request(second);
+        await waitForAccountWaiters(2);
+        await blocker.query("COMMIT");
+        transactionOpen = false;
+
+        const [startResponse, assignmentResponse] = await Promise.all([requests.start!, requests.assignment!]);
+        expect(startResponse.status).toBe(200);
+        expect(assignmentResponse.status).toBe(200);
+        const started = await startResponse.json();
+        expect(started).toMatchObject({
+          id: changeId, status: "in_progress", assignedToId: managerId, actualStart: expect.any(String),
+        });
+        expect(await assignmentResponse.json()).toMatchObject({ id: changeId, assignedToId: managerId });
+        const [saved] = await db.select().from(changes).where(eq(changes.id, changeId));
+        expect(saved).toMatchObject({
+          status: "in_progress", assignedToId: managerId, actualStart: new Date(started.actualStart),
+        });
+        expect(await storage.getChangeStages(changeId)).toHaveLength(4);
+      } finally {
+        if (transactionOpen) await blocker.query("ROLLBACK").catch(() => {});
+        blocker.release();
+        await Promise.allSettled(Object.values(requests));
+        permissionSpy.mockRestore();
+        await db.delete(changes).where(eq(changes.id, changeId));
+        await db.delete(users).where(eq(users.id, managerId));
+      }
+    },
+    15_000,
+  );
+
   it.each([
     { status: "failed", decision: "approved", first: "vote" },
     { status: "failed", decision: "approved", first: "terminal update" },
@@ -9985,8 +10261,8 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       const locked = await blocker.query('SELECT id FROM changes WHERE id = $1 FOR UPDATE', [changeId]);
       expect(locked.rowCount).toBe(1);
 
-      // Both routes must read "approved" and reach the real PostgreSQL row
-      // lock before either can commit. Promise.all alone could run sequentially.
+      // Both routes must read "approved" and reach the real PostgreSQL lock
+      // chain before either can commit. Assignee locks precede the parent lock.
       for (let index = 0; index < 2; index++) {
         requests.push(fetch(`${baseUrl}/api/changes/${changeId}/start`, {
           method: "POST",
@@ -10001,12 +10277,12 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
             AND activity.state = 'active'
             AND activity.wait_event_type = 'Lock'
             AND activity.query ILIKE '%FOR UPDATE%'
-            AND activity.query ILIKE '%"changes"%'
+            AND (activity.query ILIKE '%"changes"%' OR activity.query ILIKE '%"users"%')
             AND EXISTS (
               SELECT 1 FROM pg_locks
-              WHERE pid = activity.pid AND relation = $1::regclass
+              WHERE pid = activity.pid AND relation IN ($1::regclass, $2::regclass)
             )
-        `, [`"${schema}".changes`]);
+        `, [`"${schema}".changes`, `"${schema}".users`]);
         expect(result.rows[0].waiting).toBe(2);
       }, { timeout: 5_000, interval: 10 });
 
@@ -10107,12 +10383,12 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
             AND activity.state = 'active'
             AND activity.wait_event_type = 'Lock'
             AND activity.query ILIKE '%FOR UPDATE%'
-            AND activity.query ILIKE '%"changes"%'
+            AND (activity.query ILIKE '%"changes"%' OR activity.query ILIKE '%"users"%')
             AND EXISTS (
               SELECT 1 FROM pg_locks
-              WHERE pid = activity.pid AND relation = $1::regclass
+              WHERE pid = activity.pid AND relation IN ($1::regclass, $2::regclass)
             )
-        `, [`"${schema}".changes`]);
+        `, [`"${schema}".changes`, `"${schema}".users`]);
         expect(result.rows[0].waiting).toBe(2);
       }, { timeout: 5_000, interval: 10 });
 
