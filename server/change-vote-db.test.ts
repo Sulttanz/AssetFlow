@@ -277,6 +277,47 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
   });
 
 
+  it("counts active CAB assignments with a null decision in report pending totals", async () => {
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    const baselineSummary = await storage.getChangeReportSummary(new Date(0));
+
+    await db.insert(users).values({
+      id: approverId,
+      username: `null-decision-${approverId}`,
+      password: "test-only",
+      firstName: "Unresolved",
+      lastName: "Approver",
+    });
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Report unresolved CAB assignment",
+      status: "submitted",
+      cabRequired: true,
+      cabReviewVersion: 1,
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId,
+      changeId,
+      approverId,
+      originalApproverId: approverId,
+      approverLabel: "Unresolved Approver",
+      decision: null,
+      reviewVersion: 1,
+    });
+
+    const [reportPage, reportSummary] = await Promise.all([
+      storage.getChangeReportPage({ page: 1, pageSize: 20, changeIds: [changeId] }),
+      storage.getChangeReportSummary(new Date(0)),
+    ]);
+    const [change] = reportPage.changes;
+
+    expect(change).toMatchObject({ activeApprovalCount: 1, pendingCount: 1 });
+    expect(reportSummary.pendingApprovals - baselineSummary.pendingApprovals).toBe(change.pendingCount);
+  });
+
   it("reloads saved targets and keeps relationship exposure identical in review, tracker, risk and report responses", async () => {
     const userId = randomUUID();
     const applicationId = randomUUID();

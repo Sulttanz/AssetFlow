@@ -278,12 +278,12 @@ describe("CAB overview pending count plan", () => {
     }
   }, 20_000);
 
-  it.skipIf(!databaseIntegrationEnabled)("uses the strict pending-count index without changing the overview count", async () => {
+  it.skipIf(!databaseIntegrationEnabled)("uses the strict pending-count index and includes legacy unresolved votes", async () => {
     if (!plannerPool) throw new Error("CAB overview planner database was not initialized");
 
     const summary = await new DatabaseStorage().getChangeReportSummary(new Date("2026-10-01T00:00:00Z"));
-    expect(summary.pendingApprovals).toBe(11369);
-    expect(queries).toHaveLength(2);
+    expect(summary.pendingApprovals).toBe(22738);
+    expect(queries).toHaveLength(3);
 
     const approvalQuery = queries.find(query => query.table === changeApprovals);
     expect(approvalQuery?.whereCondition).toBeDefined();

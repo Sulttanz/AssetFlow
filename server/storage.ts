@@ -4885,7 +4885,7 @@ export class DatabaseStorage implements IStorage {
     };
   }
   async getChangeReportSummary(startOfMonth: Date): Promise<ChangeReportSummary> {
-    const [changeRows, approvalRows] = await Promise.all([
+    const [changeRows, approvalRows, unresolvedApprovalRows] = await Promise.all([
       db.select({
         total: sql<number>`count(*)`,
         draft: sql<number>`count(*) filter (where ${changes.status} = 'draft')`,
@@ -4902,6 +4902,8 @@ export class DatabaseStorage implements IStorage {
       }).from(changes),
       db.select({ count: sql<number>`count(*)` }).from(changeApprovals)
         .where(and(isNull(changeApprovals.removedAt), eq(changeApprovals.decision, "pending"))),
+      db.select({ count: sql<number>`count(*)` }).from(changeApprovals)
+        .where(and(isNull(changeApprovals.removedAt), isNull(changeApprovals.decision))),
     ]);
     const totals = changeRows[0];
     const count = (value: unknown) => Number(value ?? 0);
@@ -4918,7 +4920,7 @@ export class DatabaseStorage implements IStorage {
       cancelled: count(totals?.cancelled),
       emergency: count(totals?.emergency),
       thisMonth: count(totals?.thisMonth),
-      pendingApprovals: count(approvalRows[0]?.count),
+      pendingApprovals: count(approvalRows[0]?.count) + count(unresolvedApprovalRows[0]?.count),
     };
   }
   async getPendingCabChanges(userId: string): Promise<ChangeWithDetails[]> {

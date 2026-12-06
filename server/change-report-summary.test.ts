@@ -47,7 +47,7 @@ describe("change report aggregates", () => {
         then(resolve: (value: unknown[]) => unknown, reject?: (reason: unknown) => unknown) {
           const rows = query.table === changes
             ? [aggregateSelection]
-            : [{ count: "8" }];
+            : [{ count: queries.filter(item => item.table === changeApprovals).indexOf(query) === 0 ? "6" : "2" }];
           return Promise.resolve(rows).then(resolve, reject);
         },
       };
@@ -71,11 +71,13 @@ describe("change report aggregates", () => {
       thisMonth: 7,
       pendingApprovals: 8,
     });
-    expect(queries.map(query => query.table)).toEqual([changes, changeApprovals]);
+    expect(queries.map(query => query.table)).toEqual([changes, changeApprovals, changeApprovals]);
     expect(queries[1]?.where).toContain('"change_approvals"."removed_at" is null');
     expect(queries[1]?.where).toContain('"change_approvals"."decision" = $1');
     expect(queries[1]?.where).not.toContain('"change_approvals"."decision" is null');
     expect(queries[1]?.params).toContain("pending");
+    expect(queries[2]?.where).toContain('"change_approvals"."removed_at" is null');
+    expect(queries[2]?.where).toContain('"change_approvals"."decision" is null');
     const monthSql = dialect.sqlToQuery(monthAggregate as Parameters<typeof dialect.sqlToQuery>[0]);
     expect(monthSql.sql).toContain("created_at");
     expect(monthSql.params).toContain(startOfMonth);
