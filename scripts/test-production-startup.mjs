@@ -225,6 +225,12 @@ async function startNeonWebSocketProxy(targetPort, proxyPort) {
         `The stalled Neon setup queued ${pendingUpgrades.size} WebSocket handshakes instead of sharing one.`,
       );
     },
+    assertPendingHandshakeBounded() {
+      assert.ok(
+        pendingUpgrades.size <= 1,
+        `The stalled Neon setup queued ${pendingUpgrades.size} WebSocket handshakes instead of sharing one.`,
+      );
+    },
     waitForHealthQuery() {
       assert.equal(pendingHealthQueryDrop, undefined, "A Neon health-query drop is already armed.");
       assert.equal(activeHealthQuerySocket, undefined, "A Neon health query is already paused.");
@@ -420,19 +426,20 @@ async function assertRepeatedUnavailableBurstsStayBounded(
   burstCount = REPEATED_STALLED_PROBE_BURST_COUNT,
   description = "stalled database query",
   waitForStall,
+  requirePendingWork = true,
 ) {
+  const checksResults = [];
   for (let burst = 1; burst <= burstCount; burst += 1) {
     const checks = assertUnavailableConcurrentlyWithin(port, timeoutMs);
-    const checksResult = checks.then(
+    checksResults.push(checks.then(
       () => ({ error: undefined }),
       error => ({ error }),
-    );
-    if (waitForStall) await waitForStall();
+    ));
+    if (waitForStall) await waitForStall(burst);
     await new Promise(resolve => setTimeout(resolve, 100));
 
     const stateResponse = await fetch(`http://127.0.0.1:${port}/api/health/test/probe-state`);
     const state = await stateResponse.json().catch(() => null);
-    const { error: checksError } = await checksResult;
     assert.equal(stateResponse.status, 200, `Could not inspect readiness probe state during ${description}, burst ${burst}.`);
     assert.ok(
       state?.pendingReadinessProbes <= 1,
@@ -442,14 +449,18 @@ async function assertRepeatedUnavailableBurstsStayBounded(
       state?.waitingPoolRequests <= 1,
       `${description}, burst ${burst} queued ${state?.waitingPoolRequests} database pool requests instead of sharing one.`,
     );
-    assert.ok(
-      state?.pendingReadinessProbes === 1 || state?.waitingPoolRequests === 1,
-      `${description}, burst ${burst} did not leave a stalled readiness probe pending (${JSON.stringify(state)}).`,
-    );
-    if (checksError) throw checksError;
+    if (requirePendingWork) {
+      assert.ok(
+        state?.pendingReadinessProbes === 1 || state?.waitingPoolRequests === 1,
+        `${description}, burst ${burst} did not leave a stalled readiness probe pending (${JSON.stringify(state)}).`,
+      );
+    }
   }
+  const checkResults = await Promise.all(checksResults);
+  const failedChecks = checkResults.find(result => result.error);
+  if (failedChecks) throw failedChecks.error;
   console.log(
-    `${burstCount} ${description} burst${burstCount === 1 ? "" : "s"} of ${CONCURRENT_HEALTH_CHECK_COUNT} health checks kept pending readiness database work bounded.`,
+    `${burstCount} ${description} burst${burstCount === 1 ? "" : "s"} of ${CONCURRENT_HEALTH_CHECK_COUNT} health checks kept readiness database work bounded.`,
   );
 }
 
@@ -461,9 +472,12 @@ async function assertRepeatedNeonSetupStallsRecover(port, timeoutMs) {
       await assertRepeatedUnavailableBurstsStayBounded(
         port,
         timeoutMs,
-        1,
+        REPEATED_STALLED_PROBE_BURST_COUNT,
         description,
-        () => neonWebSocketProxy.waitForStalledHandshake(timeoutMs),
+        burst => burst === 1
+          ? neonWebSocketProxy.waitForStalledHandshake(timeoutMs)
+          : neonWebSocketProxy.assertPendingHandshakeBounded(),
+        false,
       );
     } finally {
       neonWebSocketProxy.setStalled(false);
@@ -486,7 +500,7 @@ async function assertRepeatedNeonSetupStallsRecover(port, timeoutMs) {
     );
   }
   console.log(
-    `${REPEATED_NEON_SETUP_STALL_CYCLE_COUNT} repeated Neon setup-stall cycles recovered and passed follow-up health checks without restarting the application.`,
+    `${REPEATED_NEON_SETUP_STALL_CYCLE_COUNT} repeated Neon setup-stall cycles, each with ${REPEATED_STALLED_PROBE_BURST_COUNT} health-check bursts, recovered and passed follow-up health checks without restarting the application.`,
   );
 }
 
@@ -679,6 +693,8 @@ try {
     ...commonAppEnvironment,
     DATABASE_URL: `postgresql://postgres@127.0.0.1:${databasePort}/postgres?sslmode=disable`,
     DB_DRIVER: "neon",
+    // Keep the independent LISTEN connection off the proxy used to stall health-check handshakes.
+    CAB_EVENTS_DB_DRIVER: "pg",
     READINESS_NEON_PROXY_TEST: "1",
     READINESS_NEON_TEST_WS_PROXY: `127.0.0.1:${neonProxyPort}/v2`,
     READINESS_POOL_SATURATION_TEST: "1",
