@@ -9733,6 +9733,121 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     },
   );
 
+  it("hides an uncommitted change start until all default stages are committed", async () => {
+    const managerId = randomUUID();
+    const changeId = randomUUID();
+    const lockKey = `change-start-stage-visibility:${changeId}`;
+    await db.insert(users).values({
+      id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+      password: "test-only", firstName: "Change", lastName: "Manager",
+    });
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Atomic start visibility",
+      type: "standard", risk: "low", status: "approved", cabRequired: false,
+    });
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_manage"]);
+    const lockClient = await appPool.connect();
+    const reader = await appPool.connect();
+    let transactionOpen = false;
+    let startRequest: Promise<Response> | undefined;
+
+    try {
+      await appPool.query(`
+        CREATE FUNCTION pause_first_default_stage() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.environment = 'development' THEN
+            PERFORM pg_advisory_xact_lock(
+              hashtextextended('change-start-stage-visibility:' || NEW.change_id, 0)
+            );
+          END IF;
+          RETURN NEW;
+        END;
+        $$;
+      `);
+      await appPool.query(`
+        CREATE TRIGGER pause_first_default_stage
+        BEFORE INSERT ON change_environment_stages
+        FOR EACH ROW EXECUTE FUNCTION pause_first_default_stage();
+      `);
+
+      await lockClient.query("BEGIN");
+      transactionOpen = true;
+      const { rows: [{ pid: blockerPid }] } = await lockClient.query<{ pid: number }>(
+        "SELECT pg_backend_pid() AS pid",
+      );
+      await lockClient.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [lockKey],
+      );
+      startRequest = fetch(`${baseUrl}/api/changes/${changeId}/start`, {
+        method: "POST",
+        headers: { "x-test-user": managerId },
+      });
+      await vi.waitFor(async () => {
+        const result = await appPool.query<{ waiting: number }>(`
+          SELECT COUNT(*)::int AS waiting
+          FROM pg_stat_activity AS activity
+          WHERE activity.datname = current_database()
+            AND activity.state = 'active'
+            AND activity.wait_event_type = 'Lock'
+            AND $1 = ANY(pg_blocking_pids(activity.pid))
+            AND activity.query ILIKE '%change_environment_stages%'
+        `, [blockerPid]);
+        expect(result.rows[0].waiting).toBe(1);
+      }, { timeout: 5_000, interval: 10 });
+
+      const [beforeChange, beforeStages] = await Promise.all([
+        reader.query<{ status: string }>('SELECT status FROM changes WHERE id = $1', [changeId]),
+        reader.query<{ count: number }>(
+          "SELECT COUNT(*)::int AS count FROM change_environment_stages WHERE change_id = $1",
+          [changeId],
+        ),
+      ]);
+      expect(beforeChange.rows).toEqual([{ status: "approved" }]);
+      expect(beforeStages.rows[0].count).toBe(0);
+
+      await lockClient.query("COMMIT");
+      transactionOpen = false;
+      const response = await startRequest;
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        id: changeId, status: "in_progress", stages: [
+          { environment: "development", order: 1, status: "pending" },
+          { environment: "testing", order: 2, status: "pending" },
+          { environment: "staging", order: 3, status: "pending" },
+          { environment: "production", order: 4, status: "pending" },
+        ],
+      });
+
+      const [afterChange, afterStages] = await Promise.all([
+        reader.query<{ status: string }>('SELECT status FROM changes WHERE id = $1', [changeId]),
+        reader.query<{ environment: string; order: number; status: string }>(`
+          SELECT environment, "order", status FROM change_environment_stages
+          WHERE change_id = $1 ORDER BY "order"
+        `, [changeId]),
+      ]);
+      expect(afterChange.rows).toEqual([{ status: "in_progress" }]);
+      expect(afterStages.rows).toEqual([
+        { environment: "development", order: 1, status: "pending" },
+        { environment: "testing", order: 2, status: "pending" },
+        { environment: "staging", order: 3, status: "pending" },
+        { environment: "production", order: 4, status: "pending" },
+      ]);
+    } finally {
+      if (transactionOpen) await lockClient.query("ROLLBACK");
+      if (startRequest) await Promise.allSettled([startRequest]);
+      await appPool.query("DROP TRIGGER IF EXISTS pause_first_default_stage ON change_environment_stages");
+      await appPool.query("DROP FUNCTION IF EXISTS pause_first_default_stage()");
+      reader.release();
+      lockClient.release();
+      permissionSpy.mockRestore();
+      await db.delete(changeEnvironmentStages).where(eq(changeEnvironmentStages.changeId, changeId));
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, managerId));
+    }
+  }, 15_000);
+
   it("returns one complete stage set when two start requests race on an approved change", async () => {
     const managerId = randomUUID();
     const changeId = randomUUID();
