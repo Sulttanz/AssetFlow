@@ -118,11 +118,17 @@ describe("executive dashboard reporting controls", () => {
     expect((await get("/active-users", "")).status).toBe(401);
     expect((await get("/active-users", "employee")).status).toBe(403);
     expect(state.pool.query).not.toHaveBeenCalled();
-    state.pool.query.mockResolvedValueOnce({ rows: [{ id: "admin", name: "Test Admin", status: "Active", roles: ["System Administrator"] }] });
-    const response = await get("/active-users");
+    state.pool.query.mockResolvedValueOnce({
+      rows: [{ id: "admin", name: "Test Admin", status: "Active", roles: ["System Administrator"], totalCount: 1 }],
+    });
+    const response = await get("/active-users?page=2&pageSize=200&search=amina");
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ available: true, users: [{ id: "admin", status: "Active" }] });
+    expect(await response.json()).toMatchObject({
+      available: true, total: 1, page: 2, pageSize: 50,
+      users: [{ id: "admin", status: "Active" }],
+    });
     expect(state.pool.query.mock.calls[0][0]).toContain("DISTINCT ON (u.id)");
+    expect(state.pool.query.mock.calls[0][1].slice(1)).toEqual(["amina", 50, 50]);
     expect(state.db.insert).not.toHaveBeenCalled();
   });
 

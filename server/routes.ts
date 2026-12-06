@@ -7184,8 +7184,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/dashboard/executive/active-users", requireAuth, requireAnyPermission("user_view", "system_admin"), async (_req, res) => {
-    const result = await getSignedInPresenceDetails(new Date());
+  app.get("/api/dashboard/executive/active-users", requireAuth, requireAnyPermission("user_view", "system_admin"), async (req, res) => {
+    const page = Number.parseInt(String(req.query.page ?? "1"), 10);
+    const pageSize = Number.parseInt(String(req.query.pageSize ?? "25"), 10);
+    const search = typeof req.query.search === "string" ? req.query.search : "";
+    const result = await getSignedInPresenceDetails(new Date(), page, pageSize, search);
     res.json(result);
   });
 

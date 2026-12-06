@@ -183,10 +183,45 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
   it("returns one Active session-detail row per user with no revoked or duplicate sessions", async () => {
     const result = await getSignedInPresenceDetails(now);
     expect(result.available).toBe(true);
+    expect(result.total).toBe(1);
     expect(result.users).toHaveLength(1);
     expect(result.users[0]).toMatchObject({ id: "active", name: "Active User", status: "Active" });
     expect(result.users[0].roles).toEqual([]);
     expect(new Date(result.users[0].lastLogin!).toISOString()).toBe(ago(1).toISOString());
+  });
+  it("pages and searches active-session details with matching totals", async () => {
+    const pageUsers = Array.from({ length: 27 }, (_, index) => {
+      const suffix = String(index).padStart(2, "0");
+      return {
+        id: `page-user-${suffix}`,
+        username: `pageable-${suffix}`,
+        password: "test-only",
+        firstName: "Pageable",
+        lastName: `User ${suffix}`,
+        email: `pageable-${suffix}@example.test`,
+        lastLogin: now,
+      };
+    });
+    await drizzle(pool).insert(schema.users).values(pageUsers);
+    for (const user of pageUsers) {
+      await pool.query("INSERT INTO sessions VALUES ($1, $2, $3)", [
+        `page-session-${user.id}`,
+        JSON.stringify({ passport: { user: user.id }, loginStamp: now.toISOString() }),
+        ago(-1),
+      ]);
+    }
+
+    const firstPage = await getSignedInPresenceDetails(now, 1, 10, "Pageable");
+    const thirdPage = await getSignedInPresenceDetails(now, 3, 10, "Pageable");
+    expect(firstPage).toMatchObject({ total: 27, page: 1, pageSize: 10, available: true });
+    expect(firstPage.users).toHaveLength(10);
+    expect(thirdPage).toMatchObject({ total: 27, page: 3, pageSize: 10, available: true });
+    expect(thirdPage.users).toHaveLength(7);
+    expect(new Set([...firstPage.users, ...thirdPage.users].map(user => user.id)).size).toBe(17);
+
+    const searchResult = await getSignedInPresenceDetails(now, 1, 10, "pageable-17");
+    expect(searchResult.total).toBe(1);
+    expect(searchResult.users.map(user => user.id)).toEqual(["page-user-17"]);
   });
   it("aggregates current operational signals and period-based KPIs across every enabled domain", async () => {
     const result = await getDashboardDomainData({
