@@ -2028,7 +2028,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
-  it("rolls back a submitted project change, targets, and initial reviewers together, then succeeds on retry", async () => {
+  it("rolls back project creation without relying on compensating deletion, then succeeds on retry", async () => {
     const requesterId = randomUUID();
     const approverIds = [randomUUID(), randomUUID()];
     const projectId = randomUUID();
@@ -2083,10 +2083,13 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       FOR EACH ROW EXECUTE FUNCTION reject_second_project_reviewer();
     `);
 
+    const deleteChangeSpy = vi.spyOn(storage, "deleteChange")
+      .mockRejectedValue(new Error("Compensating deletion is unavailable"));
     try {
       const failedResponse = await request();
       expect(failedResponse.status).toBe(500);
       expect(await failedResponse.json()).toMatchObject({ message: "Failed to create change" });
+      expect(deleteChangeSpy).not.toHaveBeenCalled();
       expect(await db.select().from(changes).where(eq(changes.projectId, projectId))).toEqual([]);
       expect(await db.select().from(changeCiLinks).where(eq(changeCiLinks.applicationId, applicationId))).toEqual([]);
       expect(await db.select({ id: changeApprovals.id }).from(changeApprovals)
@@ -2116,6 +2119,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       expect(await db.select().from(changeCiLinks)
         .where(eq(changeCiLinks.changeRequestId, savedChange.id))).toHaveLength(1);
     } finally {
+      deleteChangeSpy.mockRestore();
       await appPool.query("DROP TRIGGER IF EXISTS reject_second_project_reviewer ON change_approvals");
       await appPool.query("DROP FUNCTION IF EXISTS reject_second_project_reviewer()");
     }
