@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { getTableConfig, PgDialect } from "drizzle-orm/pg-core";
-import { changeApprovals, changes, users } from "@shared/schema";
+import { changeApprovals, changeEnvironmentStages, changes, users } from "@shared/schema";
 
 const testDatabaseUrl = process.env.VITEST_TEST_DATABASE_URL;
 const databaseIntegrationEnabled =
@@ -35,6 +35,10 @@ describe("CAB alert storage query", () => {
     { id: "change-4", changeNumber: "CHG-000004", title: "Deleted approver change", type: "normal", status: "submitted", approverLabel: "Former Reviewer", approverId: null, approverIsActive: null, createdAt: new Date("2026-10-01T10:00:00Z") },
     { id: "change-5", changeNumber: "CHG-000005", title: "Started change", type: "normal", status: "in_progress", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-03T10:00:00Z") },
     { id: "change-6", changeNumber: "CHG-000006", title: "Closed change", type: "normal", status: "completed", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-04T10:00:00Z") },
+    { id: "change-7", changeNumber: "CHG-000007", title: "Failed with disabled reviewer", type: "normal", status: "failed", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-05T10:00:00Z") },
+    { id: "change-8", changeNumber: "CHG-000008", title: "Failed with deleted reviewer", type: "normal", status: "failed", approverLabel: "Former Reviewer", approverId: null, approverIsActive: null, createdAt: new Date("2026-10-06T10:00:00Z") },
+    { id: "change-9", changeNumber: "CHG-000009", title: "Cancelled with disabled reviewer", type: "normal", status: "cancelled", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-07T10:00:00Z") },
+    { id: "change-10", changeNumber: "CHG-000010", title: "Cancelled with deleted reviewer", type: "normal", status: "cancelled", approverLabel: "Former Reviewer", approverId: null, approverIsActive: null, createdAt: new Date("2026-10-08T10:00:00Z") },
   ];
   let query: {
     selection?: Record<string, unknown>;
@@ -188,6 +192,102 @@ describe("CAB alert storage query", () => {
     expect(query.whereSql).toContain('"changes"."status" = $3');
     expect(query.whereParams).toEqual([false, "pending", "submitted"]);
     expect(query.selection).toHaveProperty("approverLabel");
+  });
+
+  it("excludes failed and cancelled blockers without hiding their pending approval history", async () => {
+    const failedChangeId = "failed-change";
+    const cancelledChangeId = "cancelled-change";
+    const terminalChanges = [
+      {
+        id: failedChangeId,
+        changeNumber: "CHG-FAILED",
+        title: "Failed change with pending CAB history",
+        type: "normal",
+        status: "failed",
+        requestedById: null,
+        assignedToId: null,
+        departmentId: null,
+      },
+      {
+        id: cancelledChangeId,
+        changeNumber: "CHG-CANCELLED",
+        title: "Cancelled change with pending CAB history",
+        type: "normal",
+        status: "cancelled",
+        requestedById: null,
+        assignedToId: null,
+        departmentId: null,
+      },
+    ];
+    const historicalApprovals = [
+      {
+        id: "failed-pending-approval",
+        changeId: failedChangeId,
+        approverId: null,
+        originalApproverId: "deleted-reviewer",
+        approverLabel: "Former Reviewer",
+        decision: "pending",
+        removedAt: null,
+        removedById: null,
+        createdAt: new Date("2026-10-05T10:00:00Z"),
+      },
+      {
+        id: "cancelled-pending-approval",
+        changeId: cancelledChangeId,
+        approverId: null,
+        originalApproverId: "deleted-reviewer",
+        approverLabel: "Former Reviewer",
+        decision: "pending",
+        removedAt: null,
+        removedById: null,
+        createdAt: new Date("2026-10-06T10:00:00Z"),
+      },
+    ];
+    database.select.mockImplementation(() => {
+      let source: unknown;
+      let condition: Parameters<typeof dialect.sqlToQuery>[0] | undefined;
+      const builder: any = {
+        from(table: unknown) {
+          source = table;
+          return builder;
+        },
+        where(whereCondition: Parameters<typeof dialect.sqlToQuery>[0]) {
+          condition = whereCondition;
+          return builder;
+        },
+        orderBy() {
+          return builder;
+        },
+        then(resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) {
+          const params = condition ? dialect.sqlToQuery(condition).params : [];
+          const rows = source === changes
+            ? terminalChanges.filter(change => change.id === params[0])
+            : source === changeApprovals
+              ? historicalApprovals.filter(approval => params.includes(approval.changeId))
+              : source === changeEnvironmentStages
+                ? []
+                : [];
+          return Promise.resolve(rows).then(resolve, reject);
+        },
+      };
+      return builder;
+    });
+
+    const alerts = await new DatabaseStorage().getDisabledCabAlertChanges();
+    expect(alerts.map(change => change.id)).not.toContain("change-7");
+    expect(alerts.map(change => change.id)).not.toContain("change-8");
+    expect(alerts.map(change => change.id)).not.toContain("change-9");
+    expect(alerts.map(change => change.id)).not.toContain("change-10");
+    expect(query.whereParams).toEqual([false, "pending", "submitted"]);
+
+    const failedChange = await new DatabaseStorage().getChange(failedChangeId);
+    const cancelledChange = await new DatabaseStorage().getChange(cancelledChangeId);
+    expect(failedChange?.approvals).toEqual([
+      expect.objectContaining({ id: "failed-pending-approval", decision: "pending", removedAt: null }),
+    ]);
+    expect(cancelledChange?.approvals).toEqual([
+      expect.objectContaining({ id: "cancelled-pending-approval", decision: "pending", removedAt: null }),
+    ]);
   });
 
   it("refreshes disabled approvers when an account is disabled again", async () => {
