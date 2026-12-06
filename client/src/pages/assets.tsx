@@ -484,6 +484,7 @@ export default function Assets() {
                               variant="ghost" 
                               size="sm" 
                               onClick={() => handleShowQR(asset)}
+                              aria-label={`Show QR code for ${asset.name}`}
                               title="Show QR Code"
                             >
                               <QrCode className="h-4 w-4" />
@@ -492,6 +493,7 @@ export default function Assets() {
                               variant="ghost" 
                               size="sm" 
                               onClick={() => handleEditAsset(asset)}
+                              aria-label={`View ${asset.name}`}
                               data-testid={`view-asset-${asset.id}`}
                             >
                               <Eye className="h-4 w-4" />
@@ -500,6 +502,7 @@ export default function Assets() {
                               variant="ghost" 
                               size="sm" 
                               onClick={() => handleEditAsset(asset)}
+                              aria-label={`Edit ${asset.name}`}
                               data-testid={`edit-asset-${asset.id}`}
                             >
                               <Edit className="h-4 w-4" />
@@ -508,6 +511,7 @@ export default function Assets() {
                               variant="ghost" 
                               size="sm" 
                               onClick={() => handleDeleteAsset(asset.id)}
+                              aria-label={`Delete ${asset.name}`}
                               data-testid={`delete-asset-${asset.id}`}
                             >
                               <Trash2 className="h-4 w-4 text-destructive" />
