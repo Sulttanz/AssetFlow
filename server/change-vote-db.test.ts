@@ -5867,7 +5867,9 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
-  it("does not commit a CAB vote after PostgreSQL commits account deletion first", async () => {
+  it.each(["approved", "rejected"] as const)(
+    "does not commit a CAB %s vote after PostgreSQL commits account deletion first",
+    async decision => {
     const approverId = randomUUID();
     const changeId = randomUUID();
     const approvalId = randomUUID();
@@ -5914,7 +5916,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       };
 
       expect(await waitForLockingQuery('%delete from "users"%')).toBe(true);
-      vote = storage.updateChangeApproval(changeId, approvalId, "approved");
+      vote = storage.updateChangeApproval(changeId, approvalId, decision);
       expect(await waitForLockingQuery('%users%for update%')).toBe(true);
 
       await deletionLockClient.query("COMMIT");
@@ -5942,9 +5944,13 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       await db.delete(changes).where(eq(changes.id, changeId));
       await db.delete(users).where(eq(users.id, approverId));
     }
-  }, 15_000);
+    },
+    15_000,
+  );
 
-  it("preserves a CAB vote committed before PostgreSQL deletes its approver", async () => {
+  it.each(["approved", "rejected"] as const)(
+    "preserves a CAB %s vote committed before PostgreSQL deletes its approver",
+    async decision => {
     const approverId = randomUUID();
     const changeId = randomUUID();
     const approvalId = randomUUID();
@@ -5956,7 +5962,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       password: "test-only", firstName: "CAB", lastName: "Approver",
     });
     await db.insert(changes).values({
-      id: changeId, changeNumber: `TEST-${changeId}`, title: "CAB vote before account deletion",
+      id: changeId, changeNumber: `TEST-${changeId}`, title: `CAB ${decision} vote before account deletion`,
       status: "submitted", cabRequired: true,
     });
     await db.insert(changeApprovals).values({
@@ -5990,7 +5996,7 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
       await advisoryLockClient.query("SELECT pg_advisory_lock($1::bigint)", [advisoryKey]);
       advisoryLockHeld = true;
-      vote = storage.updateChangeApproval(changeId, approvalId, "approved");
+      vote = storage.updateChangeApproval(changeId, approvalId, decision);
       const waitForLockingQuery = async (pattern: string) => {
         const deadline = Date.now() + 5_000;
         while (Date.now() < deadline) {
@@ -6016,18 +6022,22 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
       await advisoryLockClient.query("SELECT pg_advisory_unlock($1::bigint)", [advisoryKey]);
       advisoryLockHeld = false;
-      await expect(vote).resolves.toMatchObject({ decision: "approved", approverId });
+      await expect(vote).resolves.toMatchObject({ decision, approverId });
       await expect(deletion).resolves.toBe(true);
 
       expect(await db.select().from(users).where(eq(users.id, approverId))).toEqual([]);
       const [savedApproval] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
       expect(savedApproval).toMatchObject({
-        approverId: null, originalApproverId: approverId, decision: "approved", removedAt: null,
+        approverId: null, originalApproverId: approverId, decision, removedAt: null,
       });
       expect(savedApproval.decidedAt).toBeInstanceOf(Date);
       const [savedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
-      expect(savedChange).toMatchObject({ status: "approved" });
-      expect(savedChange.approvedAt).toBeInstanceOf(Date);
+      expect(savedChange.status).toBe(decision);
+      if (decision === "approved") {
+        expect(savedChange.approvedAt).toBeInstanceOf(Date);
+      } else {
+        expect(savedChange.approvedAt).toBeNull();
+      }
     } finally {
       if (advisoryLockHeld) {
         await advisoryLockClient.query("SELECT pg_advisory_unlock($1::bigint)", [advisoryKey]);
@@ -6041,7 +6051,9 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       await db.delete(changes).where(eq(changes.id, changeId));
       await db.delete(users).where(eq(users.id, approverId));
     }
-  }, 15_000);
+    },
+    15_000,
+  );
 
   it("blocks votes on every active change when deactivation holds the approver row lock", async () => {
     const managerId = randomUUID();
