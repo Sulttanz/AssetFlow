@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import { changeApprovals, changes, users } from "@shared/schema";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 
@@ -122,5 +123,68 @@ describe.skipIf(!databaseIntegrationEnabled)("CAB blocker storage on PostgreSQL"
         approverAccountStatus: "disabled",
       },
     ]);
+  });
+
+  it("reflects account disable and re-enable transitions without changing the pending assignment", async () => {
+    const changeId = randomUUID();
+    const approverId = randomUUID();
+    const approvalId = randomUUID();
+    await db.insert(users).values({
+      id: approverId,
+      username: `status-transition-${approverId}`,
+      email: `${approverId}@example.invalid`,
+      password: "test-only",
+      firstName: "Casey",
+      lastName: "Reviewer",
+      isActive: true,
+    });
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `CAB-${changeId}`,
+      title: "Reviewer account status transition",
+      type: "normal",
+      status: "submitted",
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId,
+      changeId,
+      approverId,
+      originalApproverId: approverId,
+      approverLabel: "Casey Reviewer",
+      decision: "pending",
+    });
+
+    const expectAssignmentUnchanged = async () => {
+      const [assignment] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
+      expect(assignment).toMatchObject({
+        id: approvalId,
+        changeId,
+        approverId,
+        originalApproverId: approverId,
+        approverLabel: "Casey Reviewer",
+        decision: "pending",
+        removedAt: null,
+      });
+    };
+    const getBlockers = async () =>
+      (await storage.getDisabledCabAlertChanges()).filter(blocker => blocker.id === changeId);
+
+    expect(await getBlockers()).toEqual([]);
+    await expectAssignmentUnchanged();
+
+    await db.update(users).set({ isActive: false }).where(eq(users.id, approverId));
+    expect(await getBlockers()).toEqual([{
+      id: changeId,
+      changeNumber: `CAB-${changeId}`,
+      title: "Reviewer account status transition",
+      type: "normal",
+      approverLabel: "Casey Reviewer",
+      approverAccountStatus: "disabled",
+    }]);
+    await expectAssignmentUnchanged();
+
+    await db.update(users).set({ isActive: true }).where(eq(users.id, approverId));
+    expect(await getBlockers()).toEqual([]);
+    await expectAssignmentUnchanged();
   });
 });
