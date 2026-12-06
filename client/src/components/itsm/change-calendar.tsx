@@ -59,6 +59,17 @@ type Blackout = {
 
 type CalendarResponse = { changes: CalendarChange[]; blackouts: Blackout[] };
 type BlackoutForm = { title: string; reason: string; startDate: string; endDate: string };
+type CalendarExportRecord = {
+  recordType: "Planned change" | "Blackout period";
+  identifier: string;
+  title: string;
+  start: string;
+  end: string;
+  timezone: string;
+  reason: string;
+  conflict: "Yes" | "No";
+  conflictDetails: string;
+};
 
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const blankForm: BlackoutForm = { title: "", reason: "", startDate: "", endDate: "" };
@@ -136,6 +147,108 @@ export function getCalendarCollisionIds(
     )
     .map((change) => change.id));
 }
+const exportDate = (value: string) => {
+  const [year, month, day] = value.slice(0, 10).split("-");
+  return `${day}-${month}-${year}`;
+};
+const exportTimestamp = (value: string, timeZone: string) => {
+  const instant = new Date(value);
+  if (!Number.isFinite(instant.getTime())) return value;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(instant);
+  const values = Object.fromEntries(parts.map(({ type, value: part }) => [type, part]));
+  return `${values.day}-${values.month}-${values.year} ${values.hour}:${values.minute}:${values.second}`;
+};
+const escapeCsv = (value: string) => `"${value.replaceAll('"', '""')}"`;
+export function buildChangeCalendarCsv(
+  changes: CalendarChange[],
+  blackouts: Blackout[],
+  from: string,
+  to: string,
+  timeZone: string,
+) {
+  const rangeChanges = changes.filter((change) => {
+    const range = changeCalendarDateRange(change, timeZone);
+    return range !== null && range.startDate <= to && range.endDate >= from;
+  });
+  const rangeBlackouts = blackouts.filter((blackout) =>
+    blackout.startDate <= to && blackout.endDate >= from,
+  );
+  const changeConflicts = new Map<string, string[]>();
+  for (const change of rangeChanges) {
+    const details = [
+      ...rangeChanges
+        .filter((other) => other.id !== change.id && changeWindowsOverlap(change, other))
+        .map((other) => `Overlapping change ${other.changeNumber}`),
+      ...rangeBlackouts
+        .filter((blackout) => blackoutOverlapsChange(change, blackout, timeZone))
+        .map((blackout) => {
+          const overlapStart = blackout.startDate > from ? blackout.startDate : from;
+          const overlapEnd = blackout.endDate < to ? blackout.endDate : to;
+          return `Blackout ${blackout.title} (${exportDate(overlapStart)}–${exportDate(overlapEnd)})${blackout.reason ? `: ${blackout.reason}` : ""}`;
+        }),
+    ];
+    changeConflicts.set(change.id, details);
+  }
+
+  const records: CalendarExportRecord[] = [
+    ...rangeChanges.map((change) => {
+      const details = changeConflicts.get(change.id) ?? [];
+      return {
+        recordType: "Planned change" as const,
+        identifier: change.changeNumber,
+        title: change.title,
+        start: exportTimestamp(change.scheduledStart, timeZone),
+        end: exportTimestamp(change.scheduledEnd, timeZone),
+        timezone: timeZone,
+        reason: "",
+        conflict: details.length ? "Yes" as const : "No" as const,
+        conflictDetails: details.join("; "),
+      };
+    }),
+    ...rangeBlackouts.map((blackout) => {
+      const affectedChanges = rangeChanges.filter((change) =>
+        blackoutOverlapsChange(change, blackout, timeZone),
+      );
+      const startDate = blackout.startDate > from ? blackout.startDate : from;
+      const endDate = blackout.endDate < to ? blackout.endDate : to;
+      return {
+        recordType: "Blackout period" as const,
+        identifier: blackout.id,
+        title: blackout.title,
+        start: exportDate(startDate),
+        end: exportDate(endDate),
+        timezone: timeZone,
+        reason: blackout.reason ?? "",
+        conflict: affectedChanges.length ? "Yes" as const : "No" as const,
+        conflictDetails: affectedChanges.map((change) => change.changeNumber).join("; "),
+      };
+    }),
+  ];
+  const headers = ["Record type", "Identifier", "Title", "Start", "End", "Timezone", "Reason", "Conflict", "Conflict details"];
+  return [
+    headers.map(escapeCsv).join(","),
+    ...records.map((record) => [
+      record.recordType,
+      record.identifier,
+      record.title,
+      record.start,
+      record.end,
+      record.timezone,
+      record.reason,
+      record.conflict,
+      record.conflictDetails,
+    ].map(escapeCsv).join(",")),
+  ].join("\r\n");
+}
 const monthTitle = (date: Date) =>
   new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(date);
 const timeLabel = (value: string, timeZone: string) => {
@@ -197,6 +310,13 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
   const queryClient = useQueryClient();
   const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const [month, setMonth] = useState(() => currentMonthInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"));
+  const [exportFrom, setExportFrom] = useState(() => isoDate(currentMonthInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC")));
+  const [exportTo, setExportTo] = useState(() => {
+    const current = currentMonthInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    return isoDate(new Date(current.getFullYear(), current.getMonth() + 1, 0));
+  });
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Blackout | null>(null);
   const [form, setForm] = useState<BlackoutForm>(blankForm);
@@ -301,6 +421,36 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
     saveBlackout.mutate(form);
   }
 
+  async function exportCalendar() {
+    if (!exportFrom || !exportTo || exportFrom > exportTo) {
+      setExportError("Choose a valid date range.");
+      return;
+    }
+    setExporting(true);
+    setExportError("");
+    try {
+      const response = await apiRequest(
+        "GET",
+        `/api/changes/calendar?from=${encodeURIComponent(exportFrom)}&to=${encodeURIComponent(exportTo)}`,
+      );
+      const exportData = await response.json() as CalendarResponse;
+      const csv = buildChangeCalendarCsv(exportData.changes, exportData.blackouts, exportFrom, exportTo, timeZone);
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `change-calendar-${exportFrom}-to-${exportTo}.csv`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "Unable to export this calendar range.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <section className="overflow-hidden rounded-xl border border-[#d4dfda] bg-[#fcfdfb] shadow-[0_8px_28px_rgba(37,69,57,.055)]">
       <header className="flex flex-col gap-4 border-b border-[#dce5e0] bg-[#f3f7f4] px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
@@ -388,6 +538,43 @@ export default function ChangeCalendar({ canManage }: { canManage: boolean }) {
           </div>
         </div>
       </div>
+
+      {canManage && (
+        <div className="flex flex-wrap items-end gap-2 border-b border-[#e4eae6] bg-[#fafcfb] px-4 py-3 sm:px-5">
+          <label className="flex flex-col gap-1 text-[10px] font-semibold text-[#53675e]">
+            Export from
+            <Input
+              type="date"
+              aria-label="Export from"
+              value={exportFrom}
+              onChange={(event) => setExportFrom(event.target.value)}
+              className="h-8 w-[150px] border-[#cfdbd5] bg-white text-xs"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[10px] font-semibold text-[#53675e]">
+            Export through
+            <Input
+              type="date"
+              aria-label="Export through"
+              value={exportTo}
+              onChange={(event) => setExportTo(event.target.value)}
+              className="h-8 w-[150px] border-[#cfdbd5] bg-white text-xs"
+            />
+          </label>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={exportCalendar}
+            disabled={exporting}
+            className="h-8 border-[#cbd9d2] bg-white px-3 text-xs font-semibold text-[#275b4f] hover:bg-[#edf5f0]"
+          >
+            {exporting ? <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
+            Export selected range
+          </Button>
+          {exportError && <p role="alert" className="w-full text-xs text-[#a34237]">{exportError}</p>}
+          <p className="w-full text-[10px] text-[#76857f]">CSV includes planned windows, blackout periods, and conflicts in {timeZone}.</p>
+        </div>
+      )}
 
       {isError ? (
         <div className="m-4 flex flex-col items-start gap-3 rounded-lg border border-[#e4c7c1] bg-[#fff7f4] p-4 sm:flex-row sm:items-center sm:justify-between">

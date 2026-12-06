@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  buildChangeCalendarCsv,
   blackoutOverlapsChange,
   changeCalendarDateRange,
   changeWindowsOverlap,
@@ -82,6 +83,99 @@ afterEach(() => {
 });
 
 describe("change calendar conflict detection", () => {
+  it("exports only the selected dates with scheduled windows and blackout conflicts", () => {
+    const plannedChanges = [
+      change("CHG-1", "2026-11-12T23:30:00.000Z", "2026-11-13T00:30:00.000Z"),
+      change("CHG-2", "2026-11-13T00:15:00.000Z", "2026-11-13T01:00:00.000Z"),
+      change("CHG-OUTSIDE", "2026-11-14T09:00:00.000Z", "2026-11-14T10:00:00.000Z"),
+    ];
+    const blackouts = [
+      {
+        id: "BLACKOUT-1",
+        title: "Release freeze",
+        reason: 'Quarter-end, "restricted"',
+        startDate: "2026-11-13",
+        endDate: "2026-11-14",
+        createdAt: "",
+      },
+      {
+        id: "BLACKOUT-OUTSIDE",
+        title: "Later freeze",
+        reason: null,
+        startDate: "2026-11-20",
+        endDate: "2026-11-21",
+        createdAt: "",
+      },
+    ];
+
+    const csv = buildChangeCalendarCsv(plannedChanges, blackouts, "2026-11-12", "2026-11-13", "UTC");
+
+    expect(csv).toContain('"CHG-1"');
+    expect(csv).toContain('"12-11-2026 23:30:00"');
+    expect(csv).toContain('"13-11-2026 00:30:00"');
+    expect(csv).toContain('Blackout Release freeze (13-11-2026–13-11-2026): Quarter-end, ""restricted""');
+    expect(csv).toContain('"Overlapping change CHG-2; Blackout Release freeze');
+    expect(csv).toContain('"CHG-2"');
+    expect(csv).toContain('"Quarter-end, ""restricted"""');
+    expect(csv).not.toContain("CHG-OUTSIDE");
+    expect(csv).not.toContain("BLACKOUT-OUTSIDE");
+  });
+
+  it("requests the chosen range and downloads it for calendar managers only", async () => {
+    const calendarResponse = {
+      changes: [change("CHG-EXPORT", "2026-12-12T10:00:00.000Z", "2026-12-12T11:00:00.000Z")],
+      blackouts: [],
+    };
+    const fetchCalendar = vi.fn(async () => new Response(JSON.stringify(calendarResponse), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchCalendar);
+    const createObjectURL = vi.fn(() => "blob:calendar-export");
+    const nativeUrl = URL;
+    const mockedUrl = Object.assign(class extends nativeUrl {}, {
+      createObjectURL,
+      revokeObjectURL: vi.fn(),
+    });
+    vi.stubGlobal("URL", mockedUrl);
+    const downloadClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    renderedQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(createElement(
+      QueryClientProvider,
+      { client: renderedQueryClient },
+      createElement(ChangeCalendar, { canManage: true }),
+    ));
+
+    fireEvent.change(await screen.findByLabelText("Export from"), { target: { value: "2026-12-10" } });
+    fireEvent.change(screen.getByLabelText("Export through"), { target: { value: "2026-12-15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Export selected range" }));
+
+    await vi.waitFor(() => expect(fetchCalendar).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledOnce());
+    expect(fetchCalendar.mock.calls[1][0]).toContain("from=2026-12-10&to=2026-12-15");
+    expect(downloadClick).toHaveBeenCalledOnce();
+    expect(createObjectURL).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Export selected range" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("does not expose range export controls to viewers without calendar management access", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ changes: [], blackouts: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })));
+    renderedQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(createElement(
+      QueryClientProvider,
+      { client: renderedQueryClient },
+      createElement(ChangeCalendar, { canManage: false }),
+    ));
+
+    expect(screen.queryByLabelText("Export from")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Export selected range" })).toBeNull();
+  });
+
   it.each([
     ["America/Los_Angeles", "2026-12-30", "2026-12-31"],
     ["Pacific/Kiritimati", "2026-12-31", "2026-12-30"],
