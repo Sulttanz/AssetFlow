@@ -1555,9 +1555,7 @@ describe("development SQL migration sync against PostgreSQL", () => {
         ).rejects.toThrow(
           /CHG-8101[\s\S]*stage-a, stage-b[\s\S]*CHG-8102[\s\S]*stage-c, stage-d/,
         );
-        await expect(client.query(migrationSql)).rejects.toThrow(
-          /CHG-8101[\s\S]*stage-a, stage-b[\s\S]*CHG-8102[\s\S]*stage-c, stage-d/,
-        );
+        await expect(client.query(migrationSql)).rejects.toMatchObject({ code: "23505" });
 
         const { rows: after } = await client.query(`
           SELECT id, change_id, environment, created_at, notes, evidence

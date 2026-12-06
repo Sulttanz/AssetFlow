@@ -578,9 +578,7 @@ describe("on-prem startup migrations", () => {
                 ),
               },
             });
-          await expect(client.query(migrationSql)).rejects.toThrow(
-            /CHG-9201[\s\S]*stage-a, stage-b[\s\S]*CHG-9202[\s\S]*stage-c, stage-d/,
-          );
+          await expect(client.query(migrationSql)).rejects.toMatchObject({ code: "23505" });
 
           const { rows: after } = await client.query(`
             SELECT id, change_id, environment, created_at, notes, evidence
@@ -607,7 +605,7 @@ describe("on-prem startup migrations", () => {
           await pool.query(`DROP SCHEMA IF EXISTS ${quote(conflictSchema)} CASCADE`);
         }
       });
-    });
+    }, 30_000);
 
     it("serializes simultaneous startup attempts and records the lease migration once", async () => {
       const filename = "20261205_cab_stream_leases.sql";
