@@ -6264,7 +6264,11 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
 
       const response = await fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
         method: "DELETE",
-        headers: { "x-test-user": managerId },
+        headers: {
+          "x-test-user": managerId,
+          "x-forwarded-for": "198.51.100.31",
+          "user-agent": "cab-removal-failed-attempt",
+        },
       });
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({
@@ -6285,7 +6289,11 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       await appPool.query("DROP TRIGGER reject_cab_removal_audit ON audit_logs");
       const retryResponse = await fetch(`${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`, {
         method: "DELETE",
-        headers: { "x-test-user": managerId },
+        headers: {
+          "x-test-user": managerId,
+          "x-forwarded-for": "198.51.100.42",
+          "user-agent": "cab-removal-successful-retry",
+        },
       });
       expect(retryResponse.status).toBe(200);
       expect(await retryResponse.json()).toEqual({ success: true });
@@ -6305,6 +6313,8 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         tableName: "change_approvals",
         recordId: approvalId,
         userId: managerId,
+        ipAddress: "198.51.100.42",
+        userAgent: "cab-removal-successful-retry",
       });
     } finally {
       await appPool.query("DROP TRIGGER IF EXISTS reject_cab_removal_audit ON audit_logs");
