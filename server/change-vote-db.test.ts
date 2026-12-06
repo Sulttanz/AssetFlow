@@ -6125,6 +6125,78 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("releases votes on separate changes when account deletion rolls back", async () => {
+    const approverId = randomUUID();
+    const decisions = ["approved", "rejected"] as const;
+    const changeIds = decisions.map(() => randomUUID());
+    const approvalIds = decisions.map(() => randomUUID());
+    await db.insert(users).values({
+      id: approverId, username: `delete-rollback-${approverId}`,
+      password: "test-only", firstName: "Deletion", lastName: "Rollback",
+    });
+    await db.insert(changes).values(changeIds.map(id => ({
+      id, changeNumber: `TEST-${id}`, title: "Account deletion rollback",
+      status: "submitted", cabRequired: true,
+    })));
+    await db.insert(changeApprovals).values(changeIds.map((changeId, index) => ({
+      id: approvalIds[index], changeId, approverId, originalApproverId: approverId,
+      approverLabel: "Deletion Rollback", decision: "pending",
+    })));
+    const deletionClient = await appPool.connect();
+    const votes: Promise<unknown>[] = [];
+    let transactionOpen = false;
+    try {
+      await deletionClient.query("BEGIN");
+      transactionOpen = true;
+      const deleted = await deletionClient.query('DELETE FROM users WHERE id = $1 RETURNING id', [approverId]);
+      expect(deleted.rows).toEqual([{ id: approverId }]);
+      const { rows: [{ pid: deletionPid }] } = await deletionClient.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+
+      votes.push(...decisions.map((decision, index) =>
+        storage.updateChangeApproval(changeIds[index], approvalIds[index], decision, `After rollback: ${decision}`),
+      ));
+      await expect.poll(async () => {
+        const result = await appPool.query<{ waiting: number }>(`
+          WITH RECURSIVE waiting_votes(pid) AS (
+            SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+            UNION
+            SELECT activity.pid FROM pg_stat_activity activity
+            JOIN waiting_votes parent ON parent.pid = ANY(pg_blocking_pids(activity.pid))
+          )
+          SELECT count(DISTINCT activity.pid)::int AS waiting
+          FROM pg_stat_activity activity JOIN waiting_votes USING (pid)
+          WHERE activity.wait_event_type = 'Lock'
+            AND activity.query ILIKE '%users%'
+            AND activity.query ILIKE '%FOR UPDATE%'
+        `, [deletionPid]);
+        return result.rows[0].waiting;
+      }, { timeout: 5_000 }).toBe(2);
+
+      await deletionClient.query("ROLLBACK");
+      transactionOpen = false;
+      const results = await Promise.all(votes);
+      expect(results).toMatchObject(decisions.map((decision, index) => ({
+        id: approvalIds[index], approverId, decision,
+      })));
+      const [user] = await db.select().from(users).where(eq(users.id, approverId));
+      expect(user).toMatchObject({ id: approverId, isActive: true });
+      for (const [index, decision] of decisions.entries()) {
+        const [approval] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalIds[index]));
+        expect(approval).toMatchObject({
+          approverId, decision, removedAt: null, comments: `After rollback: ${decision}`,
+        });
+        expect(approval.decidedAt).toBeInstanceOf(Date);
+        const [change] = await db.select().from(changes).where(eq(changes.id, changeIds[index]));
+        expect(change.status).toBe(decision);
+        expect(change.approvedAt instanceof Date).toBe(decision === "approved");
+      }
+    } finally {
+      if (transactionOpen) await deletionClient.query("ROLLBACK");
+      await Promise.allSettled(votes);
+      deletionClient.release();
+    }
+  });
+
   it("rolls back role removal when a database reference blocks account deletion", async () => {
     const userId = randomUUID();
     const roleId = randomUUID();
