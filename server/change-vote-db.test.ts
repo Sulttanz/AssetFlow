@@ -45,6 +45,7 @@ import
 }
  from "@shared/schema"
 ;
+import { getStandardRoleKey } from "@shared/role-catalog";
 
 import 
 {
@@ -2057,6 +2058,18 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       { userId: requesterId, roleId: endUserRole!.id },
       ...approverIds.map(userId => ({ userId, roleId: adminRole!.id })),
     ]);
+    const reviewerRows = await db.select({
+      userId: userRoles.userId,
+      roleName: roles.name,
+    }).from(userRoles)
+      .innerJoin(roles, eq(userRoles.roleId, roles.id))
+      .innerJoin(users, eq(userRoles.userId, users.id))
+      .where(eq(users.isActive, true));
+    const eligibleApproverIds = Array.from(new Set(reviewerRows
+      .filter(row => ["system_admin", "it_manager", "cab_member"].includes(getStandardRoleKey(row.roleName) ?? ""))
+      .map(row => row.userId)
+      .filter(id => id !== requesterId))).sort();
+    expect(eligibleApproverIds).toEqual(expect.arrayContaining(approverIds));
     await db.insert(projects).values({
       id: projectId, name: `Atomic submission ${projectId}`, title: "Atomic submission",
     });
@@ -2102,6 +2115,12 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       const savedChange = await retryResponse.json() as { id: string; status: string; cabRequired: boolean };
       expect(savedChange).toMatchObject({ status: "submitted", cabRequired: true });
 
+      const projectChanges = await db.select({
+        id: changes.id,
+        status: changes.status,
+      }).from(changes).where(eq(changes.projectId, projectId));
+      expect(projectChanges).toEqual([{ id: savedChange.id, status: "submitted" }]);
+
       const [persistedChange] = await db.select().from(changes).where(eq(changes.id, savedChange.id));
       expect(persistedChange).toMatchObject({
         projectId,
@@ -2109,13 +2128,18 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
         status: "submitted",
         cabRequired: true,
       });
-      const savedApprovals = await db.select().from(changeApprovals)
-        .where(eq(changeApprovals.changeId, savedChange.id));
-      expect(savedApprovals.map(approval => approval.approverId)).toEqual(
-        expect.arrayContaining(approverIds),
+      const projectApprovals = await db.select({
+        changeId: changeApprovals.changeId,
+        approverId: changeApprovals.approverId,
+        decision: changeApprovals.decision,
+      }).from(changeApprovals)
+        .innerJoin(changes, eq(changes.id, changeApprovals.changeId))
+        .where(eq(changes.projectId, projectId));
+      expect(projectApprovals.map(approval => approval.changeId)).toEqual(
+        Array.from({ length: eligibleApproverIds.length }, () => savedChange.id),
       );
-      expect(new Set(savedApprovals.map(approval => approval.approverId)).size).toBe(savedApprovals.length);
-      expect(savedApprovals.every(approval => approval.decision === "pending")).toBe(true);
+      expect(projectApprovals.map(approval => approval.approverId).sort()).toEqual(eligibleApproverIds);
+      expect(projectApprovals.every(approval => approval.decision === "pending")).toBe(true);
       expect(await db.select().from(changeCiLinks)
         .where(eq(changeCiLinks.changeRequestId, savedChange.id))).toHaveLength(1);
     } finally {
