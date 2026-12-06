@@ -146,12 +146,35 @@ describe("change list pages", () => {
     const user = userEvent.setup();
     render(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
 
-    const blockerLink = await screen.findByRole("link", { name: "Review deleted CAB blocker for CHG-1" });
+    const blockerLink = await screen.findByRole("link", { name: "Review deleted CAB blocker for CHG-1: Former reviewer" });
     expect(blockerLink.getAttribute("href")).toBe("/changes?approval=change-1");
-    expect(screen.getAllByText("Deleted CAB blocker")).toHaveLength(1);
+    expect(screen.getByText("Deleted CAB blocker: Former reviewer")).toBeTruthy();
 
     await user.click(blockerLink);
     expect(await screen.findByRole("tabpanel", { name: /Approvals \(/ })).toBeTruthy();
+  });
+
+  it("lists all deleted CAB reviewers beside the manager blocker link", async () => {
+    auth.isChangeManager = true;
+    const firstDeletedPending = {
+      ...approval("first-deleted-pending", "pending", null),
+      originalApproverId: "former-user-1",
+      approverLabel: "Former reviewer",
+    };
+    const secondDeletedPending = {
+      ...approval("second-deleted-pending", null, null),
+      originalApproverId: "former-user-2",
+      approverLabel: "Previous owner",
+    };
+    const row = change([firstDeletedPending, secondDeletedPending]);
+    queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], { changes: [row], total: 1 });
+    render(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
+
+    const blockerLink = await screen.findByRole("link", {
+      name: "Review deleted CAB blockers for CHG-1: Former reviewer, Previous owner",
+    });
+    expect(blockerLink.getAttribute("href")).toBe("/changes?approval=change-1");
+    expect(screen.getByText("Deleted CAB blocker: Former reviewer, Previous owner")).toBeTruthy();
   });
 
   it("does not show deleted CAB blocker details to non-managers", async () => {
@@ -164,6 +187,7 @@ describe("change list pages", () => {
 
     await screen.findByText("CHG-1");
     expect(screen.queryByText("Deleted CAB blocker")).toBeNull();
+    expect(screen.queryByText(/Deleted CAB blocker:/)).toBeNull();
   });
 
   it("shows direct and relationship-derived targets to a reviewer without edit access", async () => {

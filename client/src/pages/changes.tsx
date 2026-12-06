@@ -146,12 +146,15 @@ function isPendingCAB(c: ChangeWithDetails) {
   return c.approvals.some(a => a.decision === "pending" || a.decision === null);
 }
 
-function hasDeletedPendingCABBlocker(c: ChangeWithDetails) {
-  return c.status === "submitted" && (c.approvals ?? []).some(a =>
-    !a.removedAt &&
-    a.approverId === null &&
-    (a.decision === "pending" || a.decision === null),
-  );
+function getDeletedPendingCABBlockerNames(c: ChangeWithDetails) {
+  if (c.status !== "submitted") return [];
+  return Array.from(new Set((c.approvals ?? [])
+    .filter(a =>
+      !a.removedAt &&
+      a.approverId === null &&
+      (a.decision === "pending" || a.decision === null),
+    )
+    .map(a => a.approverLabel.trim() || "Unknown reviewer")));
 }
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -1421,7 +1424,9 @@ export default function Changes() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {changes.map(c => (
+                    {changes.map(c => {
+                      const deletedCABBlockers = getDeletedPendingCABBlockerNames(c);
+                      return (
                       <TableRow
                         key={c.id}
                         className="cursor-pointer hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1448,15 +1453,15 @@ export default function Changes() {
                                 <UserCheck className="h-2.5 w-2.5" />Pending CAB
                               </Badge>
                             )}
-                            {canManageChange && hasDeletedPendingCABBlocker(c) && (
+                            {canManageChange && deletedCABBlockers.length > 0 && (
                               <Link
                                 href={`/changes?approval=${encodeURIComponent(c.id)}`}
-                                aria-label={`Review deleted CAB blocker for ${c.changeNumber}`}
+                                aria-label={`Review deleted CAB blocker${deletedCABBlockers.length === 1 ? "" : "s"} for ${c.changeNumber}: ${deletedCABBlockers.join(", ")}`}
                                 className="inline-flex rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 onClick={event => event.stopPropagation()}
                               >
                                 <Badge className="bg-red-100 text-red-800 gap-1 text-[10px] px-1.5">
-                                  <AlertTriangle className="h-2.5 w-2.5" />Deleted CAB blocker
+                                  <AlertTriangle className="h-2.5 w-2.5" />Deleted CAB blocker: {deletedCABBlockers.join(", ")}
                                 </Badge>
                               </Link>
                             )}
@@ -1485,7 +1490,8 @@ export default function Changes() {
                           </div>
                         </TableCell>
                       </TableRow>
-                    ))}
+                      );
+                    })}
                   </TableBody>
                 </Table>
               )}
