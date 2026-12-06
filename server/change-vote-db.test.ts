@@ -1095,6 +1095,91 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   }, 15_000);
 
+  it("rejects a stage assignment when account deactivation commits first", async () => {
+    const managerId = randomUUID();
+    const previousAssigneeId = randomUUID();
+    const nextAssigneeId = randomUUID();
+    const changeId = randomUUID();
+    const stageId = randomUUID();
+    await db.insert(users).values([
+      {
+        id: managerId, username: `manager-${managerId}`, email: `${managerId}@example.invalid`,
+        password: "test-only", firstName: "Change", lastName: "Manager",
+      },
+      {
+        id: previousAssigneeId, username: `previous-${previousAssigneeId}`,
+        email: `${previousAssigneeId}@example.invalid`,
+        password: "test-only", firstName: "Previous", lastName: "Assignee", isActive: true,
+      },
+      {
+        id: nextAssigneeId, username: `next-${nextAssigneeId}`, email: `${nextAssigneeId}@example.invalid`,
+        password: "test-only", firstName: "Next", lastName: "Assignee", isActive: true,
+      },
+    ]);
+    await db.insert(changes).values({
+      id: changeId, changeNumber: `TEST-${changeId}`, title: "Stage assignment after deactivation",
+      status: "in_progress",
+    });
+    await db.insert(changeEnvironmentStages).values({
+      id: stageId, changeId, environment: "testing", order: 1, assignedToId: previousAssigneeId,
+    });
+
+    const deactivationClient = await appPool.connect();
+    let assignmentPromise: Promise<Response> | undefined;
+    let transactionOpen = false;
+    try {
+      await deactivationClient.query("BEGIN");
+      transactionOpen = true;
+      await deactivationClient.query(
+        'UPDATE "users" SET "is_active" = FALSE WHERE "id" = $1',
+        [nextAssigneeId],
+      );
+      assignmentPromise = fetch(`${baseUrl}/api/changes/${changeId}/stages/${stageId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": managerId },
+        body: JSON.stringify({ assignedToId: nextAssigneeId }),
+      });
+
+      const lockWaitDeadline = Date.now() + 5_000;
+      let assignmentWaitingOnAssignee = false;
+      while (Date.now() < lockWaitDeadline) {
+        const result = await appPool.query<{ waiting: boolean }>(`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+              AND state = 'active'
+              AND query ILIKE '%FOR UPDATE%'
+              AND query ILIKE '%users%'
+          ) AS waiting
+        `);
+        if (result.rows[0]?.waiting) {
+          assignmentWaitingOnAssignee = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(assignmentWaitingOnAssignee).toBe(true);
+      await deactivationClient.query("COMMIT");
+      transactionOpen = false;
+
+      const response = await assignmentPromise;
+      expect(response.status).toBe(400);
+      const [savedUser] = await db.select().from(users).where(eq(users.id, nextAssigneeId));
+      const [savedStage] = await db.select().from(changeEnvironmentStages)
+        .where(eq(changeEnvironmentStages.id, stageId));
+      expect(savedUser.isActive).toBe(false);
+      expect(savedStage.assignedToId).toBe(previousAssigneeId);
+    } catch (error) {
+      if (transactionOpen) await deactivationClient.query("ROLLBACK");
+      await assignmentPromise?.catch(() => undefined);
+      throw error;
+    } finally {
+      deactivationClient.release();
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(inArray(users.id, [managerId, previousAssigneeId, nextAssigneeId]));
+    }
+  }, 15_000);
+
   it("preserves captured CAB labels after approver and remover profile changes", async () => {
     const managerId = randomUUID();
     const approverId = randomUUID();
