@@ -1125,6 +1125,12 @@ export default function Changes() {
   const selectedApproverNoLongerExists = approverUsersAreVerified
     && !!addApproverUserId
     && !allUsers.some(account => account.id === addApproverUserId);
+  const selectedApproverAlreadyAssigned = approverUsersAreVerified
+    && !!addApproverUserId
+    && activeUsers.some(account => account.id === addApproverUserId)
+    && (currentChange?.approvals ?? []).some(approval =>
+      approval.approverId === addApproverUserId || approval.originalApproverId === addApproverUserId,
+    );
   async function refreshApproverUsers() {
     setApproverUsersRefreshState("refreshing");
     setAddApproverUserId("");
@@ -1919,6 +1925,11 @@ export default function Changes() {
                       {selectedApproverNoLongerExists && (
                         <p role="status" className="text-xs text-amber-800">
                           This account no longer exists. Select another active account.
+                        </p>
+                      )}
+                      {selectedApproverAlreadyAssigned && (
+                        <p role="status" className="text-xs text-amber-800">
+                          This account is already assigned as a CAB approver. Select another active account.
                         </p>
                       )}
                       {(approverUsersRefreshState === "refreshing" || approverUsersQuery.isFetching) && (

@@ -1281,6 +1281,44 @@ describe("change detail CAB approvals", () => {
     expect(addButton.disabled).toBe(false);
   });
 
+  it("explains when refreshed change details show the selected account was assigned", async () => {
+    auth.isAdmin = true;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const users = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Riley", lastName: "Reviewer", isActive: true },
+      { id: "replacement", username: "replacement", firstName: "Morgan", lastName: "Reviewer", isActive: true },
+    ];
+    const { user, panel } = await openApprovals([], [], [], [], users);
+    let latestChange = change([]);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/users") return { ok: true, json: async () => users };
+      if (url === "/api/changes/change-1") return { ok: true, json: async () => latestChange };
+      if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) };
+      if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] };
+      return { ok: true, json: async () => [] };
+    }));
+
+    await user.click(within(panel).getByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "Riley Reviewer" }));
+    const addButton = within(panel).getByRole("button", { name: "Add Approver" }) as HTMLButtonElement;
+    expect(addButton.disabled).toBe(false);
+
+    // A different manager adds Riley after the first manager selected them.
+    latestChange = change([approval("Riley", "pending", "reviewer")]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+
+    await waitFor(() => {
+      expect(addButton.disabled).toBe(true);
+      expect(within(panel).getByText("This account is already assigned as a CAB approver. Select another active account.")).toBeTruthy();
+    });
+
+    await user.click(within(panel).getByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "Morgan Reviewer" }));
+    expect(within(panel).queryByText("This account is already assigned as a CAB approver. Select another active account.")).toBeNull();
+    expect(addButton.disabled).toBe(false);
+  });
+
   it("hides self-assignment for a previously removed member", async () => {
     const { panel } = await openApprovals([], ["alice"]);
     expect(within(panel).queryByRole("button", { name: "Add myself as approver" })).toBeNull();
