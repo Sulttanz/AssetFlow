@@ -6125,6 +6125,69 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("rejects only the voted change after its approver is reactivated", async () => {
+    const approverId = randomUUID();
+    const changeIds = [randomUUID(), randomUUID()];
+    const approvalIds = changeIds.map(() => randomUUID());
+    await db.insert(users).values({
+      id: approverId, username: `reactivated-reject-${approverId}`, email: `${approverId}@example.invalid`,
+      password: "test-only", firstName: "CAB", lastName: "Approver",
+    });
+    await db.insert(changes).values(changeIds.map((id, index) => ({
+      id, changeNumber: `TEST-${id}`, title: `Reactivated CAB rejection ${index + 1}`,
+      status: "submitted", cabRequired: true,
+    })));
+    await db.insert(changeApprovals).values(changeIds.map((changeId, index) => ({
+      id: approvalIds[index], changeId, approverId, originalApproverId: approverId,
+      approverLabel: "CAB Approver", decision: "pending",
+    })));
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions")
+      .mockResolvedValue(["change_approve", "ticket_view_all"]);
+    const auditSpy = vi.spyOn(storage, "createAuditLog").mockResolvedValue(undefined as never);
+    const castRejection = () => fetch(
+      `${baseUrl}/api/changes/${changeIds[0]}/approvals/${approvalIds[0]}`,
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-test-user": approverId },
+        body: JSON.stringify({ decision: "rejected", comments: "Rejected after reactivation" }),
+      },
+    );
+
+    try {
+      expect((await storage.updateUser(approverId, { isActive: false }))?.isActive).toBe(false);
+      expect((await castRejection()).status).toBe(409);
+      expect((await storage.updateUser(approverId, { isActive: true }))?.isActive).toBe(true);
+
+      const response = await castRejection();
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        id: approvalIds[0], decision: "rejected", comments: "Rejected after reactivation",
+      });
+
+      const approvals = await Promise.all(approvalIds.map(async id => {
+        const [approval] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, id));
+        return approval;
+      }));
+      expect(approvals[0]).toMatchObject({
+        decision: "rejected", approverId, comments: "Rejected after reactivation", removedAt: null,
+      });
+      expect(approvals[0].decidedAt).toBeInstanceOf(Date);
+      expect(approvals[1]).toMatchObject({
+        decision: "pending", approverId, comments: null, decidedAt: null, removedAt: null,
+      });
+
+      const savedChanges = await Promise.all(changeIds.map(async id => {
+        const [change] = await db.select().from(changes).where(eq(changes.id, id));
+        return change;
+      }));
+      expect(savedChanges[0]).toMatchObject({ status: "rejected", approvedAt: null });
+      expect(savedChanges[1]).toMatchObject({ status: "submitted", approvedAt: null });
+    } finally {
+      permissionSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
+  });
+
   it("releases votes on separate changes when account deletion rolls back", async () => {
     const approverId = randomUUID();
     const decisions = ["approved", "rejected"] as const;
