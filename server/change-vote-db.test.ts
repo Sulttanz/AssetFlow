@@ -9690,6 +9690,114 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
       ]));
   });
 
+  it.each(["failed", "completed"] as const)(
+    "serializes concurrent retries of a %s stage and archives one attempt",
+    async status => {
+      const changeId = randomUUID();
+      await db.insert(changes).values({
+        id: changeId,
+        changeNumber: `TEST-${changeId}`,
+        title: "Concurrent deployment stage retry",
+        type: "standard",
+        risk: "low",
+        status: "in_progress",
+        cabRequired: false,
+      });
+      const priorStartedAt = new Date("2026-12-01T10:00:00.000Z");
+      const priorCompletedAt = new Date("2026-12-01T10:30:00.000Z");
+      const [stage] = await db.insert(changeEnvironmentStages).values({
+        changeId,
+        environment: "development",
+        order: 1,
+        status,
+        startedAt: priorStartedAt,
+        completedAt: priorCompletedAt,
+      }).returning();
+
+      const firstRetryStartedAt = new Date("2026-12-01T11:00:00.000Z");
+      const duplicateRetryStartedAt = new Date("2026-12-01T11:01:00.000Z");
+      const blocker = await appPool.connect();
+      let transactionOpen = false;
+      try {
+        await blocker.query("BEGIN");
+        transactionOpen = true;
+        await blocker.query(
+          "SELECT id FROM change_environment_stages WHERE id = $1 FOR UPDATE",
+          [stage.id],
+        );
+        const { rows: [{ pid: blockerPid }] } = await blocker.query<{ pid: number }>(
+          "SELECT pg_backend_pid() AS pid",
+        );
+
+        const firstRetry = storage.updateChangeStage(stage.id, {
+          status: "in_progress",
+          startedAt: firstRetryStartedAt,
+        });
+        await vi.waitFor(async () => {
+          const { rows: [{ waiting }] } = await appPool.query<{ waiting: number }>(`
+            SELECT COUNT(*)::int AS waiting
+            FROM pg_stat_activity AS activity
+            WHERE activity.datname = current_database()
+              AND activity.state = 'active'
+              AND activity.wait_event_type = 'Lock'
+              AND $1 = ANY(pg_blocking_pids(activity.pid))
+              AND activity.query ILIKE '%change_environment_stages%'
+              AND activity.query ILIKE '%FOR UPDATE%'
+          `, [blockerPid]);
+          expect(waiting).toBe(1);
+        }, { timeout: 5_000, interval: 10 });
+
+        const duplicateRetry = storage.updateChangeStage(stage.id, {
+          status: "in_progress",
+          startedAt: duplicateRetryStartedAt,
+        });
+        await vi.waitFor(async () => {
+          const { rows: [{ waiting }] } = await appPool.query<{ waiting: number }>(`
+            SELECT COUNT(*)::int AS waiting
+            FROM pg_stat_activity AS activity
+            WHERE activity.datname = current_database()
+              AND activity.state = 'active'
+              AND activity.wait_event_type = 'Lock'
+              AND activity.query ILIKE '%change_environment_stages%'
+              AND activity.query ILIKE '%FOR UPDATE%'
+          `);
+          expect(waiting).toBe(2);
+        }, { timeout: 5_000, interval: 10 });
+
+        await blocker.query("COMMIT");
+        transactionOpen = false;
+        const [firstResult, duplicateResult] = await Promise.all([firstRetry, duplicateRetry]);
+        expect(firstResult?.startedAt).toEqual(firstRetryStartedAt);
+        expect(duplicateResult?.startedAt).toEqual(firstRetryStartedAt);
+        expect(duplicateResult?.completedAt).toBeNull();
+        expect(duplicateResult?.attempts).toEqual([{
+          status,
+          startedAt: priorStartedAt.toISOString(),
+          completedAt: priorCompletedAt.toISOString(),
+        }]);
+
+        const rows = await db.select().from(changeEnvironmentStages)
+          .where(eq(changeEnvironmentStages.changeId, changeId));
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          id: stage.id,
+          status: "in_progress",
+          startedAt: firstRetryStartedAt,
+          completedAt: null,
+          attempts: [{
+            status,
+            startedAt: priorStartedAt.toISOString(),
+            completedAt: priorCompletedAt.toISOString(),
+          }],
+        });
+      } finally {
+        if (transactionOpen) await blocker.query("ROLLBACK").catch(() => {});
+        blocker.release();
+      }
+    },
+    15_000,
+  );
+
   it.each(["migrations", "migrations/onprem"])(
     "%s stage uniqueness migration preserves conflicting history and supports safe reruns",
     async directory => {
