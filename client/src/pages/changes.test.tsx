@@ -1055,6 +1055,70 @@ describe("change detail CAB approvals", () => {
     verifyAssigneeRecoveryFor,
   );
 
+  it("keeps the newest assignee result when assignment and edit refreshes finish out of order", async () => {
+    auth.isAdmin = true;
+    const cachedUsers = [
+      { id: "alice", username: "alice", firstName: "Alice", lastName: null, isActive: true },
+      { id: "reviewer", username: "reviewer", firstName: "Cached", lastName: "Reviewer", isActive: true },
+    ];
+    const olderUsers = [
+      cachedUsers[0],
+      { id: "older-reviewer", username: "older", firstName: "Older", lastName: "Result", isActive: true },
+    ];
+    const newerUsers = [
+      cachedUsers[0],
+      { id: "newer-reviewer", username: "newer", firstName: "Newer", lastName: "Result", isActive: true },
+      { id: "disabled-reviewer", username: "disabled", firstName: "Disabled", lastName: "Result", isActive: false },
+    ];
+    const { user } = await openApprovals([], [], [], [], cachedUsers, 1, { impactAnalysis });
+    await waitFor(() => expect(queryClient.getQueryState(["/api/users"])?.fetchStatus).toBe("idle"));
+
+    type UserResponse = { ok: boolean; json: () => Promise<UserSummaryFixture[]> };
+    const pendingUserResponses: Array<(response: UserResponse) => void> = [];
+    const userListRequests = vi.fn(() => new Promise<UserResponse>(resolve => {
+      pendingUserResponses.push(resolve);
+    }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/users") return userListRequests();
+      if (url.startsWith("/api/changes?")) return { ok: true, json: async () => queryClient.getQueryData(["/api/changes", 1, "", "all", "all"]) };
+      if (url === "/api/changes/pending-votes") return { ok: true, json: async () => [] };
+      if (url === "/api/changes/change-1") return { ok: true, json: async () => queryClient.getQueryData<{ changes: ReturnType<typeof change>[] }>(["/api/changes", 1, "", "all", "all"])?.changes[0] };
+      return { ok: true, json: async () => [] };
+    }));
+
+    const detailDialog = screen.getByRole("dialog", { name: "CAB review fixture" });
+    await user.click(within(detailDialog).getByRole("button", { name: "Assign" }));
+    const assignmentDialog = screen.getByRole("dialog", { name: "Assign Change" });
+    expect(await within(assignmentDialog).findByText("Refreshing account eligibility…")).toBeTruthy();
+    expect(userListRequests).toHaveBeenCalledTimes(1);
+
+    await user.click(within(assignmentDialog).getByRole("button", { name: "Cancel" }));
+    queryClient.setQueryData(["/api/cmdb/change-options"], impactOptions);
+    await user.click(within(screen.getByRole("dialog", { name: "CAB review fixture" })).getByRole("button", { name: "Edit" }));
+    expect(userListRequests).toHaveBeenCalledTimes(2);
+    expect(pendingUserResponses).toHaveLength(2);
+
+    await act(async () => {
+      pendingUserResponses[1]({ ok: true, json: async () => newerUsers });
+    });
+    const editDialog = await screen.findByRole("dialog", { name: "Edit Change" });
+    const editAssigneePicker = within(editDialog).getAllByRole("combobox")[4];
+    await user.click(editAssigneePicker);
+    expect(await screen.findByRole("option", { name: "Newer Result" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Older Result" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Disabled Result" })).toBeNull();
+    await user.keyboard("{Escape}");
+
+    await act(async () => {
+      pendingUserResponses[0]({ ok: true, json: async () => olderUsers });
+    });
+    await waitFor(() => expect(queryClient.getQueryData<UserSummaryFixture[]>(["/api/users"])).toEqual(newerUsers));
+    await user.click(editAssigneePicker);
+    expect(screen.getByRole("option", { name: "Newer Result" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Older Result" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Disabled Result" })).toBeNull();
+  });
+
   it("refreshes account eligibility each time the CAB approver picker opens", async () => {
     auth.isAdmin = true;
     const users = [

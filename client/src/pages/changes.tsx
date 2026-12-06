@@ -741,6 +741,7 @@ export default function Changes() {
   const [assignUserId, setAssignUserId] = useState("");
   const [assignDeptId, setAssignDeptId] = useState("");
   const [assignmentUsersRefreshState, setAssignmentUsersRefreshState] = useState<"idle" | "refreshing" | "ready" | "error">("idle");
+  const assignmentUsersRefreshGenerationRef = useRef(0);
   const [pirForm, setPirForm] = useState({ outcome: "successful", summary: "", lessonsLearned: "", incidentsCaused: "", followUpActions: "" });
   const [pirData, setPirData] = useState<any>(null);
   const [pirLoading, setPirLoading] = useState(false);
@@ -1030,8 +1031,10 @@ export default function Changes() {
 
   // ── Helpers ────────────────────────────────────────────────────────────────
   async function refreshAssignmentUsers() {
+    const generation = ++assignmentUsersRefreshGenerationRef.current;
     setAssignmentUsersRefreshState("refreshing");
     const result = await refetchUsers();
+    if (generation !== assignmentUsersRefreshGenerationRef.current) return false;
     const isValidResponse = result.isSuccess && isUserSummaryList(result.data);
     setAssignmentUsersRefreshState(isValidResponse ? "ready" : "error");
     return isValidResponse;
