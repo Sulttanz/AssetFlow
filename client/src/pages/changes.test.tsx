@@ -177,6 +177,32 @@ describe("change list pages", () => {
     expect(screen.getByText("Deleted CAB blocker: Former reviewer, Previous owner")).toBeTruthy();
   });
 
+  it("marks late CAB decisions and opens the change on its approvals tab", async () => {
+    const row = {
+      ...change([approval("late-vote", "approved")]),
+      hasLateCabDecision: true,
+    };
+    queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], { changes: [row], total: 1 });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
+
+    const lateDecisionLink = await screen.findByRole("link", { name: "Review late CAB decision for CHG-1" });
+    expect(lateDecisionLink.getAttribute("href")).toBe("/changes?approval=change-1");
+    expect(within(lateDecisionLink).getByText("Late CAB decision")).toBeTruthy();
+
+    await user.click(lateDecisionLink);
+    expect(await screen.findByRole("tabpanel", { name: /Approvals \(/ })).toBeTruthy();
+  });
+
+  it("does not show a late CAB decision marker when the list response has none", async () => {
+    const row = { ...change([approval("on-time-vote", "approved")]), hasLateCabDecision: false };
+    queryClient.setQueryData(["/api/changes", 1, "", "all", "all"], { changes: [row], total: 1 });
+    render(<QueryClientProvider client={queryClient}><Changes /></QueryClientProvider>);
+
+    await screen.findByText("CHG-1");
+    expect(screen.queryByText("Late CAB decision")).toBeNull();
+  });
+
   it("does not show deleted CAB blocker details to non-managers", async () => {
     const row = change([{
       ...approval("deleted-pending", "pending", null),

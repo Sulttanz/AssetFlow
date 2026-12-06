@@ -13416,6 +13416,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ...result,
         changes: result.changes.map(change => ({
           ...change,
+          hasLateCabDecision: Boolean(
+            change.actualStart &&
+            change.approvals?.some(approval =>
+              approval.decidedAt &&
+              new Date(approval.decidedAt).getTime() > new Date(change.actualStart!).getTime(),
+            ),
+          ),
           impactSummary: impactSummaries.get(change.id),
           linkedProjectTask: taskByChange.get(change.id) ?? null,
         })),

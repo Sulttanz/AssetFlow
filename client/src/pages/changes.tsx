@@ -85,6 +85,7 @@ interface ChangeWithDetails {
   rollbackPlan: string | null; implementationPlan: string | null; testPlan: string | null;
   scheduledStart: string | null; scheduledEnd: string | null;
   actualStart: string | null; actualEnd: string | null;
+  hasLateCabDecision?: boolean;
   assignedAt: string | null; submittedAt: string | null; approvedAt: string | null;
   cabRequired: boolean | null; cabScheduledFor: string | null;
   cabReviewVersion?: number;
@@ -1452,6 +1453,18 @@ export default function Changes() {
                               <Badge className="bg-amber-100 text-amber-800 gap-1 text-[10px] px-1.5">
                                 <UserCheck className="h-2.5 w-2.5" />Pending CAB
                               </Badge>
+                            )}
+                            {c.hasLateCabDecision && (
+                              <Link
+                                href={`/changes?approval=${encodeURIComponent(c.id)}`}
+                                aria-label={`Review late CAB decision for ${c.changeNumber}`}
+                                className="inline-flex rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                onClick={event => event.stopPropagation()}
+                              >
+                                <Badge className="bg-amber-100 text-amber-900 gap-1 text-[10px] px-1.5">
+                                  <AlertTriangle className="h-2.5 w-2.5" />Late CAB decision
+                                </Badge>
+                              </Link>
                             )}
                             {canManageChange && deletedCABBlockers.length > 0 && (
                               <Link

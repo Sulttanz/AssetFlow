@@ -3770,6 +3770,7 @@ export type ChangePIR = typeof changePIRs.$inferSelect;
 export type InsertChangePIR = z.infer<typeof insertChangePIRSchema>;
 
 export type ChangeWithDetails = Change & {
+  hasLateCabDecision?: boolean;
   requestedBy?: Pick<User, "id" | "username" | "firstName" | "lastName">;
   assignedTo?: Pick<User, "id" | "username" | "firstName" | "lastName"> & { isActive?: boolean | null };
   department?: Department;

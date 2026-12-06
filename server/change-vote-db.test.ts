@@ -318,6 +318,50 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     expect(reportSummary.pendingApprovals - baselineSummary.pendingApprovals).toBe(change.pendingCount);
   });
 
+  it("marks only CAB decisions recorded strictly after implementation start in the change list", async () => {
+    const start = new Date("2026-10-15T12:00:00.000Z");
+    const fixtures = [
+      { id: randomUUID(), decisionAt: new Date(start.getTime() - 1), expected: false },
+      { id: randomUUID(), decisionAt: new Date(start.getTime()), expected: false },
+      { id: randomUUID(), decisionAt: new Date(start.getTime() + 1), expected: true },
+    ];
+    const userId = randomUUID();
+    const changeIds = fixtures.map(fixture => fixture.id);
+    await db.insert(changes).values(fixtures.map((fixture, index) => ({
+      id: fixture.id,
+      changeNumber: `TEST-LATE-CAB-${randomUUID()}`,
+      title: `Late CAB decision boundary ${index}`,
+      status: "in_progress",
+      actualStart: start,
+    })));
+    await db.insert(changeApprovals).values(fixtures.map(fixture => ({
+      id: randomUUID(),
+      changeId: fixture.id,
+      originalApproverId: `former-approver-${fixture.id}`,
+      approverLabel: "Boundary Test Approver",
+      decision: "approved",
+      decidedAt: fixture.decisionAt,
+    })));
+
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_view_all"]);
+    try {
+      const response = await fetch(`${baseUrl}/api/changes?page=1&pageSize=100`, {
+        headers: { "x-test-user": userId },
+      });
+      const page = await response.json();
+      expect(response.status, JSON.stringify(page)).toBe(200);
+      const listRows = new Map(page.changes
+        .filter((row: { id: string }) => changeIds.includes(row.id))
+        .map((row: { id: string; hasLateCabDecision: boolean }) => [row.id, row.hasLateCabDecision]));
+
+      for (const fixture of fixtures) {
+        expect(listRows.get(fixture.id)).toBe(fixture.expected);
+      }
+    } finally {
+      permissionSpy.mockRestore();
+    }
+  });
+
   it("reloads saved targets and keeps relationship exposure identical in review, tracker, risk and report responses", async () => {
     const userId = randomUUID();
     const applicationId = randomUUID();
