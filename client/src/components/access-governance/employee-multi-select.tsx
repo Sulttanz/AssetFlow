@@ -152,7 +152,10 @@ export function EmployeeMultiSelect({
                       <CommandItem
                         key={employee.id}
                         value={employee.id}
-                        onSelect={value => toggleEmployee(value)}
+                        // Resolve selection from the rendered row itself. This
+                        // avoids relying on cmdk's transformed value on mobile
+                        // touch paths while retaining keyboard selection.
+                        onSelect={() => toggleEmployee(employee.id)}
                         disabled={!selected && normalizedSelectedIds.length >= MAX_SELECTED_EMPLOYEES}
                       >
                         <Check className={`h-4 w-4 ${selected ? "opacity-100" : "opacity-0"}`} aria-hidden="true" />

@@ -403,7 +403,10 @@ it("selects multiple employees in the request modal and keeps IDs safe for SoD c
   expect(await screen.findByRole("dialog", { name: "Request employee access" })).toBeTruthy();
 
   await user.click(screen.getByRole("combobox", { name: "Choose employees" }));
-  await user.click(await screen.findByRole("option", { name: /Amina Khan/ }));
+  const aminaOption = await screen.findByRole("option", { name: /Amina Khan/ });
+  fireEvent.pointerDown(aminaOption, { pointerId: 1, pointerType: "touch", isPrimary: true });
+  fireEvent.pointerUp(aminaOption, { pointerId: 1, pointerType: "touch", isPrimary: true });
+  fireEvent.click(aminaOption);
   await user.click(await screen.findByRole("option", { name: /Omar Saleh/ }));
 
   const chipList = screen.getByRole("list", { name: "Selected employees" });

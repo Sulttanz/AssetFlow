@@ -97,7 +97,7 @@ export default function DataMigrationCenter() {
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [fileError, setFileError] = useState<FileValidationError | null>(null);
-  const [busy, setBusy] = useState<"template" | "preview" | "import" | null>(null);
+  const [busy, setBusy] = useState<"template" | "export" | "preview" | "import" | null>(null);
   const [draggingModule, setDraggingModule] = useState<string | null>(null);
   const { toast } = useToast();
   const { t, language } = useLanguage();
@@ -128,6 +128,20 @@ export default function DataMigrationCenter() {
         : "The Field Guide worksheet explains required columns and formats." });
     } catch (error) {
       toast({ title: "Template download failed", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const exportServers = async () => {
+    setBusy("export");
+    try {
+      const response = await fetch("/api/import/servers/export", { credentials: "include" });
+      if (!response.ok) throw new Error(await responseError(response));
+      saveBlob(await response.blob(), "servers-export.xlsx");
+      toast({ title: t("Servers exported") });
+    } catch (error) {
+      toast({ title: t("Server export failed"), description: error instanceof Error ? error.message : t("Please try again."), variant: "destructive" });
     } finally {
       setBusy(null);
     }
@@ -288,7 +302,15 @@ export default function DataMigrationCenter() {
                         {busy === "template" ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : <Download className="mr-2 h-4 w-4" aria-hidden="true" />}
                         Template
                       </Button>
-                      {module.key === "assets" && (
+                       {module.key === "servers" && (
+                         <Button size="sm" variant="outline" className="h-9 w-full shrink-0 sm:w-auto"
+                           disabled={busy !== null} onClick={() => void exportServers()}
+                           aria-label={t("Export servers with purposes")}>
+                           <Download className="me-2 h-4 w-4" aria-hidden="true" />
+                           {t("Export servers")}
+                         </Button>
+                       )}
+                       {["assets", "servers"].includes(module.key) && (
                         <Button
                           size="sm"
                           variant="outline"

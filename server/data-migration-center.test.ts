@@ -125,6 +125,77 @@ describe.runIf(integrationEnabled)("Data Migration Center on disposable PostgreS
     expect((await fetch(`${base}/api/data-migrations/modules`)).status).toBe(401);
     expect((await fetch(`${base}/api/data-migrations/modules`, { headers: headers(noRoleId) })).status).toBe(403);
     expect((await fetch(`${base}/api/import/modules`, { headers: headers(noRoleId) })).status).toBe(403);
+    expect((await fetch(`${base}/api/import/servers/export`)).status).toBe(401);
+    expect((await fetch(`${base}/api/import/servers/export`, { headers: headers(noRoleId) })).status).toBe(403);
+  });
+
+  it.each(["xlsx", "csv"] as const)("includes optional Purpose in server %s templates", async format => {
+    const response = await fetch(`${base}/api/import/servers/template?format=${format}`, { headers: headers() });
+    expect(response.status).toBe(200);
+    const workbook = new ExcelJS.Workbook();
+    if (format === "xlsx") await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+    else await workbook.csv.read(Readable.from([await response.text()]));
+    const sheet = workbook.worksheets[0];
+    expect((sheet.getRow(1).values as unknown[])).toContain("Purpose");
+    const field = dataMigrationModules.find(module => module.key === "servers")!.fields.find(field => field.key === "purpose")!;
+    expect(field.required).not.toBe(true);
+  });
+
+  it("validates server purposes against active settings and reports unsupported values per row", async () => {
+    await db.insert(dropdownOptions).values([
+      { category: "server_purpose", value: `${prefix}-active`, label: "Configured server role", isActive: true },
+      { category: "server_purpose", value: `${prefix}-retired`, label: "Retired role", isActive: false },
+    ]);
+    const preview = await previewCsv("servers", [
+      { hostname: `${prefix}-invalid-role`, osPlatform: "linux", environment: "production", purpose: "not-configured" },
+      { hostname: `${prefix}-retired-role`, osPlatform: "linux", environment: "production", purpose: `${prefix}-retired` },
+      { hostname: `${prefix}-valid-role`, osPlatform: "linux", environment: "production", purpose: ` ${prefix.toUpperCase()}-ACTIVE ` },
+      { hostname: `${prefix}-blank-role`, osPlatform: "linux", environment: "production", purpose: "" },
+    ]);
+    expect(preview.validRows).toBe(2);
+    expect(preview.invalidRows).toBe(2);
+    expect(preview.errors.filter((error: any) => error.field === "Purpose")).toHaveLength(2);
+    expect(preview.errors[0].validValues).toContain(`${prefix}-active`);
+    expect(preview.errors[0].validValues).not.toContain(`${prefix}-retired`);
+    expect(await db.select().from(servers).where(eq(servers.hostname, `${prefix}-invalid-role`))).toHaveLength(0);
+  });
+
+  it("persists standard, configured and blank purposes and retains them in XLSX and CSV exports", async () => {
+    await db.insert(dropdownOptions).values([
+      { category: "server_purpose", value: "database", label: "Database", isActive: true },
+      { category: "server_purpose", value: `${prefix}-export`, label: "Custom purpose", isActive: true },
+    ]).onConflictDoNothing();
+    await importRows("servers", [
+      { hostname: `${prefix}-purpose-standard`, osPlatform: "linux", environment: "production", purpose: "DATABASE" },
+      { hostname: `${prefix}-purpose-custom`, osPlatform: "linux", environment: "production", purpose: `${prefix}-export`, status: "degraded" },
+      { hostname: `${prefix}-purpose-blank`, osPlatform: "linux", environment: "production" },
+    ]);
+    expect((await db.select().from(servers).where(eq(servers.hostname, `${prefix}-purpose-standard`)))[0].purpose).toBe("database");
+    expect((await db.select().from(servers).where(eq(servers.hostname, `${prefix}-purpose-blank`)))[0].purpose).toBeNull();
+    for (const format of ["xlsx", "csv"]) {
+      const response = await fetch(`${base}/api/import/servers/export?format=${format}`, { headers: headers() });
+      expect(response.status).toBe(200);
+      const workbook = new ExcelJS.Workbook();
+      if (format === "xlsx") await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+      else await workbook.csv.read(Readable.from([await response.text()]));
+      const sheet = workbook.worksheets[0];
+      const fields = dataMigrationModules.find(module => module.key === "servers")!.fields;
+      const purposeColumn = fields.findIndex(field => field.key === "purpose") + 1;
+      expect(sheet.getRow(1).getCell(purposeColumn).value).toBe("Purpose");
+      const exportedRows: Record<string, unknown>[] = [];
+      sheet.eachRow((row, index) => {
+        if (index > 1 && ["standard", "custom", "blank"].some(suffix => row.getCell(1).value === `${prefix}-purpose-${suffix}`)) {
+          exportedRows.push(Object.fromEntries(fields.map((field, column) => [field.key, row.getCell(column + 1).value])));
+        }
+      });
+      expect(exportedRows).toHaveLength(3);
+      expect(exportedRows.find(row => row.hostname === `${prefix}-purpose-custom`)?.purpose).toBe(`${prefix}-export`);
+      expect(exportedRows.find(row => row.hostname === `${prefix}-purpose-standard`)?.purpose).toBe("database");
+      await importRows("servers", exportedRows.map(row => ({ ...row, hostname: `${row.hostname}-${format}-copy` })));
+      expect((await db.select().from(servers).where(eq(servers.hostname, `${prefix}-purpose-custom-${format}-copy`)))[0].purpose).toBe(`${prefix}-export`);
+      expect((await db.select().from(servers).where(eq(servers.hostname, `${prefix}-purpose-custom-${format}-copy`)))[0].status).toBe("degraded");
+      expect((await db.select().from(servers).where(eq(servers.hostname, `${prefix}-purpose-blank-${format}-copy`)))[0].purpose).toBeNull();
+    }
   });
 
   it("adds nullable asset specifications idempotently without changing existing data", async () => {

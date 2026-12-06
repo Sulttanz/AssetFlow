@@ -300,7 +300,7 @@ async function loadLookups(moduleKey: string): Promise<LookupContext> {
   const needsApplication = moduleKey === "backups";
   const needsServer = moduleKey === "backups";
   const needsZone = moduleKey === "network";
-  const needsDropdown = ["assets", "applications", "vendors", "knowledge"].includes(moduleKey);
+  const needsDropdown = ["assets", "applications", "servers", "vendors", "knowledge"].includes(moduleKey);
   const needsAssetTag = moduleKey === "assets" || (moduleKey === "incidents" && assetEnabled);
   const needsProject = ["project_tasks", "project_milestones"].includes(moduleKey) ||
     (["incidents", "service_requests"].includes(moduleKey) && projectEnabled);
@@ -568,8 +568,13 @@ function buildNormalized(
     };
   } else if (moduleKey === "servers") {
     if (value("hostname")) uniqueKeys.push(`serverHostname:${value("hostname")}`);
+    const purpose = value("purpose");
+    const configuredPurpose = purpose ? context.dropdownValues.get(normalizedKey("server_purpose"))
+      ?.find(option => normalizedKey(option) === normalizedKey(purpose)) : undefined;
+    if (purpose && !configuredPurpose) errors.push(`Purpose "${purpose}" is not an active server_purpose dropdown value.`);
     normalized = {
       ...optional(["hostname", "ipAddress", "osPlatform", "environment", "cpuRamSpecs", "location", "status"]),
+      purpose: configuredPurpose ?? null,
       status: value("status") ?? "online",
     };
   } else if (moduleKey === "network") {
@@ -957,6 +962,7 @@ function lookupReference(moduleKey: string, fieldKey: string, values: Record<str
 }
 
 function dropdownCategoryForField(moduleKey: string, fieldKey: string): { category: string; label: string } | undefined {
+  if (moduleKey === "servers" && fieldKey === "purpose") return { category: "server_purpose", label: "Server purposes" };
   if (fieldKey === "category") {
     return ({
       applications: { category: "application_category", label: "Application categories" },
@@ -1412,6 +1418,35 @@ export function registerDataMigrationRoutes(
   };
   app.get("/api/data-migrations/:moduleKey/template", ...guards, requireEnabledModule, templateHandler);
   app.get("/api/import/:moduleKey/template", ...guards, requireEnabledModule, templateHandler);
+
+  const serverExportHandler: RequestHandler = async (req, res) => {
+    if (req.params.moduleKey !== "servers") return void res.status(404).json({ message: "Export is not available for this module." });
+    const format = req.query.format ?? "xlsx";
+    if (format !== "xlsx" && format !== "csv") return void res.status(400).json({ message: "Export format must be xlsx or csv." });
+    try {
+      const module = getDataMigrationModule("servers")!;
+      const rows = await db.select().from(servers).orderBy(servers.hostname);
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet("Import Data");
+      sheet.columns = module.fields.map(field => ({ header: field.header, key: field.key, width: 24 }));
+      rows.forEach(row => sheet.addRow(Object.fromEntries(module.fields.map(field => {
+        const value = row[field.key as keyof typeof row] ?? "";
+        // XLSX stores strings as strings; CSV consumers can interpret them as formulas.
+        const safeValue = format === "csv" && typeof value === "string" && /^[\s]*[=+\-@]/.test(value) ? `'${value}` : value;
+        return [field.key, safeValue];
+      }))));
+      const buffer = format === "csv"
+        ? await workbook.csv.writeBuffer({ sheetName: "Import Data" })
+        : await workbook.xlsx.writeBuffer();
+      res.setHeader("Content-Type", format === "csv" ? "text/csv; charset=utf-8" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", `attachment; filename="servers-export.${format}"`);
+      res.send(Buffer.from(buffer));
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to export servers.");
+    }
+  };
+  app.get("/api/data-migrations/:moduleKey/export", ...guards, requireEnabledModule, serverExportHandler);
+  app.get("/api/import/:moduleKey/export", ...guards, requireEnabledModule, serverExportHandler);
 
   const previewHandler: RequestHandler = async (req: Request, res: Response) => {
     if (!req.file) return void res.status(400).json({ message: "Choose an .xlsx or .csv file." });

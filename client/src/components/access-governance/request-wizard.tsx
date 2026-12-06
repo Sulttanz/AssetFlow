@@ -79,9 +79,14 @@ export function AccessRequestWizard({
     queryKey: ["/api/access-governance/approval-policy"],
     enabled: open,
   });
-  const activeEmployees = useMemo(() => employees.filter(employee =>
+  const activeEmployees = useMemo(() => (Array.isArray(employees) ? employees : []).filter(employee =>
     String(employee.status ?? "").trim().toLowerCase() === "active",
   ), [employees]);
+  const normalizedEmployeeIds = Array.from(new Set(
+    (Array.isArray(employeeIds) ? employeeIds : [])
+      .map(employeeId => String(employeeId ?? "").trim())
+      .filter(Boolean),
+  ));
   const selectedCatalog = catalog.find(item => item.key === catalogKey);
   const pickerOptions = useMemo<PickerOption[]>(() => catalog.map(item => ({
     value: item.key,
@@ -103,10 +108,10 @@ export function AccessRequestWizard({
   }, [initialEmployeeId, open]);
 
   const sodCheck = useQuery<{ conflicts: SodConflict[] }>({
-    queryKey: ["/api/access-governance/sod-check", [...employeeIds].sort().join(","), privilegeTier, catalogKey],
+    queryKey: ["/api/access-governance/sod-check", [...normalizedEmployeeIds].sort().join(","), privilegeTier, catalogKey],
     queryFn: async () => {
       const response = await apiRequest("POST", "/api/access-governance/sod-check", {
-        employeeIds,
+        employeeIds: normalizedEmployeeIds,
         privilegeTier,
         ...(selectedCatalog ? {
           catalogSource: selectedCatalog.source,
@@ -115,7 +120,7 @@ export function AccessRequestWizard({
       });
       return response.json();
     },
-    enabled: open && employeeIds.length > 0,
+    enabled: open && normalizedEmployeeIds.length > 0,
     retry: false,
   });
   const conflicts = sodCheck.data?.conflicts ?? [];
@@ -124,7 +129,7 @@ export function AccessRequestWizard({
     mutationFn: async () => {
       if (!selectedCatalog) throw new Error(t("Select a CMDB application or infrastructure server."));
       const response = await apiRequest("POST", "/api/access-governance/requests", {
-        employeeIds,
+        employeeIds: normalizedEmployeeIds,
         catalogSource: selectedCatalog.source,
         catalogItemId: selectedCatalog.id,
         privilegeTier,
@@ -159,7 +164,7 @@ export function AccessRequestWizard({
 
   const validDates = grantType === "permanent" || (!!endDate && endDate >= startDate);
   const needsOverride = conflicts.length > 0;
-  const canSubmit = employeeIds.length > 0 &&
+  const canSubmit = normalizedEmployeeIds.length > 0 &&
     !!selectedCatalog &&
     businessJustification.trim().length >= 5 &&
     validDates &&
@@ -182,7 +187,7 @@ export function AccessRequestWizard({
                 <EmployeeMultiSelect
                   key={open ? "request-open" : "request-closed"}
                   employees={activeEmployees}
-                  selectedIds={employeeIds}
+                  selectedIds={normalizedEmployeeIds}
                   onChange={setEmployeeIds}
                   direction={language === "ar" ? "rtl" : "ltr"}
                   t={t}

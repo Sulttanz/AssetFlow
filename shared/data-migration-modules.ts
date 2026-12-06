@@ -137,16 +137,17 @@ export const dataMigrationModules: DataMigrationModule[] = [
   {
     key: "servers",
     title: "Servers & Infrastructure",
-    summary: "Server names, IP addresses, platform, environment, specifications, and location.",
+    summary: "Server names, purposes, IP addresses, platform, environment, specifications, and location.",
     featureKey: "cmdb",
     fields: [
       { key: "hostname", header: "Hostname*", required: true, sample: "srv-example-01", note: "Required unique hostname." },
+      { key: "purpose", header: "Purpose", sample: "", note: "Optional; use an active server_purpose value from System Dropdowns. Leave blank for older unclassified records." },
       { key: "ipAddress", header: "IP Address", sample: "192.0.2.20", note: "Optional IP address." },
       { key: "osPlatform", header: "OS Platform*", required: true, sample: "Linux", note: "Required platform." },
       { key: "environment", header: "Environment*", required: true, kind: "enum", enumValues: ["production", "staging", "development"], sample: "production", note: "Required environment." },
       { key: "cpuRamSpecs", header: "CPU / RAM / Storage Specs", sample: "8 vCPU / 32 GB / 1 TB", note: "Optional server specification." },
       { key: "location", header: "Location / Data Center", sample: "Data Center 1", note: "Optional location." },
-      { key: "status", header: "Status", kind: "enum", enumValues: ["online", "maintenance", "offline"], sample: "online", note: "Optional; defaults to online." },
+      { key: "status", header: "Status", kind: "enum", enumValues: ["online", "maintenance", "offline", "degraded"], sample: "online", note: "Optional; defaults to online." },
     ],
   },
   {

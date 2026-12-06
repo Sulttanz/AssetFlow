@@ -15,6 +15,12 @@ vi.mock("@tanstack/react-query", () => ({
   useQuery: ({ queryKey }: { queryKey: string[] }) => queryKey[0] === "/api/import/modules"
     ? {
         data: [{
+          key: "servers",
+          title: "Servers & Infrastructure",
+          summary: "Server inventory with purpose",
+          featureKey: "cmdb",
+          fields: [],
+        }, {
           key: "employees",
           title: "Employees (Directory Only)",
           summary: "Employee directory details. Access grants are not created by this import.",
@@ -78,6 +84,18 @@ describe("employee bulk import validation", () => {
     mocks.apiRequest.mockReset();
   });
 
+  it("downloads server exports with classification through the authorized endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(["server export"]) });
+    vi.stubGlobal("fetch", fetchMock);
+    URL.createObjectURL = vi.fn(() => "blob:test-export");
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    render(<DataMigrationCenter />);
+    fireEvent.click(screen.getByRole("button", { name: "Export servers with purposes" }));
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(fetchMock).toHaveBeenCalledWith("/api/import/servers/export", { credentials: "include" });
+    expect(screen.getByRole("button", { name: "Download CSV template for Servers & Infrastructure" })).toBeTruthy();
+  });
   it("shows scrollable row, employee identifier, field, and reason details for invalid rows", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
