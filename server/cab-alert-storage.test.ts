@@ -31,6 +31,8 @@ describe("CAB alert storage query", () => {
   ];
   const disabledApproverRows = [
     { id: "change-3", changeNumber: "CHG-000003", title: "Blocked change", type: "normal", status: "submitted", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-02T10:00:00Z") },
+    // Older history can contain the same reviewer assignment more than once.
+    { id: "change-3", changeNumber: "CHG-000003", title: "Blocked change", type: "normal", status: "submitted", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-02T10:00:00Z") },
     { id: "change-3", changeNumber: "CHG-000003", title: "Blocked change", type: "normal", status: "submitted", approverLabel: "Another Inactive Reviewer", approverId: "another-inactive-user", approverIsActive: false, createdAt: new Date("2026-10-02T10:00:00Z") },
     { id: "change-4", changeNumber: "CHG-000004", title: "Deleted approver change", type: "normal", status: "submitted", approverLabel: "Former Reviewer", approverId: null, approverIsActive: null, createdAt: new Date("2026-10-01T10:00:00Z") },
     { id: "change-5", changeNumber: "CHG-000005", title: "Started change", type: "normal", status: "in_progress", approverLabel: "Inactive Reviewer", approverId: "inactive-user", approverIsActive: false, createdAt: new Date("2026-10-03T10:00:00Z") },
@@ -59,7 +61,9 @@ describe("CAB alert storage query", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    disabledApproverRows[0].approverIsActive = false;
+    disabledApproverRows
+      .filter(row => row.approverId === "inactive-user")
+      .forEach(row => { row.approverIsActive = false; });
     disabledApproverRows.filter(row => row.id === "change-11" || row.id === "change-12")
       .forEach(row => { row.status = "rejected"; });
     query = {};
@@ -195,6 +199,20 @@ describe("CAB alert storage query", () => {
     );
     expect(query.whereSql).toContain('"changes"."status" = $3');
     expect(query.whereParams).toEqual([false, "pending", "submitted"]);
+    expect(query.selection).toHaveProperty("approverLabel");
+  });
+
+  it("deduplicates repeated inactive reviewer rows without hiding distinct reviewers", async () => {
+    const result = await new DatabaseStorage().getDisabledCabAlertChanges();
+    const reviewers = result.filter(row => row.id === "change-3");
+
+    expect(reviewers.map(row => row.approverLabel)).toEqual([
+      "Inactive Reviewer",
+      "Another Inactive Reviewer",
+    ]);
+    expect(new Set(reviewers.map(row => row.approverLabel)).size).toBe(2);
+    expect(database.selectDistinct).toHaveBeenCalledTimes(1);
+    expect(query.selection).toHaveProperty("approverId");
     expect(query.selection).toHaveProperty("approverLabel");
   });
 
@@ -336,12 +354,16 @@ describe("CAB alert storage query", () => {
       .filter(row => row.id === "change-3").map(row => row.approverLabel))
       .toEqual(["Inactive Reviewer", "Another Inactive Reviewer"]);
 
-    disabledApproverRows[0].approverIsActive = true;
+    disabledApproverRows
+      .filter(row => row.approverId === "inactive-user")
+      .forEach(row => { row.approverIsActive = true; });
     expect((await storage.getDisabledCabAlertChanges())
       .filter(row => row.id === "change-3").map(row => row.approverLabel))
       .toEqual(["Another Inactive Reviewer"]);
 
-    disabledApproverRows[0].approverIsActive = false;
+    disabledApproverRows
+      .filter(row => row.approverId === "inactive-user")
+      .forEach(row => { row.approverIsActive = false; });
     expect((await storage.getDisabledCabAlertChanges())
       .filter(row => row.id === "change-3").map(row => row.approverLabel))
       .toEqual(["Inactive Reviewer", "Another Inactive Reviewer"]);

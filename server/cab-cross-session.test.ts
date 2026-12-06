@@ -334,14 +334,20 @@ describe("CAB route notifications across signed-in sessions", () => {
 
   it("shows blocked pending CAB assignments to change managers only", async () => {
     const manager = await login("manager");
+    const disabledReviewer = {
+      id: change.id,
+      changeNumber: change.changeNumber,
+      title: change.title,
+      type: change.type,
+      approverLabel: "Disabled Reviewer",
+      approverAccountStatus: "disabled" as const,
+    };
     store.getDisabledCabAlertChanges.mockResolvedValueOnce([
+      disabledReviewer,
+      { ...disabledReviewer },
       {
-        id: change.id,
-        changeNumber: change.changeNumber,
-        title: change.title,
-        type: change.type,
-        approverLabel: "Disabled Reviewer",
-        approverAccountStatus: "disabled",
+        ...disabledReviewer,
+        approverLabel: "Another Disabled Reviewer",
       },
       {
         id: change.id,
@@ -356,15 +362,24 @@ describe("CAB route notifications across signed-in sessions", () => {
     const response = await request("/api/alerts", manager);
 
     expect(response.status).toBe(200);
-    expect((await response.json()).filter((alert: { title: string }) => alert.title.startsWith("Blocked CAB:"))).toEqual([
+    const managerBlockers = (await response.json()).filter((alert: { title: string }) =>
+      alert.title.startsWith("Blocked CAB:"));
+    expect(managerBlockers).toEqual([
       {
         type: "cab",
         severity: "high",
         title: "Blocked CAB: CHG-000001",
-        message: "CHG-000001 — Upgrade network is blocked by a pending assignment for disabled CAB approver Disabled Reviewer and deleted CAB approver Former Reviewer. Remove the assignment and add an active approver.",
+        message: "CHG-000001 — Upgrade network is blocked by a pending assignment for disabled CAB approvers Disabled Reviewer, Another Disabled Reviewer and deleted CAB approver Former Reviewer. Remove the assignment and add an active approver.",
         changeId: "change-1",
         link: "/changes?approval=change-1",
       },
+    ]);
+    expect(managerBlockers).toHaveLength(1);
+    const listedDisabledReviewerNames = managerBlockers[0].message
+      .match(/disabled CAB approvers (.+?) and deleted CAB approver/)?.[1];
+    expect(listedDisabledReviewerNames?.split(", ")).toEqual([
+      "Disabled Reviewer",
+      "Another Disabled Reviewer",
     ]);
     expect(store.getDisabledCabAlertChanges).toHaveBeenCalledTimes(1);
     expect(store.getDisabledCabAlertChanges).toHaveBeenCalledWith();
