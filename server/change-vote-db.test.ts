@@ -6680,6 +6680,55 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("includes disabled reviewers with null decisions in manager blocker results without changing their vote", async () => {
+    const approverId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    await db.insert(users).values({
+      id: approverId,
+      username: `disabled-null-vote-${approverId}`,
+      password: "test-only",
+      firstName: "Legacy",
+      lastName: "Approver",
+      isActive: false,
+    });
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Disabled reviewer with legacy null vote",
+      status: "submitted",
+      cabRequired: true,
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId,
+      changeId,
+      approverId,
+      originalApproverId: approverId,
+      approverLabel: "Legacy Approver",
+      decision: null,
+    });
+    const [beforeRead] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
+
+    const blockers = await storage.getDisabledCabAlertChanges();
+    expect(blockers.find(blocker => blocker.id === changeId)).toMatchObject({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "Disabled reviewer with legacy null vote",
+      approverLabel: "Legacy Approver",
+      approverAccountStatus: "disabled",
+    });
+
+    const [afterRead] = await db.select().from(changeApprovals).where(eq(changeApprovals.id, approvalId));
+    expect(afterRead).toEqual(beforeRead);
+    expect(afterRead).toMatchObject({
+      id: approvalId,
+      decision: null,
+      approverId,
+      removedAt: null,
+      decidedAt: null,
+    });
+  });
+
   it("keeps a disabled approver's vote pending, exposes the disabled state, and allows manager removal", async () => {
     const managerId = randomUUID();
     const approverId = randomUUID();
