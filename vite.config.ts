@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
 import { isHandledRouteLoadError } from "./shared/route-load-errors";
+import { devResizeWarningPlugin } from "./scripts/dev-resize-warning-plugin";
 
 export default defineConfig({
   // npm ci replaces node_modules during post-merge setup, even while the dev
@@ -17,6 +18,7 @@ export default defineConfig({
     ],
   },
   plugins: [
+    devResizeWarningPlugin(),
     tailwindcss(),
     react(),
     runtimeErrorOverlay({
