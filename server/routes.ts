@@ -29,7 +29,7 @@ import {
   insertContractSchema, insertAssetDisposalRecordSchema, insertAssetAuditSessionSchema, insertAssetAuditItemSchema, insertAssetRelationshipSchema,
   insertServiceContractSchema, updateServiceContractSchema, serviceContracts, systemNotifications,
   insertTicketSchema, insertTicketCommentSchema, insertTicketAttachmentSchema,
-  assetAttachments, ticketAttachments, changes, changeBlackouts, changeApprovals, changeReportLayouts, sharedChangeReportLayouts, users, employees, employeeAccessRights, employeeAccessGovernanceEvents, employeeAccessSodRules, employeeOffboardingClearances, assetHandovers, auditLogs, assets, assignments, contracts, softwareLicenseAllocations, dropdownOptions,
+  assetAttachments, ticketAttachments, changes, changeBlackouts, changeApprovals, changeReportLayouts, sharedChangeReportLayouts, users, employees, employeeAccessRights, employeeAccessGovernanceEvents, employeeAccessSodRules, employeeOffboardingClearances, employeeOffboardingCases, employeeOffboardingChecklistItems, assetHandovers, auditLogs, assets, assignments, contracts, softwareLicenseAllocations, dropdownOptions,
   incidents, incidentActivities, incidentCatalogItems, insertIncidentCatalogItemSchema, serviceRequestActivities, insertSlaPolicySchema,
   projects, projectManagers, projectTeamMembers, projectTasks, insertProjectSchema, slaPolicies, serviceRequests, insertIncidentSchema, updateIncidentSchema, insertServiceRequestSchema, catalogItems, serviceCatalogItems, roles, userRoles, vendors,
   assignmentGroups, assignmentGroupMembers, insertAssignmentGroupSchema, insertGroupMemberSchema,
@@ -5860,7 +5860,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   const getEmployeeOffboardingReview = async (executor: any, employee: any) => {
-    const [hardwareAssets, softwareSeats, accessRights, linkedAccounts] = await Promise.all([
+    const [hardwareAssets, softwareSeats, accessRights, linkedAccounts, cases] = await Promise.all([
       executor.select({
         assignmentId: assignments.id,
         assetId: assets.id,
@@ -5881,13 +5881,63 @@ export async function registerRoutes(app: Express): Promise<Server> {
         eq(employeeAccessRights.employeeId, employee.id),
         inArray(employeeAccessRights.status, ["active", "expired", "pending_approval", "pending_provisioning"]),
       )),
-      employee.email ? executor.select({ id: users.id, username: users.username, email: users.email, isActive: users.isActive })
-        .from(users).where(sql`lower(${users.email}) = ${employee.email.trim().toLowerCase()}`) : Promise.resolve([]),
+      executor.select({ id: users.id, username: users.username, email: users.email, isActive: users.isActive })
+        .from(users)
+        .where(employee.email
+          ? or(eq(users.employeeId, employee.id), sql`lower(${users.email}) = ${employee.email.trim().toLowerCase()}`)
+          : eq(users.employeeId, employee.id)),
+      executor.select().from(employeeOffboardingCases).where(eq(employeeOffboardingCases.employeeId, employee.id))
+        .orderBy(desc(employeeOffboardingCases.startedAt)).limit(1),
     ]);
+    const offboardingCase = cases[0] ?? null;
+    const savedItems = offboardingCase
+      ? await executor.select().from(employeeOffboardingChecklistItems)
+        .where(eq(employeeOffboardingChecklistItems.caseId, offboardingCase.id))
+      : [];
+    const savedItemByKey = new Map(savedItems.map((item: any) => [item.itemKey, item]));
     const activeAccounts = linkedAccounts.filter((account: any) => account.isActive === true);
+    const checklist = [
+      {
+        itemKey: "physical_asset_return",
+        status: hardwareAssets.length === 0 ? "verified" : "pending",
+        note: null,
+        verifiedAt: null,
+        verifiedBy: null,
+        resourceCount: hardwareAssets.length,
+      },
+      {
+        itemKey: "credential_vpn_revocation",
+        status: accessRights.length + activeAccounts.length === 0 ? "verified" : "pending",
+        note: null,
+        verifiedAt: null,
+        verifiedBy: null,
+        resourceCount: accessRights.length + activeAccounts.length,
+      },
+      {
+        itemKey: "license_reallocation",
+        status: softwareSeats.length === 0 ? "verified" : "pending",
+        note: null,
+        verifiedAt: null,
+        verifiedBy: null,
+        resourceCount: softwareSeats.length,
+      },
+      ...(["directory_account_disabled", "email_data_backup_verified"] as const).map(itemKey => {
+        const saved = savedItemByKey.get(itemKey) as any;
+        return {
+          itemKey,
+          status: saved?.status ?? "pending",
+          note: saved?.note ?? null,
+          verifiedAt: saved?.verifiedAt ?? null,
+          verifiedBy: saved?.verifiedBy ?? null,
+          resourceCount: null,
+        };
+      }),
+    ];
     return {
       employeeId: employee.id,
       status: employee.status ?? "active",
+      offboardingCase,
+      checklist,
       hardwareAssets,
       softwareSeats,
       accessRights,
@@ -5899,6 +5949,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         activeAccounts: activeAccounts.length,
       },
       canOffboard: hardwareAssets.length + softwareSeats.length + accessRights.length + activeAccounts.length === 0,
+      canComplete: checklist.every(item => item.status === "verified") &&
+        hardwareAssets.length + softwareSeats.length + accessRights.length + activeAccounts.length === 0,
     };
   };
 
@@ -6188,76 +6240,233 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/employees/:id/offboard", requireAuth, requireModule("asset_management"), requireAnyPermission("employee_update", "offboarding_approve", "system_admin"), async (req, res) => {
+  app.post("/api/employees/:id/offboarding/start", requireAuth, requireModule("asset_management"), requireAnyPermission("employee_update", "offboarding_approve", "system_admin"), async (req, res) => {
     try {
-      const input = employeeOffboardingSubmissionSchema.parse(req.body);
       const result = await db.transaction(async tx => {
         const [employee] = await tx.select().from(employees).where(eq(employees.id, req.params.id)).for("update");
         if (!employee) throw Object.assign(new Error("Employee not found"), { status: 404 });
-        if (employee.status === "disabled") throw Object.assign(new Error("Employee is already offboarded"), { status: 409 });
-        const review = await getEmployeeOffboardingReview(tx, employee);
-        const submittedClearances = new Map(input.clearances.map(clearance => [clearance.clearanceType, clearance]));
-        const blockerClearances: Array<[boolean, "physical_asset_return" | "credential_vpn_revocation" | "license_reallocation"]> = [
-          [review.blockers.hardwareAssets > 0, "physical_asset_return"],
-          [review.blockers.accessRights + review.blockers.activeAccounts > 0, "credential_vpn_revocation"],
-          [review.blockers.softwareSeats > 0, "license_reallocation"],
-        ];
-        if (blockerClearances.some(([hasBlocker, type]) => hasBlocker && submittedClearances.get(type)?.status !== "waived")) {
-          throw Object.assign(new Error("Resolve the outstanding resources or document a waiver for each affected clearance"), { status: 409, review });
+        const normalizedStatus = employee.status.trim().toLowerCase();
+        if (!["active", "offboarding", "archived", "disabled", "offboarded", "inactive", "deleted", "terminated"].includes(normalizedStatus)) {
+          throw Object.assign(new Error("This employee status cannot start or resume offboarding"), { status: 409 });
         }
-        const signedAt = new Date();
-        await tx.insert(employeeOffboardingClearances).values(input.clearances.map(clearance => ({
+        let [offboardingCase] = await tx.select().from(employeeOffboardingCases).where(and(
+          eq(employeeOffboardingCases.employeeId, employee.id),
+          eq(employeeOffboardingCases.status, "in_progress"),
+        )).limit(1).for("update");
+        const now = new Date();
+        if (!offboardingCase) {
+          [offboardingCase] = await tx.insert(employeeOffboardingCases).values({
+            employeeId: employee.id,
+            status: "in_progress",
+            startedAt: now,
+            startedBy: req.user?.id ?? null,
+          }).returning();
+        }
+        await tx.insert(employeeOffboardingChecklistItems).values([
+          { caseId: offboardingCase.id, itemKey: "directory_account_disabled" },
+          { caseId: offboardingCase.id, itemKey: "email_data_backup_verified" },
+        ]).onConflictDoNothing();
+        const [updated] = await tx.update(employees).set({
+          status: "offboarding",
+          offboardingStartedAt: normalizedStatus === "offboarding"
+            ? employee.offboardingStartedAt ?? offboardingCase.startedAt
+            : now,
+        }).where(eq(employees.id, employee.id)).returning();
+        return { previous: employee, employee: updated, offboardingCase };
+      });
+      await logAudit(req.user?.id, "UPDATE", "employees", result.employee.id,
+        `${result.employee.firstName} ${result.employee.lastName} offboarding started or resumed`,
+        result.previous, { ...result.employee, offboardingCaseId: result.offboardingCase.id }, req);
+      res.json(await getEmployeeOffboardingReview(db, result.employee));
+    } catch (error: any) {
+      if (error?.status) return res.status(error.status).json({ message: error.message });
+      respondWithApiError(res, error, "Failed to start offboarding");
+    }
+  });
+
+  app.put("/api/employees/:id/offboarding/checklist/:itemKey", requireAuth, requireModule("asset_management"), requireAnyPermission("employee_update", "offboarding_approve", "system_admin"), async (req, res) => {
+    try {
+      const itemKey = z.enum(["directory_account_disabled", "email_data_backup_verified"]).parse(req.params.itemKey);
+      const input = z.object({
+        status: z.enum(["pending", "verified"]),
+        note: z.string().trim().max(2000).optional(),
+      }).superRefine((value, context) => {
+        if (value.status === "verified" && (value.note ?? "").length < 3) {
+          context.addIssue({ code: z.ZodIssueCode.custom, path: ["note"], message: "Enter a verification note." });
+        }
+      }).parse(req.body);
+      const updated = await db.transaction(async tx => {
+        const [employee] = await tx.select().from(employees).where(eq(employees.id, req.params.id)).for("update");
+        if (!employee) throw Object.assign(new Error("Employee not found"), { status: 404 });
+        if (employee.status !== "offboarding") throw Object.assign(new Error("Start or resume offboarding before updating its checklist"), { status: 409 });
+        const [activeCase] = await tx.select().from(employeeOffboardingCases).where(and(
+          eq(employeeOffboardingCases.employeeId, employee.id),
+          eq(employeeOffboardingCases.status, "in_progress"),
+        )).limit(1).for("update");
+        if (!activeCase) throw Object.assign(new Error("No active offboarding checklist exists"), { status: 409 });
+        const [item] = await tx.update(employeeOffboardingChecklistItems).set({
+          status: input.status,
+          note: input.status === "verified" ? input.note!.trim() : null,
+          verifiedBy: input.status === "verified" ? req.user?.id ?? null : null,
+          verifiedAt: input.status === "verified" ? new Date() : null,
+          updatedAt: new Date(),
+        }).where(and(
+          eq(employeeOffboardingChecklistItems.caseId, activeCase.id),
+          eq(employeeOffboardingChecklistItems.itemKey, itemKey),
+        )).returning();
+        if (!item) throw Object.assign(new Error("Checklist item not found"), { status: 404 });
+        await tx.insert(auditLogs).values({
+          userId: req.user?.id ?? null,
+          action: input.status === "verified" ? "VERIFY" : "UPDATE",
+          tableName: "employee_offboarding_checklist_items",
+          recordId: item.id,
+          recordName: `${employee.firstName} ${employee.lastName} · ${itemKey}`,
+          oldValues: null,
+          newValues: JSON.stringify({ itemKey, status: item.status, note: item.note, caseId: activeCase.id }),
+          timestamp: new Date(),
+          ipAddress: req.ip || null,
+          userAgent: req.get("user-agent") || null,
+        });
+        return item;
+      });
+      res.json(updated);
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Provide a valid checklist status and verification note", errors: error.issues });
+      if (error?.status) return res.status(error.status).json({ message: error.message });
+      respondWithApiError(res, error, "Failed to update offboarding checklist");
+    }
+  });
+
+  app.post("/api/employees/:id/offboarding/complete", requireAuth, requireModule("asset_management"), requireAnyPermission("employee_update", "offboarding_approve", "system_admin"), async (req, res) => {
+    try {
+      const input = z.object({
+        offboardedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        reason: z.string().trim().min(3).max(2000),
+      }).parse(req.body);
+      const result = await db.transaction(async tx => {
+        const [employee] = await tx.select().from(employees).where(eq(employees.id, req.params.id)).for("update");
+        if (!employee) throw Object.assign(new Error("Employee not found"), { status: 404 });
+        if (employee.status !== "offboarding") throw Object.assign(new Error("Employee must be offboarding before it can be archived"), { status: 409 });
+        const [activeCase] = await tx.select().from(employeeOffboardingCases).where(and(
+          eq(employeeOffboardingCases.employeeId, employee.id),
+          eq(employeeOffboardingCases.status, "in_progress"),
+        )).limit(1).for("update");
+        if (!activeCase) throw Object.assign(new Error("No active offboarding checklist exists"), { status: 409 });
+        const review = await getEmployeeOffboardingReview(tx, employee);
+        if (!review.canComplete) {
+          throw Object.assign(new Error("Complete each clearance and resolve all assigned assets, access, accounts, and software seats before archiving"), { status: 409, review });
+        }
+        const now = new Date();
+        const [updated] = await tx.update(employees).set({
+          status: "archived",
+          offboardedDate: input.offboardedDate,
+          offboardedReason: input.reason,
+          offboardingCompletedAt: now,
+          archivedAt: now,
+          archiveReason: input.reason,
+        }).where(eq(employees.id, employee.id)).returning();
+        await tx.update(employeeOffboardingCases).set({
+          status: "completed",
+          completedAt: now,
+          completedBy: req.user?.id ?? null,
+          reason: input.reason,
+        }).where(eq(employeeOffboardingCases.id, activeCase.id));
+
+        const clearanceTypes = ["physical_asset_return", "credential_vpn_revocation", "license_reallocation"] as const;
+        await tx.insert(employeeOffboardingClearances).values(clearanceTypes.map(clearanceType => ({
           employeeId: employee.id,
           offboardingDate: input.offboardedDate,
-          clearanceType: clearance.clearanceType,
-          status: clearance.status,
-          note: clearance.note?.trim() || (clearance.status === "verified" ? "Clearance verified." : null),
+          clearanceType,
+          status: "verified" as const,
+          note: "Verified from completed offboarding checklist.",
           signedBy: req.user?.id ?? null,
-          signedAt,
+          signedAt: now,
         })));
-        for (const clearance of input.clearances) {
-          const note = clearance.note?.trim() || "Clearance verified.";
+        for (const clearanceType of clearanceTypes) {
           await tx.insert(auditLogs).values({
             userId: req.user?.id ?? null,
-            action: clearance.status === "waived" ? "WAIVE" : "VERIFY",
+            action: "VERIFY",
             tableName: "employee_offboarding_clearances",
             recordId: employee.id,
-            recordName: `${employee.firstName} ${employee.lastName} · ${clearance.clearanceType}`,
+            recordName: `${employee.firstName} ${employee.lastName} · ${clearanceType}`,
             oldValues: null,
-            newValues: JSON.stringify({
-              clearanceType: clearance.clearanceType,
-              status: clearance.status,
-              note,
-              offboardingDate: input.offboardedDate,
-              signedAt,
-              reason: note,
-            }),
-            timestamp: signedAt,
+            newValues: JSON.stringify({ clearanceType, status: "verified", offboardingDate: input.offboardedDate, reason: input.reason, signedAt: now }),
+            timestamp: now,
             ipAddress: req.ip || null,
             userAgent: req.get("user-agent") || null,
           });
         }
-        const [updated] = await tx.update(employees).set({
-          status: "disabled",
-          offboardedDate: input.offboardedDate,
-          offboardedReason: input.offboardedReason,
-        }).where(eq(employees.id, employee.id)).returning();
         return { previous: employee, employee: updated };
       });
-      await logAudit(req.user?.id, "UPDATE", "employees", result.employee.id, `${result.employee.firstName} ${result.employee.lastName} offboarded`, result.previous, result.employee, req);
+      await logAudit(req.user?.id, "UPDATE", "employees", result.employee.id,
+        `${result.employee.firstName} ${result.employee.lastName} offboarding completed`,
+        result.previous, result.employee, req);
       void sendOffboardingClearanceAlert({
         employeeId: result.employee.id,
         employeeName: `${result.employee.firstName} ${result.employee.lastName}`,
         offboardingDate: input.offboardedDate,
-        clearances: input.clearances,
+        clearances: ["physical_asset_return", "credential_vpn_revocation", "license_reallocation"]
+          .map(clearanceType => ({ clearanceType, status: "verified", note: "Verified from completed offboarding checklist." })),
       }).catch(() => console.error("Failed to queue an offboarding email alert."));
       res.json(result.employee);
     } catch (error: any) {
-      if (error instanceof z.ZodError) return res.status(400).json({ message: "Complete each clearance and enter a note for every waiver", errors: error.issues });
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Enter a valid offboarding date and reason", errors: error.issues });
       if (error?.review) return res.status(409).json({ message: error.message, review: error.review });
       if (error?.status) return res.status(error.status).json({ message: error.message });
-      respondWithApiError(res, error, "Failed to offboard employee");
+      respondWithApiError(res, error, "Failed to complete offboarding");
     }
+  });
+
+  app.post("/api/employees/:id/offboarding/force-archive", requireAuth, requireModule("asset_management"), requireAnyPermission("employee_delete", "offboarding_approve", "system_admin"), async (req, res) => {
+    try {
+      const { reason } = z.object({ reason: z.string().trim().min(5).max(2000) }).parse(req.body);
+      const result = await db.transaction(async tx => {
+        const [employee] = await tx.select().from(employees).where(eq(employees.id, req.params.id)).for("update");
+        if (!employee) throw Object.assign(new Error("Employee not found"), { status: 404 });
+        if (employee.status.trim().toLowerCase() === "archived") throw Object.assign(new Error("Employee is already archived"), { status: 409 });
+        const now = new Date();
+        const [activeCase] = await tx.select().from(employeeOffboardingCases).where(and(
+          eq(employeeOffboardingCases.employeeId, employee.id),
+          eq(employeeOffboardingCases.status, "in_progress"),
+        )).limit(1).for("update");
+        if (activeCase) {
+          await tx.update(employeeOffboardingCases).set({
+            status: "force_archived", completedAt: now, completedBy: req.user?.id ?? null, reason,
+          }).where(eq(employeeOffboardingCases.id, activeCase.id));
+        } else {
+          await tx.insert(employeeOffboardingCases).values({
+            employeeId: employee.id,
+            status: "force_archived",
+            startedAt: now,
+            startedBy: req.user?.id ?? null,
+            completedAt: now,
+            completedBy: req.user?.id ?? null,
+            reason,
+          });
+        }
+        const [updated] = await tx.update(employees).set({
+          status: "archived",
+          offboardedDate: employee.offboardedDate ?? toDateInputValue(now),
+          offboardedReason: reason,
+          archivedAt: now,
+          archiveReason: reason,
+          offboardingCompletedAt: null,
+        }).where(eq(employees.id, employee.id)).returning();
+        return { previous: employee, employee: updated };
+      });
+      await logAudit(req.user?.id, "UPDATE", "employees", result.employee.id,
+        `${result.employee.firstName} ${result.employee.lastName} force archived without checklist`,
+        result.previous, { ...result.employee, forceArchiveReason: reason }, req);
+      res.json(result.employee);
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "A written force-archive justification of at least five characters is required", errors: error.issues });
+      if (error?.status) return res.status(error.status).json({ message: error.message });
+      respondWithApiError(res, error, "Failed to force archive employee");
+    }
+  });
+
+  app.post("/api/employees/:id/offboard", requireAuth, requireModule("asset_management"), requireAnyPermission("employee_update", "offboarding_approve", "system_admin"), (_req, res) => {
+    return res.status(409).json({ message: "Use the start, checklist, and completion steps; direct offboarding submissions are no longer accepted." });
   });
 
   app.post("/api/employees/:id/reactivate", requireAuth, requireModule("asset_management"), requirePermission("employee_update"), async (req, res) => {
@@ -6266,11 +6475,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const result = await db.transaction(async tx => {
         const [employee] = await tx.select().from(employees).where(eq(employees.id, req.params.id)).for("update");
         if (!employee) throw Object.assign(new Error("Employee not found"), { status: 404 });
-        if (employee.status.trim().toLowerCase() === "active") throw Object.assign(new Error("Employee is already active"), { status: 409 });
+        const normalizedStatus = employee.status.trim().toLowerCase();
+        if (normalizedStatus === "active") throw Object.assign(new Error("Employee is already active"), { status: 409 });
+        if (normalizedStatus === "offboarding") throw Object.assign(new Error("Complete or force-archive the active offboarding case before reactivation"), { status: 409 });
+        if (!["archived", "disabled", "offboarded", "inactive", "deleted", "terminated"].includes(normalizedStatus)) {
+          throw Object.assign(new Error("This employee status cannot be reactivated"), { status: 409 });
+        }
         const [updated] = await tx.update(employees).set({
           status: "active",
-          offboardedDate: null,
-          offboardedReason: null,
+          reactivatedAt: new Date(),
         }).where(eq(employees.id, employee.id)).returning();
         return { previous: employee, employee: updated };
       });
@@ -7052,7 +7265,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/employees", requireAuth, requireModule('asset_management'), requirePermission('employee_create'), async (req, res) => {
     try {
-      const validatedData = insertEmployeeSchema.omit({ status: true, offboardedDate: true, offboardedReason: true }).parse(req.body);
+      const validatedData = insertEmployeeSchema.omit({
+        status: true,
+        offboardedDate: true,
+        offboardedReason: true,
+        offboardingStartedAt: true,
+        offboardingCompletedAt: true,
+        archivedAt: true,
+        archiveReason: true,
+        reactivatedAt: true,
+      }).parse(req.body);
       const employee = await storage.createEmployee({ ...validatedData, email: validatedData.email ?? null, status: "active" });
       
       // Log audit
@@ -7067,10 +7289,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.put("/api/employees/:id", requireAuth, requirePermission('employee_update'), async (req, res) => {
     try {
-      if ("status" in req.body || "offboardedDate" in req.body || "offboardedReason" in req.body) {
+      if (["status", "offboardedDate", "offboardedReason", "offboardingStartedAt", "offboardingCompletedAt", "archivedAt", "archiveReason", "reactivatedAt"]
+        .some(field => field in req.body)) {
         return res.status(400).json({ message: "Employee lifecycle fields can only be changed through the offboarding workflow" });
       }
-      const validatedData = insertEmployeeSchema.partial().omit({ status: true, offboardedDate: true, offboardedReason: true }).parse(req.body);
+      const validatedData = insertEmployeeSchema.partial().omit({
+        status: true,
+        offboardedDate: true,
+        offboardedReason: true,
+        offboardingStartedAt: true,
+        offboardingCompletedAt: true,
+        archivedAt: true,
+        archiveReason: true,
+        reactivatedAt: true,
+      }).parse(req.body);
       
       // Get old employee for audit log
       const oldEmployee = await storage.getEmployee(req.params.id);
@@ -7095,14 +7327,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     res.status(409).json({ message: "Employee records cannot be deleted. Use the offboarding workflow to preserve employment and access history." });
   });
 
-  app.post("/api/employees/bulk-delete", requireAuth, requirePermission("employee_delete"), async (req, res) => {
+  app.post("/api/employees/bulk-delete", requireAuth, requireAnyPermission("employee_delete", "offboarding_approve", "system_admin"), async (req, res) => {
     const inputSchema = z.object({
       employeeIds: z.array(z.string().trim().min(1).max(200)).min(1).max(5000)
         .refine(ids => new Set(ids).size === ids.length, "Employee IDs must be unique."),
+      reason: z.string().trim().min(5).max(2000),
     });
     const parsed = inputSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ message: "Select between 1 and 5,000 unique employees.", errors: parsed.error.issues });
+      return res.status(400).json({ message: "Select employees and enter a force-archive justification of at least five characters.", errors: parsed.error.issues });
     }
 
     try {
@@ -7118,7 +7351,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const foundIds = new Set(selectedEmployees.map(employee => employee.id));
         const archived: Array<{ id: string; employeeId: string | null; name: string; archivedDate: string }> = [];
         const skipped: Array<{ id: string; employeeId: string | null; name: string; reason: string }> = [];
-        const archivedDate = new Date().toISOString().slice(0, 10);
+        const archivedAt = new Date();
+        const archivedDate = toDateInputValue(archivedAt);
 
         for (const id of parsed.data.employeeIds) {
           const employee = selectedEmployees.find(candidate => candidate.id === id);
@@ -7137,12 +7371,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
             continue;
           }
 
-          // Archive instead of deleting: all employee links, user accounts, and
-          // historical custody/ticket/audit references remain attached.
+          const [activeCase] = await tx.select().from(employeeOffboardingCases).where(and(
+            eq(employeeOffboardingCases.employeeId, employee.id),
+            eq(employeeOffboardingCases.status, "in_progress"),
+          )).limit(1).for("update");
+          if (activeCase) {
+            await tx.update(employeeOffboardingCases).set({
+              status: "force_archived", completedAt: archivedAt, completedBy: req.user?.id ?? null, reason: parsed.data.reason,
+            }).where(eq(employeeOffboardingCases.id, activeCase.id));
+          } else {
+            await tx.insert(employeeOffboardingCases).values({
+              employeeId: employee.id,
+              status: "force_archived",
+              startedAt: archivedAt,
+              startedBy: req.user?.id ?? null,
+              completedAt: archivedAt,
+              completedBy: req.user?.id ?? null,
+              reason: parsed.data.reason,
+            });
+          }
+          // Force-archive is explicit, justified, and never deletes linked records.
           const [updated] = await tx.update(employees).set({
             status: "archived",
             offboardedDate: archivedDate,
-            offboardedReason: "Archived from the employee directory by an administrator; the offboarding checklist was not run.",
+            offboardedReason: parsed.data.reason,
+            archivedAt,
+            archiveReason: parsed.data.reason,
+            offboardingCompletedAt: null,
           }).where(eq(employees.id, employee.id)).returning();
           await tx.insert(auditLogs).values({
             userId: req.user?.id ?? null,
@@ -7151,8 +7406,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
             recordId: employee.id,
             recordName: name,
             oldValues: JSON.stringify(employee),
-            newValues: JSON.stringify(updated),
-            timestamp: new Date(),
+            newValues: JSON.stringify({ ...updated, forceArchiveReason: parsed.data.reason }),
+            timestamp: archivedAt,
             ipAddress: req.ip || null,
             userAgent: req.get("user-agent") || null,
           });
@@ -7566,7 +7821,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const dashboardMetrics = { ...domainData.metrics };
       if (!domainAccess.assets) dashboardMetrics.assets = { total: 0, inService: 0, assigned: 0, available: 0, inMaintenance: 0, utilizationRate: null };
-      if (!domainAccess.employees) dashboardMetrics.employees = { total: 0, active: 0, pendingOffboarding: 0, completedOffboarding: 0, offboardingEligible: 0, offboardingCompletionRate: null };
+      if (!domainAccess.employees) dashboardMetrics.employees = { total: 0, active: 0, offboarding: 0, archived: 0, pendingOffboarding: 0, completedOffboarding: 0, offboardingEligible: 0, offboardingCompletionRate: null };
       if (!domainAccess.vendors) dashboardMetrics.vendors = { total: 0, active: 0, reviewsDue: 0, certifications: 0, currentCertifications: 0, certificationCurrencyRate: null };
       if (!domainAccess.financial) dashboardMetrics.financial = { budget: 0, spend: 0, budgetUtilizationRate: null, currencyCode: "SAR", overdueInvoices: 0, pendingPurchaseOrders: 0 };
       if (!domainAccess.operations) dashboardMetrics.operations = { scheduledMaintenance: 0, dueMaintenance: 0, overdueMaintenance: 0, completedInPeriod: 0, completedPreviousPeriod: 0, onTimeInPeriod: 0, onTimeRate: null, scheduledCompletedInPeriod: 0 };

@@ -10,6 +10,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { queryClient } from "@/lib/queryClient";
 import { insertEmployeeSchema, type Employee, type Department, type Location } from "@shared/schema";
 import { z } from "zod";
+import { useLanguage } from "@/hooks/use-language";
 
 const formSchema = insertEmployeeSchema.omit({
   status: true,
@@ -31,11 +32,15 @@ interface EmployeeFormProps {
   employee?: Employee | null;
   onSuccess: () => void;
   onCancel?: () => void;
+  onLifecycleStatusChange?: (status: "active" | "offboarding" | "archived") => void;
 }
 
-export default function EmployeeForm({ employee, onSuccess, onCancel }: EmployeeFormProps) {
+export default function EmployeeForm({ employee, onSuccess, onCancel, onLifecycleStatusChange }: EmployeeFormProps) {
   const { toast } = useToast();
+  const { t } = useLanguage();
   const isEdit = !!employee;
+  const rawStatus = (employee?.status ?? "active").trim().toLowerCase();
+  const lifecycleStatus = rawStatus === "active" || rawStatus === "offboarding" ? rawStatus : "archived";
 
   // Fetch departments and locations for dropdowns
   const { data: departments = [] } = useQuery<Department[]>({
@@ -127,6 +132,33 @@ export default function EmployeeForm({ employee, onSuccess, onCancel }: Employee
     <div className="w-full">
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6" data-testid="employee-form">
+        {employee && (
+          <FormItem>
+            <FormLabel>{t("Lifecycle status")}</FormLabel>
+            <Select
+              value={lifecycleStatus}
+              onValueChange={value => onLifecycleStatusChange?.(value as "active" | "offboarding" | "archived")}
+            >
+              <FormControl>
+                <SelectTrigger aria-label={t("Lifecycle status")} data-testid="select-employee-lifecycle">
+                  <SelectValue />
+                </SelectTrigger>
+              </FormControl>
+              <SelectContent>
+                {lifecycleStatus === "active" && <SelectItem value="active">{t("Active")}</SelectItem>}
+                {lifecycleStatus === "offboarding" && <SelectItem value="offboarding">{t("Offboarding")}</SelectItem>}
+                {lifecycleStatus === "archived" && <SelectItem value="archived">{t("Archived / Disabled")}</SelectItem>}
+                {lifecycleStatus !== "offboarding" && <SelectItem value="offboarding">{t("Start / Resume Offboarding")}</SelectItem>}
+                {lifecycleStatus === "offboarding" && <SelectItem value="archived">{t("Complete or force archive")}</SelectItem>}
+                {lifecycleStatus === "archived" && <SelectItem value="active">{t("Restore to active")}</SelectItem>}
+                {lifecycleStatus === "active" && <SelectItem value="archived">{t("Force archive with justification")}</SelectItem>}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              {t("Status changes open the required clearance or justification workflow; they do not bypass the audit trail.")}
+            </p>
+          </FormItem>
+        )}
         <FormField
           control={form.control}
           name="employeeId"

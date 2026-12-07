@@ -14,6 +14,11 @@ export const employees = pgTable("employees", {
   status: text("status").notNull().default("active"),
   offboardedDate: date("offboarded_date"),
   offboardedReason: text("offboarded_reason"),
+  offboardingStartedAt: timestamp("offboarding_started_at"),
+  offboardingCompletedAt: timestamp("offboarding_completed_at"),
+  archivedAt: timestamp("archived_at"),
+  archiveReason: text("archive_reason"),
+  reactivatedAt: timestamp("reactivated_at"),
   department: text("department"), // Keep for backward compatibility, now optional
   position: text("position").notNull(),
   phone: text("phone"),
@@ -111,6 +116,37 @@ export const employeeOffboardingClearances = pgTable("employee_offboarding_clear
   check("employee_offboarding_clearance_type_check", sql`${table.clearanceType} IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')`),
   check("employee_offboarding_clearance_status_check", sql`${table.status} IN ('verified', 'waived')`),
   index("employee_offboarding_clearance_employee_idx").on(table.employeeId, table.offboardingDate, table.signedAt),
+]);
+
+export const employeeOffboardingCases = pgTable("employee_offboarding_cases", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  employeeId: varchar("employee_id").notNull().references(() => employees.id, { onDelete: "restrict" }),
+  status: text("status").notNull().default("in_progress"),
+  startedAt: timestamp("started_at").notNull().default(sql`now()`),
+  startedBy: varchar("started_by").references(() => users.id, { onDelete: "set null" }),
+  completedAt: timestamp("completed_at"),
+  completedBy: varchar("completed_by").references(() => users.id, { onDelete: "set null" }),
+  reason: text("reason"),
+}, table => [
+  check("employee_offboarding_case_status_check", sql`${table.status} IN ('in_progress', 'completed', 'force_archived')`),
+  index("employee_offboarding_case_employee_idx").on(table.employeeId, table.startedAt),
+  uniqueIndex("employee_offboarding_case_active_uidx").on(table.employeeId).where(sql`${table.status} = 'in_progress'`),
+]);
+
+export const employeeOffboardingChecklistItems = pgTable("employee_offboarding_checklist_items", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  caseId: varchar("case_id").notNull().references(() => employeeOffboardingCases.id, { onDelete: "restrict" }),
+  itemKey: text("item_key").notNull(),
+  status: text("status").notNull().default("pending"),
+  note: text("note"),
+  verifiedBy: varchar("verified_by").references(() => users.id, { onDelete: "set null" }),
+  verifiedAt: timestamp("verified_at"),
+  updatedAt: timestamp("updated_at").notNull().default(sql`now()`),
+}, table => [
+  check("employee_offboarding_checklist_status_check", sql`${table.status} IN ('pending', 'verified')`),
+  check("employee_offboarding_checklist_key_check", sql`${table.itemKey} IN ('directory_account_disabled', 'email_data_backup_verified')`),
+  uniqueIndex("employee_offboarding_checklist_case_item_uidx").on(table.caseId, table.itemKey),
+  index("employee_offboarding_checklist_case_idx").on(table.caseId, table.status),
 ]);
 
 // Locations & Departments
@@ -2489,7 +2525,7 @@ export const insertConfigurationDocumentSchema = createInsertSchema(configuratio
   fileName: z.string().trim().min(1).max(255),
 }).omit({ id: true, uploadedAt: true });
 export const insertEmployeeSchema = createInsertSchema(employees, {
-  status: z.enum(["active", "disabled"]).default("active"),
+  status: z.enum(["active", "offboarding", "archived", "disabled"]).default("active"),
   email: z.string().trim()
     .refine(value => value === "" || z.email().safeParse(value).success, "Enter a valid email address")
     .nullable().optional().transform(value => value === "" ? null : value),

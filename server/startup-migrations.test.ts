@@ -253,6 +253,19 @@ describe("on-prem startup migrations", () => {
     expect(insertServiceContractSchema.safeParse({ ...legacyContract, annualValue: "-1" }).success).toBe(false);
   });
 
+  it("adds the offboarding lifecycle and checklist without destructive DDL", async () => {
+    const filename = "20270116_employee_offboarding_lifecycle.sql";
+    const migration = await readFile(`migrations/onprem/${filename}`, "utf8");
+    expect(() => assertAdditiveMigration(migration, filename)).not.toThrow();
+    for (const column of ["offboarding_started_at", "offboarding_completed_at", "archived_at", "archive_reason", "reactivated_at"]) {
+      expect(migration).toMatch(new RegExp(`ADD COLUMN IF NOT EXISTS ${column}`, "i"));
+    }
+    expect(migration).toMatch(/CREATE TABLE IF NOT EXISTS employee_offboarding_cases/i);
+    expect(migration).toMatch(/CREATE TABLE IF NOT EXISTS employee_offboarding_checklist_items/i);
+    expect(migration).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS employee_offboarding_case_active_uidx/i);
+    expect(migration).not.toMatch(/^\s*(?:DROP|DELETE\s+FROM|TRUNCATE)\b/im);
+  });
+
   it("accepts the additive maintenance technician and vendor link migration", async () => {
     const migration = await readFile("migrations/onprem/20261220_maintenance_technician_vendor_links.sql", "utf8");
     expect(() => assertAdditiveMigration(migration, "20261220_maintenance_technician_vendor_links.sql")).not.toThrow();
@@ -452,6 +465,7 @@ describe("on-prem startup migrations", () => {
       "20261214_app_release_history.sql",
       "20261215_system_update_jobs.sql",
       "20270101_access_governance_workflow.sql",
+      "20270116_employee_offboarding_lifecycle.sql",
     ]) {
       const migration = await readFile(path.resolve(process.cwd(), "migrations/onprem", name), "utf8");
       expect(() => assertAdditiveMigration(migration, name)).not.toThrow();

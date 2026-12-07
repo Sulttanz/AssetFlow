@@ -229,7 +229,7 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
       assets: true, cmdb: true, itsm: true, projects: true, risk: true,
     }, now, ago(30), ago(60));
     expect(result.metrics.employees).toMatchObject({
-      total: 4, active: 1, pendingOffboarding: 2, completedOffboarding: 1,
+      total: 4, active: 1, offboarding: 1, archived: 2, pendingOffboarding: 2, completedOffboarding: 1,
       offboardingEligible: 3, offboardingCompletionRate: 33.3,
     });
     expect(result.metrics.cmdb).toMatchObject({

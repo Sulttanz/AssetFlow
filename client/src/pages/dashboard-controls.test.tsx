@@ -40,7 +40,7 @@ const fixture = () => ({
   attentionQueue: [{ id: "overdue_incident:inc-1", type: "overdue_incident", recordType: "Incident", referenceNumber: "INC-1", title: "INC-1 · Printer", description: "Open · overdue", href: "/incidents/tracker", priority: "high", requestedBy: "Maya Hassan", assignedTo: "Omar Ali", createdAt: null }],
   domainMetrics: {
     assets: { total: 10, inService: 8, assigned: 4, available: 3, inMaintenance: 1, utilizationRate: 50 },
-    employees: { total: 12, active: 8, pendingOffboarding: 2, completedOffboarding: 3, offboardingEligible: 5, offboardingCompletionRate: 60 },
+    employees: { total: 12, active: 8, offboarding: 1, archived: 3, pendingOffboarding: 2, completedOffboarding: 3, offboardingEligible: 5, offboardingCompletionRate: 60 },
     cmdb: { servers: 2, onlineServers: 1, offlineServers: 1, availabilityRate: 50, activeApplications: 3, criticalApplications: 1 },
     vendors: { total: 4, active: 3, reviewsDue: 1, certifications: 2, currentCertifications: 1, certificationCurrencyRate: 50 },
     financial: { budget: 10000, spend: 12000, budgetUtilizationRate: 120, currencyCode: "SAR", overdueInvoices: 1, pendingPurchaseOrders: 2 },
@@ -85,9 +85,11 @@ describe("dashboard operational command view", () => {
     expect(within(employees).getByText("Total employees")).toBeTruthy();
     expect(within(employees).getByText("Active employees")).toBeTruthy();
     expect(within(employees).getByText("Offboarding employees")).toBeTruthy();
+    expect(within(employees).getByText("Archived / Disabled")).toBeTruthy();
     expect(within(employees).getByText("12")).toBeTruthy();
     expect(within(employees).getByText("8")).toBeTruthy();
-    expect(within(employees).getByText("5")).toBeTruthy();
+    expect(within(employees).getByText("1")).toBeTruthy();
+    expect(within(employees).getByText("3")).toBeTruthy();
     expect(screen.getByText(/SAR/)).toBeTruthy();
   });
   it("keeps 7/30/90-day queries separate and background polling read-only", async () => {
@@ -196,7 +198,8 @@ describe("dashboard operational command view", () => {
     const employees = screen.getByRole("link", { name: /الموظفون/ });
     expect(within(employees).getByText("إجمالي الموظفين")).toBeTruthy();
     expect(within(employees).getByText("الموظفون النشطون")).toBeTruthy();
-    expect(within(employees).getByText("الموظفون قيد إنهاء الخدمة")).toBeTruthy();
+    expect(within(employees).getByText("موظفون قيد إنهاء الخدمة")).toBeTruthy();
+    expect(within(employees).getByText("مؤرشف / معطّل")).toBeTruthy();
     expect(screen.getByRole("link", { name: "عرض الحوادث المتجاوزة للمهلة" }).getAttribute("href")).toBe("/incidents/tracker?queue=all&overdue=true");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.documentElement.dir).toBe("rtl");

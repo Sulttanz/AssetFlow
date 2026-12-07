@@ -48,7 +48,7 @@ beforeEach(() => {
       thisMonth: 1, failed: 1, byStatus: { draft: 0, submitted: 1, approved: 0,
         rejected: 0, requested: 0, in_progress: 0, completed: 1, failed: 1, cancelled: 1 } },
     domainMetrics: {
-      employees: { total: 12, active: 10, pendingOffboarding: 1, completedOffboarding: 3, offboardingEligible: 4, offboardingCompletionRate: 75 },
+      employees: { total: 12, active: 10, offboarding: 1, archived: 3, pendingOffboarding: 1, completedOffboarding: 3, offboardingEligible: 4, offboardingCompletionRate: 75 },
       cmdb: { servers: 10, onlineServers: 9, offlineServers: 1, availabilityRate: 90, activeApplications: 5, criticalApplications: 2 },
       vendors: { total: 8, active: 7, reviewsDue: 2, certifications: 10, currentCertifications: 7, certificationCurrencyRate: 70 },
       financial: { budget: 1000, spend: 730, budgetUtilizationRate: 73, overdueInvoices: 1, pendingPurchaseOrders: 2 },

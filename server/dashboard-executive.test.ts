@@ -177,6 +177,8 @@ describe("executive dashboard reporting controls", () => {
     state.employeeMetricRow = {
       employee_total: 4,
       employee_active: 1,
+      employee_offboarding: 1,
+      employee_archived: 2,
       pending_offboarding: 2,
       completed_offboarding: 1,
       offboarding_eligible: 3,
@@ -187,6 +189,8 @@ describe("executive dashboard reporting controls", () => {
     expect((await adminResponse.json()).domainMetrics.employees).toMatchObject({
       total: 4,
       active: 1,
+      offboarding: 1,
+      archived: 2,
       pendingOffboarding: 2,
       completedOffboarding: 1,
       offboardingEligible: 3,
@@ -198,6 +202,8 @@ describe("executive dashboard reporting controls", () => {
     expect((await managerResponse.json()).domainMetrics.employees).toEqual({
       total: 0,
       active: 0,
+      offboarding: 0,
+      archived: 0,
       pendingOffboarding: 0,
       completedOffboarding: 0,
       offboardingEligible: 0,

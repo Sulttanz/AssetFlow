@@ -21,7 +21,7 @@ export interface DashboardDomainMetrics {
     inMaintenance: number; utilizationRate: number | null;
   };
   employees: {
-    total: number; active: number; pendingOffboarding: number;
+    total: number; active: number; offboarding: number; archived: number; pendingOffboarding: number;
     completedOffboarding: number; offboardingEligible: number; offboardingCompletionRate: number | null;
   };
   cmdb: {

@@ -145,7 +145,7 @@ describe("Employees page import action", () => {
     expect(screen.getByRole("heading", { name: "Avery Morgan" })).not.toBeNull();
   });
 
-  it("selects filtered employees and confirms archive instead of deleting history", () => {
+  it("requires a written justification before bulk force-archive", () => {
     mocks.employees = [
       { id: "employee-1", employeeId: "EMP-1", firstName: "Avery", lastName: "Morgan", email: null, department: "IT", position: "Analyst", status: "active" },
       { id: "employee-2", employeeId: "EMP-2", firstName: "Sam", lastName: "Lee", email: null, department: "IT", position: "Engineer", status: "active" },
@@ -154,10 +154,11 @@ describe("Employees page import action", () => {
     render(<Employees />);
     fireEvent.click(screen.getByRole("checkbox", { name: "Select all filtered employees" }));
     expect(screen.getByText("2 employees selected")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Archive Selected" }));
-    expect(screen.getByRole("heading", { name: "Archive selected employees?" })).not.toBeNull();
-    expect(screen.getByText(/Accounts, custody, tickets, and audit links are preserved/)).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Archive" }));
+    fireEvent.click(screen.getByRole("button", { name: "Force Archive Selected" }));
+    expect(screen.getByRole("heading", { name: "Force archive selected employees?" })).not.toBeNull();
+    expect(screen.getByText(/Employee records, accounts, custody, tickets, and audit links remain intact/)).not.toBeNull();
+    fireEvent.change(screen.getByLabelText("Force-archive justification"), { target: { value: "Approved by HR for the test." } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Force Archive" }));
     expect(mocks.mutations.some(mutation =>
       mutation.mock.calls.some(([ids]) => JSON.stringify(ids) === JSON.stringify(["employee-1", "employee-2"])),
     )).toBe(true);
@@ -191,5 +192,38 @@ describe("Employees page import action", () => {
     expect(screen.getByTestId("employee-row-disabled").textContent).toContain("Offboarded");
     expect(screen.getByText("Archived")).not.toBeNull();
     expect(screen.getByText("Since 03-05-2026")).not.toBeNull();
+  });
+
+  it("keeps restored employees active and exposes checklist resume for archived employees", async () => {
+    mocks.employees = [
+      {
+        id: "restored",
+        employeeId: "EMP-RESTORED",
+        firstName: "Restored",
+        lastName: "Employee",
+        position: "Analyst",
+        status: "active",
+        offboardedDate: "2026-05-02",
+        offboardedReason: "Previous departure",
+        reactivatedAt: "2026-06-01T00:00:00.000Z",
+      },
+      {
+        id: "archived",
+        employeeId: "EMP-ARCHIVED",
+        firstName: "Archived",
+        lastName: "Employee",
+        position: "Analyst",
+        status: "archived",
+        offboardedDate: "2026-05-03",
+      },
+    ];
+    render(<Employees />);
+    expect(screen.getByTestId("employee-row-restored")).not.toBeNull();
+    expect(screen.queryByTestId("employee-row-archived")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: /Disabled \/ Offboarding History/ }));
+    await waitFor(() => expect(screen.getByTestId("employee-row-archived")).not.toBeNull());
+    const resumeButton = screen.getByTestId("offboard-employee-archived");
+    expect(resumeButton.getAttribute("title")).toBe("Start / Resume Offboarding Checklist");
+    fireEvent.click(resumeButton);
   });
 });

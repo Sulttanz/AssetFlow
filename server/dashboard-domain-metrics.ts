@@ -32,7 +32,7 @@ function uniqueBy<T>(items: T[], keyOf: (item: T) => string): T[] {
 
 const emptyMetrics: DashboardDomainMetrics = {
   assets: { total: 0, inService: 0, assigned: 0, available: 0, inMaintenance: 0, utilizationRate: null },
-  employees: { total: 0, active: 0, pendingOffboarding: 0, completedOffboarding: 0, offboardingEligible: 0, offboardingCompletionRate: null },
+  employees: { total: 0, active: 0, offboarding: 0, archived: 0, pendingOffboarding: 0, completedOffboarding: 0, offboardingEligible: 0, offboardingCompletionRate: null },
   cmdb: { servers: 0, onlineServers: 0, offlineServers: 0, availabilityRate: null, activeApplications: 0, criticalApplications: 0 },
   vendors: { total: 0, active: 0, reviewsDue: 0, certifications: 0, currentCertifications: 0, certificationCurrencyRate: null },
   financial: { budget: 0, spend: 0, budgetUtilizationRate: null, currencyCode: "SAR", overdueInvoices: 0, pendingPurchaseOrders: 0 },
@@ -118,18 +118,33 @@ export async function getDashboardDomainData(
         (SELECT count(*)::int FROM assets WHERE lower(btrim(status)) IN ('available', 'in store')) AS assets_available,
         (SELECT count(*)::int FROM assets WHERE lower(btrim(status)) IN ('maintenance', 'in maintenance')) AS assets_in_maintenance,
         (SELECT count(*)::int FROM employees) AS employee_total,
-        (SELECT count(*)::int FROM employees WHERE lower(btrim(status)) = 'active' AND offboarded_date IS NULL) AS employee_active,
-        (SELECT count(*)::int FROM employees e WHERE lower(btrim(e.status)) IN ('disabled', 'offboarding', 'offboarded', 'inactive')
+        (SELECT count(*)::int FROM employees WHERE lower(btrim(status)) = 'active'
+          AND (offboarded_date IS NULL OR reactivated_at IS NOT NULL)) AS employee_active,
+        (SELECT count(*)::int FROM employees WHERE lower(btrim(status)) = 'offboarding') AS employee_offboarding,
+        (SELECT count(*)::int FROM employees WHERE lower(btrim(status)) IN ('archived', 'disabled', 'offboarded', 'inactive', 'deleted', 'terminated')) AS employee_archived,
+        (SELECT count(*)::int FROM employees e WHERE lower(btrim(e.status)) = 'offboarding'
+          OR (lower(btrim(e.status)) IN ('archived', 'disabled', 'offboarded', 'inactive', 'deleted', 'terminated')
+          AND ((SELECT count(DISTINCT c.clearance_type) FROM employee_offboarding_clearances c
+            WHERE c.employee_id = e.id AND c.offboarding_date = e.offboarded_date
+              AND c.status IN ('verified', 'waived')
+              AND c.clearance_type IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')) < 3
+            OR EXISTS (SELECT 1 FROM employee_offboarding_cases oc
+              WHERE oc.employee_id = e.id AND oc.status = 'force_archived'
+                AND NOT EXISTS (SELECT 1 FROM employee_offboarding_cases completed
+                  WHERE completed.employee_id = e.id AND completed.status = 'completed'
+                    AND completed.completed_at > oc.completed_at))))) AS pending_offboarding,
+        (SELECT count(*)::int FROM employees e WHERE lower(btrim(e.status)) IN ('offboarding', 'archived', 'disabled', 'offboarded', 'inactive', 'deleted', 'terminated')) AS offboarding_eligible,
+        (SELECT count(*)::int FROM employees e WHERE e.offboarding_completed_at IS NOT NULL
+          OR (lower(btrim(e.status)) IN ('archived', 'disabled', 'offboarded', 'inactive', 'deleted', 'terminated') AND e.offboarded_date IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM employee_offboarding_cases oc
+            WHERE oc.employee_id = e.id AND oc.status = 'force_archived'
+              AND NOT EXISTS (SELECT 1 FROM employee_offboarding_cases completed
+                WHERE completed.employee_id = e.id AND completed.status = 'completed'
+                  AND completed.completed_at > oc.completed_at))
           AND (SELECT count(DISTINCT c.clearance_type) FROM employee_offboarding_clearances c
             WHERE c.employee_id = e.id AND c.offboarding_date = e.offboarded_date
               AND c.status IN ('verified', 'waived')
-              AND c.clearance_type IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')) < 3) AS pending_offboarding,
-        (SELECT count(*)::int FROM employees e WHERE lower(btrim(e.status)) IN ('disabled', 'offboarding', 'offboarded', 'inactive')) AS offboarding_eligible,
-        (SELECT count(*)::int FROM employees e WHERE lower(btrim(e.status)) IN ('disabled', 'offboarding', 'offboarded', 'inactive') AND e.offboarded_date IS NOT NULL
-          AND (SELECT count(DISTINCT c.clearance_type) FROM employee_offboarding_clearances c
-            WHERE c.employee_id = e.id AND c.offboarding_date = e.offboarded_date
-              AND c.status IN ('verified', 'waived')
-              AND c.clearance_type IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')) >= 3) AS completed_offboarding,
+              AND c.clearance_type IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')) >= 3)) AS completed_offboarding,
         (SELECT count(*)::int FROM vendors) AS vendor_total,
         (SELECT count(*)::int FROM vendors WHERE lower(coalesce(status, 'active')) = 'active' AND lower(coalesce(is_active, 'true')) <> 'false') AS vendor_active,
         (SELECT count(*)::int FROM vendors WHERE next_review_date <= $1::date + 30 AND next_review_date IS NOT NULL
@@ -209,6 +224,7 @@ export async function getDashboardDomainData(
     const maintenanceCompleted = number(assetRow, "maintenance_completed_period");
     metrics.employees = {
       total: number(assetRow, "employee_total"), active: number(assetRow, "employee_active"),
+      offboarding: number(assetRow, "employee_offboarding"), archived: number(assetRow, "employee_archived"),
       pendingOffboarding: number(assetRow, "pending_offboarding"), completedOffboarding: number(assetRow, "completed_offboarding"),
       offboardingEligible, offboardingCompletionRate: rate(number(assetRow, "completed_offboarding"), offboardingEligible),
     };

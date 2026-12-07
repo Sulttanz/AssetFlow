@@ -84,6 +84,15 @@ describe.runIf(enabled)("UI mutation HTTP and persistence verification", () => {
       if (assignmentGroupId) await db.delete(s.assignmentGroups).where(eq(s.assignmentGroups.id, assignmentGroupId));
       for (const id of bulkDeleteBookingIds) await db.delete(s.assetBookings).where(eq(s.assetBookings.id, id));
       for (const id of bulkDeleteAssetIds) await db.delete(s.assets).where(eq(s.assets.id, id));
+      if (employeeIds.length) {
+        const cases = await db.select({ id: s.employeeOffboardingCases.id }).from(s.employeeOffboardingCases).where(inArray(s.employeeOffboardingCases.employeeId, employeeIds));
+        if (cases.length) {
+          const caseIds = cases.map(item => item.id);
+          await db.delete(s.employeeOffboardingChecklistItems).where(inArray(s.employeeOffboardingChecklistItems.caseId, caseIds));
+          await db.delete(s.employeeOffboardingCases).where(inArray(s.employeeOffboardingCases.id, caseIds));
+        }
+        await db.delete(s.employeeOffboardingClearances).where(inArray(s.employeeOffboardingClearances.employeeId, employeeIds));
+      }
       for (const id of employeeIds) await db.delete(s.employees).where(eq(s.employees.id, id));
       await db.delete(s.userRoles).where(eq(s.userRoles.userId, actorId));
       await db.delete(s.rolePermissions).where(eq(s.rolePermissions.roleId, roleId));
@@ -199,6 +208,7 @@ describe.runIf(enabled)("UI mutation HTTP and persistence verification", () => {
 
     const result = await request("POST", "/api/employees/bulk-delete", {
       employeeIds: [freeEmployee.id, bookedEmployee.id],
+      reason: "Bulk archive requested during the approved record cleanup.",
     });
     expect(result).toMatchObject({
       requested: 2,
@@ -215,6 +225,68 @@ describe.runIf(enabled)("UI mutation HTTP and persistence verification", () => {
     expect(await db.select().from(s.assetBookings).where(eq(s.assetBookings.id, booking.id))).toHaveLength(1);
     expect(await db.select({ employeeId: s.users.employeeId }).from(s.users).where(eq(s.users.id, actorId)))
       .toEqual([{ employeeId: freeEmployee.id }]);
+  });
+
+  it("requires clearance completion, preserves history on restore, and audits force archive", async () => {
+    const employee = await request("POST", "/api/employees", {
+      firstName: "Lifecycle",
+      lastName: "Verification",
+      position: "QA",
+      employeeId: `${suffix}-lifecycle`,
+      email: `lifecycle-${suffix}@example.test`,
+    }, 201);
+    employeeIds.push(employee.id);
+
+    const started = await request("POST", `/api/employees/${employee.id}/offboarding/start`);
+    expect(started).toMatchObject({ employeeId: employee.id, status: "offboarding", canComplete: false });
+    expect(started.checklist.map((item: any) => item.itemKey)).toEqual(expect.arrayContaining([
+      "physical_asset_return", "credential_vpn_revocation", "license_reallocation",
+      "directory_account_disabled", "email_data_backup_verified",
+    ]));
+    await request("POST", `/api/employees/${employee.id}/offboarding/complete`, {
+      offboardedDate: "2026-12-07",
+      reason: "Lifecycle test completion",
+    }, 409);
+
+    await request("PUT", `/api/employees/${employee.id}/offboarding/checklist/directory_account_disabled`, {
+      status: "verified",
+      note: "Directory login disabled and checked.",
+    });
+    await request("PUT", `/api/employees/${employee.id}/offboarding/checklist/email_data_backup_verified`, {
+      status: "verified",
+      note: "Mailbox backup verified with the manager.",
+    });
+    const review = await request("GET", `/api/employees/${employee.id}/offboarding-review`);
+    expect(review.canComplete).toBe(true);
+
+    const archived = await request("POST", `/api/employees/${employee.id}/offboarding/complete`, {
+      offboardedDate: "2026-12-07",
+      reason: "Lifecycle test completion",
+    });
+    expect(archived).toMatchObject({ id: employee.id, status: "archived", offboardedReason: "Lifecycle test completion" });
+    const [completedRecord] = await db.select().from(s.employees).where(eq(s.employees.id, employee.id));
+    expect(completedRecord.offboardingCompletedAt).toBeTruthy();
+    expect(completedRecord.archiveReason).toBe("Lifecycle test completion");
+    expect(await db.select().from(s.employeeOffboardingClearances).where(eq(s.employeeOffboardingClearances.employeeId, employee.id))).toHaveLength(3);
+
+    const restored = await request("POST", `/api/employees/${employee.id}/reactivate`, { reason: "Returning to the active workforce" });
+    expect(restored).toMatchObject({
+      id: employee.id,
+      status: "active",
+      offboardedDate: "2026-12-07",
+      offboardedReason: "Lifecycle test completion",
+    });
+    expect(restored.reactivatedAt).toBeTruthy();
+
+    await request("POST", `/api/employees/${employee.id}/offboarding/force-archive`, {}, 400);
+    const forced = await request("POST", `/api/employees/${employee.id}/offboarding/force-archive`, {
+      reason: "Emergency archive approved by HR.",
+    });
+    expect(forced).toMatchObject({ id: employee.id, status: "archived", archiveReason: "Emergency archive approved by HR." });
+    expect(forced.offboardingCompletedAt).toBeNull();
+    const cases = await db.select({ status: s.employeeOffboardingCases.status })
+      .from(s.employeeOffboardingCases).where(eq(s.employeeOffboardingCases.employeeId, employee.id));
+    expect(cases.map(item => item.status)).toEqual(expect.arrayContaining(["completed", "force_archived"]));
   });
 
   it("persists missing-data asset fields through the partial update endpoint", async () => {
