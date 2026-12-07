@@ -32,6 +32,7 @@ const systemSettingsSchema = z.object({
   dateFormat: z.literal("DD-MM-YYYY"),
   requireAccessApproval: z.boolean(),
   allowSelfApproval: z.boolean(),
+  allowSelfFulfillment: z.boolean(),
   riskReviewReminderLeadDays: projectRiskReviewReminderLeadDaysSchema,
 });
 
@@ -43,6 +44,7 @@ interface SystemSettings {
   dateFormat: "DD-MM-YYYY";
   requireAccessApproval: boolean;
   allowSelfApproval: boolean;
+  allowSelfFulfillment: boolean;
   riskReviewReminderLeadDays: number;
 }
 
@@ -157,6 +159,7 @@ export default function SystemSettings() {
       dateFormat: "DD-MM-YYYY" as const,
       requireAccessApproval: true,
       allowSelfApproval: false,
+      allowSelfFulfillment: false,
       riskReviewReminderLeadDays: DEFAULT_PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS,
     },
   });
@@ -236,6 +239,7 @@ export default function SystemSettings() {
       dateFormat: "DD-MM-YYYY",
       requireAccessApproval: true,
       allowSelfApproval: false,
+      allowSelfFulfillment: false,
       riskReviewReminderLeadDays: DEFAULT_PROJECT_RISK_REVIEW_REMINDER_LEAD_DAYS,
     });
     setStartingNumberDraft("1000");
@@ -430,6 +434,26 @@ export default function SystemSettings() {
                         onCheckedChange={field.onChange}
                         aria-label={t("Allow requester to approve their own access requests")}
                         data-testid="switch-allow-self-approval"
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="allowSelfFulfillment"
+                render={({ field }) => (
+                  <FormItem className="flex items-start justify-between gap-4 rounded-md border p-4">
+                    <div className="space-y-1">
+                      <FormLabel>{t("Allow requester or approver to record technical fulfillment")}</FormLabel>
+                      <FormDescription>{t("When enabled, administrators with provisioning permission may record technical fulfillment for requests they submitted or approved. The self-fulfillment policy flag is recorded in grant history and exports.")}</FormDescription>
+                    </div>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                        aria-label={t("Allow requester or approver to record technical fulfillment")}
+                        data-testid="switch-allow-self-fulfillment"
                       />
                     </FormControl>
                   </FormItem>

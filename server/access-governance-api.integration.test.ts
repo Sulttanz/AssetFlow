@@ -20,7 +20,11 @@ import {
 } from "@shared/schema";
 import { getStandardRoleKey } from "@shared/role-catalog";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
-import { ACCESS_AUTO_APPROVAL_NOTE, ACCESS_SELF_APPROVAL_FLAG } from "@shared/access-governance-workflow";
+import {
+  ACCESS_AUTO_APPROVAL_NOTE,
+  ACCESS_SELF_APPROVAL_FLAG,
+  ACCESS_SELF_FULFILLMENT_FLAG,
+} from "@shared/access-governance-workflow";
 import { KPI_TARGETS_SETTING_KEY } from "@shared/kpi-targets";
 
 const integrationEnabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" && process.env.VITEST_NATIVE_PG === "1";
@@ -105,13 +109,23 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     try { data = JSON.parse(text); } catch { data = text; }
     return { response, data };
   };
-  const setApprovalPolicy = (policy: { requireAccessApproval: boolean; allowSelfApproval: boolean }) =>
+  const setApprovalPolicy = (policy: {
+    requireAccessApproval: boolean;
+    allowSelfApproval: boolean;
+    allowSelfFulfillment: boolean;
+  }) =>
     request(adminId, "/api/system-settings", "PUT", {
       assetIdPrefix: "AST",
       assetIdStartingNumber: 1000,
       dateFormat: "DD-MM-YYYY",
       ...policy,
     }, "system_admin");
+  const patchApprovalPolicy = (policy: Partial<{
+    requireAccessApproval: boolean;
+    allowSelfApproval: boolean;
+    allowSelfFulfillment: boolean;
+  }>, actorId = adminId) =>
+    request(actorId, "/api/access-governance/approval-policy", "PATCH", policy, actorId === adminId ? "system_admin" : permissions);
 
   beforeAll(async () => {
     const url = new URL(originalUrl);
@@ -242,12 +256,17 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     expect(defaults.data).toMatchObject({
       requireAccessApproval: true,
       allowSelfApproval: false,
+      allowSelfFulfillment: false,
       riskReviewReminderLeadDays: 30,
     });
 
     const policyForApprovers = await request(requesterId, "/api/access-governance/approval-policy");
     expect(policyForApprovers.response.status).toBe(200);
-    expect(policyForApprovers.data).toEqual({ requireAccessApproval: true, allowSelfApproval: false });
+    expect(policyForApprovers.data).toEqual({
+      requireAccessApproval: true,
+      allowSelfApproval: false,
+      allowSelfFulfillment: false,
+    });
 
     const denied = await request(requesterId, "/api/system-settings", "PUT", {
       assetIdPrefix: "AST",
@@ -255,14 +274,26 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       dateFormat: "DD-MM-YYYY",
       requireAccessApproval: false,
       allowSelfApproval: true,
+      allowSelfFulfillment: true,
     });
     expect(denied.response.status).toBe(403);
+    const deniedPatch = await patchApprovalPolicy({ allowSelfFulfillment: true }, requesterId);
+    expect(deniedPatch.response.status).toBe(403);
 
-    const updated = await setApprovalPolicy({ requireAccessApproval: false, allowSelfApproval: true });
+    const updated = await setApprovalPolicy({ requireAccessApproval: false, allowSelfApproval: true, allowSelfFulfillment: false });
     expect(updated.response.status, JSON.stringify(updated.data)).toBe(200);
-    expect(updated.data).toMatchObject({ requireAccessApproval: false, allowSelfApproval: true });
-    const restored = await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false });
-    expect(restored.data).toMatchObject({ requireAccessApproval: true, allowSelfApproval: false });
+    expect(updated.data).toMatchObject({ requireAccessApproval: false, allowSelfApproval: true, allowSelfFulfillment: false });
+    const restored = await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false, allowSelfFulfillment: false });
+    expect(restored.data).toMatchObject({ requireAccessApproval: true, allowSelfApproval: false, allowSelfFulfillment: false });
+    const patched = await patchApprovalPolicy({ allowSelfFulfillment: true });
+    expect(patched.response.status, JSON.stringify(patched.data)).toBe(200);
+    expect(patched.data).toMatchObject({
+      requireAccessApproval: true,
+      allowSelfApproval: false,
+      allowSelfFulfillment: true,
+    });
+    const restoredAfterPatch = await patchApprovalPolicy({ allowSelfFulfillment: false });
+    expect(restoredAfterPatch.data.allowSelfFulfillment).toBe(false);
   });
 
   it("validates and persists the project risk-review reminder lead time", async () => {
@@ -327,6 +358,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   });
 
   it("keeps requests inactive through approval and activates only after evidence is recorded", async () => {
+    await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false, allowSelfFulfillment: false });
     await db.insert(employeeAccessSodRules).values({
       tierA: "admin_privileged",
       tierB: "standard_user",
@@ -364,6 +396,10 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       evidence: "The approving user must not fulfill this request",
     });
     expect(approverFulfillment.response.status).toBe(409);
+    const requesterFulfillment = await request(requesterId, `/api/access-governance/${rightId}/provision`, "POST", {
+      evidence: "The requesting user must not fulfill this request",
+    });
+    expect(requesterFulfillment.response.status).toBe(409);
 
     const provisioned = await request(provisionerId, `/api/access-governance/${rightId}/provision`, "POST", {
       evidence: "Provisioned in the application and ticket CHG-ACCESS-42",
@@ -406,6 +442,88 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       .set({ reason: "attempted rewrite" })
       .where(eq(employeeAccessGovernanceEvents.id, events[0].id)))
       .rejects.toMatchObject({ cause: expect.objectContaining({ message: expect.stringMatching(/append-only/i) }) });
+  });
+
+  it("allows a requester or approver to fulfill only when policy permits and audits the exception", async () => {
+    const disabled = await setApprovalPolicy({
+      requireAccessApproval: true,
+      allowSelfApproval: false,
+      allowSelfFulfillment: false,
+    });
+    expect(disabled.response.status).toBe(200);
+    const requested = await request(requesterId, "/api/access-governance/requests", "POST", {
+      employeeIds: [employeeId],
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeTier: "read_only",
+      grantType: "permanent",
+      startDate: "2026-12-01",
+      businessJustification: "Self-fulfillment policy test for requester and approver",
+    });
+    expect(requested.response.status, JSON.stringify(requested.data)).toBe(201);
+    const rightId = requested.data.records[0].id;
+    const approved = await request(approverId, `/api/access-governance/${rightId}/approve`, "POST", {
+      reason: "Approved for fulfillment policy test",
+    });
+    expect(approved.response.status).toBe(200);
+
+    const policy = await setApprovalPolicy({
+      requireAccessApproval: true,
+      allowSelfApproval: false,
+      allowSelfFulfillment: true,
+    });
+    expect(policy.response.status).toBe(200);
+    try {
+      const fulfilled = await request(approverId, `/api/access-governance/${rightId}/provision`, "POST", {
+        evidence: "Provisioned by the approver under policy",
+      });
+      expect(fulfilled.response.status, JSON.stringify(fulfilled.data)).toBe(200);
+      expect(fulfilled.data.status).toBe("active");
+
+      const events = await request(auditorId, `/api/access-governance/${rightId}/events`);
+      const provisionEvent = events.data.find((event: any) => event.eventType === "Provisioned");
+      expect(provisionEvent).toMatchObject({
+        reason: `${ACCESS_SELF_FULFILLMENT_FLAG}: Provisioned by the approver under policy`,
+        payload: {
+          selfFulfilledByPolicy: true,
+          fulfillmentPolicyFlag: "self_fulfilled_by_policy",
+        },
+      });
+      const listed = await request(auditorId, "/api/access-governance");
+      expect(listed.data.records.find((record: any) => record.id === rightId)).toMatchObject({
+        selfFulfilledByPolicy: true,
+      });
+    } finally {
+      await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false, allowSelfFulfillment: false });
+    }
+
+    const requesterCase = await request(requesterId, "/api/access-governance/requests", "POST", {
+      employeeIds: [employeeId],
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeTier: "read_only",
+      grantType: "permanent",
+      startDate: "2026-12-01",
+      businessJustification: "Requester self-fulfillment policy test",
+    });
+    expect(requesterCase.response.status, JSON.stringify(requesterCase.data)).toBe(201);
+    const requesterRightId = requesterCase.data.records[0].id;
+    const requesterApproved = await request(approverId, `/api/access-governance/${requesterRightId}/approve`, "POST", {
+      reason: "Approved for requester fulfillment test",
+    });
+    expect(requesterApproved.response.status).toBe(200);
+    await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false, allowSelfFulfillment: true });
+    try {
+      const fulfilled = await request(requesterId, `/api/access-governance/${requesterRightId}/provision`, "POST", {
+        evidence: "Provisioned by the requester under policy",
+      });
+      expect(fulfilled.response.status, JSON.stringify(fulfilled.data)).toBe(200);
+      const events = await request(auditorId, `/api/access-governance/${requesterRightId}/events`);
+      expect(events.data.find((event: any) => event.eventType === "Provisioned")?.payload)
+        .toMatchObject({ selfFulfilledByPolicy: true, fulfillmentPolicyFlag: "self_fulfilled_by_policy" });
+    } finally {
+      await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false, allowSelfFulfillment: false });
+    }
   });
 
   it("flags SoD conflicts and accepts them only with a recorded override reason", async () => {
@@ -453,7 +571,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   });
 
   it("keeps the SoD override requirement when approval is disabled and records auto-approval", async () => {
-    const saved = await setApprovalPolicy({ requireAccessApproval: false, allowSelfApproval: false });
+    const saved = await setApprovalPolicy({ requireAccessApproval: false, allowSelfApproval: false, allowSelfFulfillment: false });
     expect(saved.response.status).toBe(200);
     try {
       const denied = await request(requesterId, "/api/access-governance/requests", "POST", {
@@ -505,12 +623,12 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
         status: "pending_provisioning",
       });
     } finally {
-      await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false });
+      await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false, allowSelfFulfillment: false });
     }
   });
 
   it("allows self-approval only under policy and records the policy flag in grant history", async () => {
-    const saved = await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: true });
+    const saved = await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: true, allowSelfFulfillment: false });
     expect(saved.response.status).toBe(200);
     try {
       const requested = await request(requesterId, "/api/access-governance/requests", "POST", {
@@ -548,7 +666,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
         approvalReason: `${ACCESS_SELF_APPROVAL_FLAG}: I reviewed the access need and supporting ticket`,
       });
     } finally {
-      await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false });
+      await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false, allowSelfFulfillment: false });
     }
   });
 

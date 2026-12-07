@@ -107,16 +107,21 @@ describe("enterprise access governance validation", () => {
     expect(DEFAULT_ACCESS_APPROVAL_POLICY).toEqual({
       requireAccessApproval: true,
       allowSelfApproval: false,
+      allowSelfFulfillment: false,
     });
     expect(accessApprovalPolicySchema.safeParse(DEFAULT_ACCESS_APPROVAL_POLICY).success).toBe(true);
     expect(resolveAccessApprovalPolicy([])).toEqual(DEFAULT_ACCESS_APPROVAL_POLICY);
     expect(resolveAccessApprovalPolicy([
       { key: ACCESS_APPROVAL_POLICY_KEYS.requireAccessApproval, value: "false" },
       { key: ACCESS_APPROVAL_POLICY_KEYS.allowSelfApproval, value: "true" },
-    ])).toEqual({ requireAccessApproval: false, allowSelfApproval: true });
+      { key: ACCESS_APPROVAL_POLICY_KEYS.allowSelfFulfillment, value: "true" },
+    ])).toEqual({ requireAccessApproval: false, allowSelfApproval: true, allowSelfFulfillment: true });
     expect(parseAccessPolicyBoolean("yes", true)).toBe(true);
     expect(ACCESS_AUTO_APPROVAL_NOTE).toBe("Auto-approved: approval step disabled by policy");
     expect(ACCESS_SELF_APPROVAL_FLAG).toBe("Self-Approved (Policy Allowed)");
+    expect(resolveAccessApprovalPolicy([
+      { key: ACCESS_APPROVAL_POLICY_KEYS.allowSelfFulfillment, value: "invalid" },
+    ]).allowSelfFulfillment).toBe(false);
   });
 
   it("limits scoped SoD rules to requests for the same registered target", () => {

@@ -94,6 +94,7 @@ it("exports every matching row exactly once when started from the second display
       lastCertifiedBy: "Access Auditor", lastCertifiedAt: "2026-02-01T09:00:00.000Z",
       revokedBy: "IT Provisioner", revokedAt: "2026-02-02T09:00:00.000Z",
       revocationReason: "Employee offboarding completed",
+      selfFulfilledByPolicy: true,
     } : {}),
       approvalPolicyFlag: index === 1 ? "auto_approved" : index === 2 ? "self_approved" : null,
       ...(index === 1 ? { approvalReason: "Auto-approved: approval step disabled by policy" } : {}),
@@ -136,6 +137,7 @@ it("exports every matching row exactly once when started from the second display
   expect(csv).toContain("\"SoD conflict details\"");
   expect(csv).toContain("\"Approved by\"");
   expect(csv).toContain("\"Approval policy flag\"");
+  expect(csv).toContain("\"Fulfillment policy flag\"");
   expect(csv).toContain("\"Provisioned by\"");
   expect(csv).toContain("\"Amina Approver\"");
   expect(csv).toContain("\"Payroll (admin_privileged) conflicts with standard_user [Any Target / Global]: Separate payroll administration duties [prior-grant-9]\"");
@@ -143,9 +145,112 @@ it("exports every matching row exactly once when started from the second display
   expect(csv).toContain("\"Employee offboarding completed\"");
   expect(csv).toContain("\"Auto-approved: approval step disabled by policy\"");
   expect(csv).toContain("\"Self-Approved (Policy Allowed)\"");
+  expect(csv).toContain("\"Self-fulfilled by policy\"");
   for (let index = 1; index <= 61; index += 1) {
     expect(csv.split(`"Target ${index}"`).length - 1).toBe(1);
   }
+  client.clear();
+});
+
+it("shows and prints self-fulfillment policy evidence in grant history", async () => {
+  const record = {
+    id: "self-fulfilled-grant",
+    employeeId: "employee-1",
+    applicationName: "Finance ERP",
+    accessType: "application",
+    catalogSource: "application",
+    catalogItemId: "finance-erp",
+    privilegeLevel: "standard_user",
+    accountUsername: null,
+    businessJustification: "Policy audit test",
+    grantDate: "2026-01-01",
+    expiresAt: null,
+    status: "active",
+    grantType: "permanent",
+    expiryState: "active",
+    criticalSystem: false,
+    systemOwner: null,
+    systemOwnerEmployeeIds: [],
+    reviewDue: false,
+    nextReviewAt: null,
+    lastCertifiedAt: null,
+    ticketReference: null,
+    sodOverrideReason: null,
+    approvalPolicyFlag: null,
+    selfFulfilledByPolicy: true,
+    sodConflicts: [],
+    requestedAt: "2026-01-01T10:00:00.000Z",
+    requestedByUserId: "requester-id",
+    requestedBy: "Amina Requester",
+    approvedAt: "2026-01-01T11:00:00.000Z",
+    approvedBy: "Amina Approver",
+    approvalReason: "Approved",
+    rejectedAt: null,
+    rejectedBy: null,
+    rejectionReason: null,
+    provisionedAt: "2026-01-01T12:00:00.000Z",
+    provisionedBy: "Amina Approver",
+    provisioningEvidence: "Provisioned under policy",
+    lastCertifiedBy: null,
+    revocationReason: null,
+    revokedAt: null,
+    revokedBy: null,
+    employee: {
+      id: "employee-1", employeeId: "EMP-1", firstName: "Amina", lastName: "Khan",
+      email: "amina@example.test", department: "Finance", status: "active",
+    },
+  };
+  const event = {
+    id: "fulfillment-event",
+    eventType: "Provisioned",
+    actorSnapshot: "Amina Approver",
+    reason: "Self-fulfilled by policy: Provisioned under policy",
+    payload: { selfFulfilledByPolicy: true, fulfillmentPolicyFlag: "self_fulfilled_by_policy" },
+    occurredAt: "2026-01-01T12:00:00.000Z",
+  };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    return new Response(JSON.stringify(url.includes("/events")
+      ? [event]
+      : {
+        records: [record],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        expirySummary: { expiring: 0, expired: 0, pendingApproval: 0, pendingProvisioning: 0, reviewDue: 0 },
+        approvalPolicy: { requireAccessApproval: true, allowSelfApproval: false, allowSelfFulfillment: false },
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  const client = new QueryClient({ defaultOptions: {
+    queries: { retry: false, gcTime: 0, staleTime: Infinity, queryFn: async () => [] },
+  } });
+  let historyExport: Blob | undefined;
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn((blob: Blob) => {
+    historyExport = blob;
+    return "blob:history-export";
+  }) });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  client.setQueryData(["/api/employees"], [{
+    id: "employee-1", firstName: "Amina", lastName: "Khan", department: "Finance", status: "active",
+  }]);
+  const print = vi.spyOn(window, "print").mockImplementation(() => {});
+  render(<QueryClientProvider client={client}><AccessGovernance /></QueryClientProvider>);
+
+  await userEvent.click(await screen.findByRole("button", { name: "View lifecycle audit history" }));
+  const historyDialog = await screen.findByRole("dialog");
+  expect(within(historyDialog).getByText("Self-fulfilled by policy")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Print" }));
+  expect(print).toHaveBeenCalledOnce();
+  await userEvent.click(screen.getByRole("button", { name: "Export history CSV" }));
+  expect(historyExport).toBeTruthy();
+  const historyCsv = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = reject;
+    reader.readAsText(historyExport!);
+  });
+  expect(historyCsv).toContain("Self-fulfilled by policy");
   client.clear();
 });
 

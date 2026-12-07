@@ -119,26 +119,31 @@ export function accessSodRuleAppliesToGrant(
 export const ACCESS_APPROVAL_POLICY_KEYS = {
   requireAccessApproval: "access_require_approval",
   allowSelfApproval: "access_allow_self_approval",
+  allowSelfFulfillment: "access_allow_self_fulfillment",
 } as const;
 
 export type AccessApprovalPolicy = {
   requireAccessApproval: boolean;
   allowSelfApproval: boolean;
+  allowSelfFulfillment: boolean;
 };
 
 /** Strict audit defaults that apply until an administrator changes them. */
 export const DEFAULT_ACCESS_APPROVAL_POLICY: AccessApprovalPolicy = {
   requireAccessApproval: true,
   allowSelfApproval: false,
+  allowSelfFulfillment: false,
 };
 
 export const accessApprovalPolicySchema = z.object({
   requireAccessApproval: z.boolean(),
   allowSelfApproval: z.boolean(),
+  allowSelfFulfillment: z.boolean(),
 }).strict();
 
 export const ACCESS_AUTO_APPROVAL_NOTE = "Auto-approved: approval step disabled by policy";
 export const ACCESS_SELF_APPROVAL_FLAG = "Self-Approved (Policy Allowed)";
+export const ACCESS_SELF_FULFILLMENT_FLAG = "Self-fulfilled by policy";
 export const ACCESS_APPROVAL_POLICY_FLAGS = ["auto_approved", "self_approved"] as const;
 export type AccessApprovalPolicyFlag = typeof ACCESS_APPROVAL_POLICY_FLAGS[number];
 
@@ -158,6 +163,10 @@ export function resolveAccessApprovalPolicy(rows: Array<{ key: string; value: st
     allowSelfApproval: parseAccessPolicyBoolean(
       byKey.get(ACCESS_APPROVAL_POLICY_KEYS.allowSelfApproval),
       DEFAULT_ACCESS_APPROVAL_POLICY.allowSelfApproval,
+    ),
+    allowSelfFulfillment: parseAccessPolicyBoolean(
+      byKey.get(ACCESS_APPROVAL_POLICY_KEYS.allowSelfFulfillment),
+      DEFAULT_ACCESS_APPROVAL_POLICY.allowSelfFulfillment,
     ),
   };
 }

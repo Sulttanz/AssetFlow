@@ -66,6 +66,7 @@ import {
   ACCESS_APPROVAL_POLICY_KEYS,
   ACCESS_AUTO_APPROVAL_NOTE,
   ACCESS_SELF_APPROVAL_FLAG,
+  ACCESS_SELF_FULFILLMENT_FLAG,
   accessGovernanceReasonSchema,
   accessGovernanceRequestSchema,
   accessProvisionSchema,
@@ -3894,6 +3895,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         dateFormat: z.literal("DD-MM-YYYY"),
         requireAccessApproval: z.boolean().optional(),
         allowSelfApproval: z.boolean().optional(),
+        allowSelfFulfillment: z.boolean().optional(),
         riskReviewReminderLeadDays: projectRiskReviewReminderLeadDaysSchema.optional(),
       }).parse(req.body);
       
@@ -3914,6 +3916,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
           key: ACCESS_APPROVAL_POLICY_KEYS.allowSelfApproval,
           value: String(validatedData.allowSelfApproval),
           description: "Allow requesters with approval permission to approve their own access requests",
+        }]),
+        ...(validatedData.allowSelfFulfillment === undefined ? [] : [{
+          key: ACCESS_APPROVAL_POLICY_KEYS.allowSelfFulfillment,
+          value: String(validatedData.allowSelfFulfillment),
+          description: "Allow requesters or approvers with provisioning permission to record technical fulfillment",
         }]),
       ];
       const currentPolicyRows = await storage.getSystemSettings();
@@ -6039,6 +6046,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }).from(systemSettings).where(inArray(systemSettings.key, [
       ACCESS_APPROVAL_POLICY_KEYS.requireAccessApproval,
       ACCESS_APPROVAL_POLICY_KEYS.allowSelfApproval,
+      ACCESS_APPROVAL_POLICY_KEYS.allowSelfFulfillment,
     ]));
     return resolveAccessApprovalPolicy(rows);
   };
@@ -6525,6 +6533,66 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.patch("/api/access-governance/approval-policy", requireAuth, requireModule("asset_management"), requirePermission("system_admin"), async (req, res) => {
+    try {
+      const patch = z.object({
+        requireAccessApproval: z.boolean().optional(),
+        allowSelfApproval: z.boolean().optional(),
+        allowSelfFulfillment: z.boolean().optional(),
+      }).strict().refine(value => Object.values(value).some(setting => setting !== undefined), {
+        message: "Provide at least one access governance policy setting",
+      }).parse(req.body);
+      const actorId = (req.user as any)?.id ?? null;
+      const priorSettings = await storage.getSystemSettings();
+      const updates = [
+        ...(patch.requireAccessApproval === undefined ? [] : [{
+          key: ACCESS_APPROVAL_POLICY_KEYS.requireAccessApproval,
+          value: String(patch.requireAccessApproval),
+          description: "Require approval for new employee access requests",
+        }]),
+        ...(patch.allowSelfApproval === undefined ? [] : [{
+          key: ACCESS_APPROVAL_POLICY_KEYS.allowSelfApproval,
+          value: String(patch.allowSelfApproval),
+          description: "Allow requesters with approval permission to approve their own access requests",
+        }]),
+        ...(patch.allowSelfFulfillment === undefined ? [] : [{
+          key: ACCESS_APPROVAL_POLICY_KEYS.allowSelfFulfillment,
+          value: String(patch.allowSelfFulfillment),
+          description: "Allow requesters or approvers with provisioning permission to record technical fulfillment",
+        }]),
+      ];
+      for (const setting of updates) {
+        const previousValue = priorSettings.find(row => row.key === setting.key)?.value ?? null;
+        await db.insert(systemSettings).values({
+          ...setting,
+          category: "access_governance",
+          updatedBy: actorId,
+        }).onConflictDoUpdate({
+          target: systemSettings.key,
+          set: { value: setting.value, updatedAt: new Date(), updatedBy: actorId },
+        });
+        if (previousValue !== setting.value) {
+          await logAudit(
+            actorId ?? undefined,
+            "UPDATE",
+            "system_settings",
+            setting.key,
+            setting.description,
+            previousValue === null ? null : { value: previousValue },
+            { value: setting.value },
+            req,
+          );
+        }
+      }
+      res.json(await readAccessApprovalPolicy(db));
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid access governance policy", errors: error.issues });
+      }
+      respondWithApiError(res, error, "Failed to update access governance policy");
+    }
+  });
+
   app.get("/api/access-governance/catalog", requireAuth, requireModule("asset_management"), accessGovernanceViewPermission, async (_req, res) => {
     try {
       res.json(await getAccessSystemCatalog(db));
@@ -6866,6 +6934,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
           ORDER BY approval_event.occurred_at DESC
           LIMIT 1
         )`,
+        selfFulfilledByPolicy: sql<boolean>`EXISTS (
+          SELECT 1
+          FROM employee_access_governance_events AS fulfillment_event
+          WHERE fulfillment_event.access_right_id = ${employeeAccessRights.id}
+            AND fulfillment_event.event_type = 'Provisioned'
+            AND fulfillment_event.payload ->> 'fulfillmentPolicyFlag' = 'self_fulfilled_by_policy'
+        )`,
         approvedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS approval_event WHERE approval_event.access_right_id = ${employeeAccessRights.id} AND approval_event.event_type = 'Approved' ORDER BY approval_event.occurred_at DESC LIMIT 1)`,
         rejectedAt: employeeAccessRights.rejectedAt,
         rejectionReason: employeeAccessRights.rejectionReason,
@@ -7040,7 +7115,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (current.status !== "pending_provisioning" || !current.approvedAt) {
           throw Object.assign(new Error("Only approved requests awaiting fulfillment can be provisioned"), { status: 409 });
         }
-        if (actor?.id && (actor.id === current.requestedByUserId || actor.id === current.approvedByUserId)) {
+        const approvalPolicy = await readAccessApprovalPolicy(tx);
+        const isSelfFulfillment = Boolean(actor?.id && (
+          actor.id === current.requestedByUserId || actor.id === current.approvedByUserId
+        ));
+        if (isSelfFulfillment && !approvalPolicy.allowSelfFulfillment) {
           throw Object.assign(new Error("The requester or approver cannot fulfill the same access request"), { status: 409 });
         }
         const [employee] = await tx.select({ status: employees.status }).from(employees)
@@ -7073,8 +7152,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
           eventType: "Provisioned",
           actorUserId: actor?.id,
           actorSnapshot: actor?.username ?? actor?.email ?? actor?.id ?? "User",
-          reason: evidence,
-          payload: { status: updated.status, grantDate: updated.grantDate, scheduled: !startsNow },
+          reason: isSelfFulfillment ? `${ACCESS_SELF_FULFILLMENT_FLAG}: ${evidence}` : evidence,
+          payload: {
+            status: updated.status,
+            grantDate: updated.grantDate,
+            scheduled: !startsNow,
+            ...(isSelfFulfillment ? {
+              selfFulfilledByPolicy: true,
+              fulfillmentPolicyFlag: "self_fulfilled_by_policy",
+            } : {}),
+          },
         });
         return updated;
       });

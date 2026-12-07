@@ -115,7 +115,11 @@ export function AccessRequestWizard({
     queryKey: ["/api/access-governance/catalog"],
     enabled: open,
   });
-  const { data: approvalPolicy } = useQuery<{ requireAccessApproval: boolean; allowSelfApproval: boolean }>({
+  const { data: approvalPolicy } = useQuery<{
+    requireAccessApproval: boolean;
+    allowSelfApproval: boolean;
+    allowSelfFulfillment: boolean;
+  }>({
     queryKey: ["/api/access-governance/approval-policy"],
     enabled: open,
   });

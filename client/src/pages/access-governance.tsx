@@ -9,6 +9,7 @@ import {
   type AccessEntitlementTier,
   ACCESS_AUTO_APPROVAL_NOTE,
   ACCESS_SELF_APPROVAL_FLAG,
+  ACCESS_SELF_FULFILLMENT_FLAG,
   type AccessSodRuleScope,
 } from "@shared/access-governance-workflow";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -68,6 +69,7 @@ type AccessRecord = {
   ticketReference: string | null;
   sodOverrideReason: string | null;
   approvalPolicyFlag: "auto_approved" | "self_approved" | null;
+  selfFulfilledByPolicy: boolean;
   sodConflicts: Array<{
     existingAccessRightId: string;
     existingSystemName: string;
@@ -110,6 +112,7 @@ type AccessResponse = {
   approvalPolicy?: {
     requireAccessApproval: boolean;
     allowSelfApproval: boolean;
+    allowSelfFulfillment: boolean;
   };
 };
 
@@ -177,6 +180,10 @@ function translateApprovalReason(reason: string, t: (key: string) => string) {
   const selfApprovalPrefix = `${ACCESS_SELF_APPROVAL_FLAG}: `;
   if (reason.startsWith(selfApprovalPrefix)) {
     return `${t(ACCESS_SELF_APPROVAL_FLAG)}: ${reason.slice(selfApprovalPrefix.length)}`;
+  }
+  const selfFulfillmentPrefix = `${ACCESS_SELF_FULFILLMENT_FLAG}: `;
+  if (reason.startsWith(selfFulfillmentPrefix)) {
+    return `${t(ACCESS_SELF_FULFILLMENT_FLAG)}: ${reason.slice(selfFulfillmentPrefix.length)}`;
   }
   return reason;
 }
@@ -392,6 +399,7 @@ export default function AccessGovernance() {
         t("Ticket or change reference"), t("Business justification"), t("SoD conflict details"),
         t("SoD override justification"), t("Approved by"), t("Approved at"), t("Approval reason"),
         t("Approval policy flag"),
+        t("Fulfillment policy flag"),
         t("Rejected by"), t("Rejected at"), t("Rejection reason"), t("Provisioned by"),
         t("Provisioned at"), t("Provisioning evidence"), t("Next review date"),
         t("Last certified by"), t("Last certified at"), t("Revoked by"), t("Revoked at"),
@@ -424,6 +432,7 @@ export default function AccessGovernance() {
         record.approvalPolicyFlag === "auto_approved"
           ? t(ACCESS_AUTO_APPROVAL_NOTE)
           : record.approvalPolicyFlag === "self_approved" ? t(ACCESS_SELF_APPROVAL_FLAG) : "",
+        record.selfFulfilledByPolicy ? t(ACCESS_SELF_FULFILLMENT_FLAG) : "",
         record.rejectedBy ?? "",
         record.rejectedAt ? eventTimestamp(record.rejectedAt, language) : "",
         record.rejectionReason ?? "",
@@ -456,6 +465,7 @@ export default function AccessGovernance() {
   const exportHistoryCsv = () => {
     if (!historyRecord) return;
     const columns = [t("Event"), t("Target"), t("Employee"), t("Actor"), t("Timestamp"), t("Reason")];
+    columns.push(t("Fulfillment policy flag"));
     const rows = events.map(event => [
       t(event.eventType),
       historyRecord.applicationName,
@@ -463,6 +473,9 @@ export default function AccessGovernance() {
       event.actorSnapshot,
       eventTimestamp(event.occurredAt, language),
       event.reason,
+      event.payload?.fulfillmentPolicyFlag === "self_fulfilled_by_policy"
+        ? t(ACCESS_SELF_FULFILLMENT_FLAG)
+        : "",
     ]);
     const csv = "\uFEFF" + [columns, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -679,6 +692,9 @@ export default function AccessGovernance() {
                           {record.approvalPolicyFlag === "self_approved" && (
                             <Badge variant="outline">{t(ACCESS_SELF_APPROVAL_FLAG)}</Badge>
                           )}
+                          {record.selfFulfilledByPolicy && (
+                            <Badge variant="outline">{t(ACCESS_SELF_FULFILLMENT_FLAG)}</Badge>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell>{record.ticketReference || "—"}</TableCell>
@@ -875,6 +891,9 @@ export default function AccessGovernance() {
               <div key={event.id} className="rounded-md border p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Badge variant="outline">{t(event.eventType)}</Badge>
+                  {event.payload?.fulfillmentPolicyFlag === "self_fulfilled_by_policy" && (
+                    <Badge variant="outline">{t(ACCESS_SELF_FULFILLMENT_FLAG)}</Badge>
+                  )}
                   <span className="text-xs text-muted-foreground">{eventTimestamp(event.occurredAt, language)}</span>
                 </div>
                 <div className="mt-2 text-sm font-medium">{event.actorSnapshot}</div>

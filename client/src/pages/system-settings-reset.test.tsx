@@ -49,25 +49,29 @@ describe("System Settings reset API wiring", () => {
     ));
   });
 
-  it("shows strict access approval defaults and saves both administrator policies", async () => {
+  it("shows strict access governance defaults and saves administrator policies", async () => {
     mocks.request.mockResolvedValue({ json: async () => ({}) });
     const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
     render(<QueryClientProvider client={queryClient}><SystemSettings /></QueryClientProvider>);
 
     const requireApproval = screen.getByRole("switch", { name: "Require approval for access requests" });
     const allowSelfApproval = screen.getByRole("switch", { name: "Allow requester to approve their own access requests" });
+    const allowSelfFulfillment = screen.getByRole("switch", { name: "Allow requester or approver to record technical fulfillment" });
     expect(requireApproval.getAttribute("data-state")).toBe("checked");
     expect(allowSelfApproval.getAttribute("data-state")).toBe("unchecked");
+    expect(allowSelfFulfillment.getAttribute("data-state")).toBe("unchecked");
     expect(screen.getByTestId("card-access-governance-settings")).toBeTruthy();
 
     fireEvent.change(screen.getByTestId("input-asset-prefix"), { target: { value: "AST" } });
     fireEvent.click(requireApproval);
     fireEvent.click(allowSelfApproval);
+    fireEvent.click(allowSelfFulfillment);
     fireEvent.click(screen.getByTestId("button-save-settings"));
 
     await waitFor(() => expect(mocks.request).toHaveBeenCalledWith("PUT", "/api/system-settings", expect.objectContaining({
       requireAccessApproval: false,
       allowSelfApproval: true,
+      allowSelfFulfillment: true,
       assetIdPrefix: "AST",
       assetIdStartingNumber: 1000,
     })));
