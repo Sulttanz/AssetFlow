@@ -73,6 +73,14 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
       { employeeId: "DASH-PENDING", firstName: "Pending", lastName: "Clearance", position: "Engineer", status: "disabled", offboardedDate: "2026-11-01" },
       { employeeId: "DASH-COMPLETE", firstName: "Complete", lastName: "Clearance", position: "Engineer", status: "disabled", offboardedDate: "2026-11-01" },
       { employeeId: "DASH-NO-CHECKLIST", firstName: "No", lastName: "Checklist", position: "Engineer", status: "offboarding" },
+      {
+        employeeId: "DASH-RESTORED", firstName: "Restored", lastName: "Employee", position: "Engineer", status: "active",
+        offboardedDate: "2026-10-01", offboardingCompletedAt: new Date("2026-10-01"), reactivatedAt: new Date("2026-11-01"),
+      },
+      {
+        employeeId: "DASH-RESUMED", firstName: "Resumed", lastName: "Clearance", position: "Engineer", status: "offboarding",
+        offboardedDate: "2026-10-01", offboardingCompletedAt: new Date("2026-10-01"), offboardingStartedAt: new Date("2026-11-01"),
+      },
     ]).returning();
     const clearanceTypes = ["physical_asset_return", "credential_vpn_revocation", "license_reallocation"] as const;
     await db.insert(schema.employeeOffboardingClearances).values([
@@ -229,8 +237,8 @@ describe.runIf(enabled)("Dashboard metrics against isolated PostgreSQL records",
       assets: true, cmdb: true, itsm: true, projects: true, risk: true,
     }, now, ago(30), ago(60));
     expect(result.metrics.employees).toMatchObject({
-      total: 4, active: 1, offboarding: 1, archived: 2, pendingOffboarding: 2, completedOffboarding: 1,
-      offboardingEligible: 3, offboardingCompletionRate: 33.3,
+      total: 6, active: 2, offboarding: 2, archived: 2, pendingOffboarding: 3, completedOffboarding: 1,
+      offboardingEligible: 4, offboardingCompletionRate: 25,
     });
     expect(result.metrics.cmdb).toMatchObject({
       servers: 2, onlineServers: 1, offlineServers: 1, availabilityRate: 50,

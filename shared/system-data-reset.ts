@@ -35,6 +35,9 @@ export const RESET_BUSINESS_TABLES = [
 ] as const;
 
 export const RESET_PROTECTED_TABLES = [
+  // Clearance evidence is retained; its RESTRICT links prevent accidental
+  // removal of employees whose offboarding history must remain auditable.
+  "employee_offboarding_cases", "employee_offboarding_checklist_items",
   "employee_access_governance_events", "employee_access_sod_rules",
   "users", "user_roles", "roles", "permissions", "role_permissions", "sessions", "cab_stream_leases", "app_release_history", "system_update_jobs",
   "change_report_layouts", "shared_change_report_layouts",

@@ -1,3 +1,4 @@
+- [Employee offboarding evidence](employee-offboarding-policy.md) — retain clearance evidence; distinguish historical completion from the current lifecycle state.
 - [Tier 1 security fixes](tier1-security-fixes.md) — session store (connect-pg-simple via Neon pool), rate limiting, path traversal, cascade restrict, logging cleanup.
 - [Build security gate](build-security-policy.md) — production builds block high/critical runtime advisories; dev-only advisories remain outside the publishing gate.
 - [Account session locking](account-session-locking.md) — coordinate session creation and account deactivation with the same per-user PostgreSQL advisory lock.

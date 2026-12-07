@@ -44,6 +44,7 @@ describe("System data reset policy", () => {
     expect([...classified].sort()).toEqual(names.sort());
     const business = new Set<string>(RESET_BUSINESS_TABLES);
     const safeCatalogDetaches = new Map([
+      ["employee_offboarding_cases->employees", "restrict"],
       ["employee_access_governance_events->employee_access_rights", "restrict"],
       ["employee_access_governance_events->employees", "restrict"],
       ["users->employees", "set null"],
@@ -493,6 +494,29 @@ describe.runIf(integrationEnabled)("Password-confirmed system reset in isolated 
     try { expect((await request({ confirmPassword: password })).status).toBe(403); }
     finally { await db.update(s.users).set({ isActive: true }).where(eq(s.users.id, adminId)); }
     expect(await snapshot([...RESET_BUSINESS_TABLES, ...RESET_PROTECTED_TABLES])).toEqual(before);
+  });
+
+  it("preserves offboarding evidence and rolls back a reset that would remove its employee", async () => {
+    const [employee] = await db.select().from(s.employees).limit(1);
+    const [clearance] = await db.insert(s.employeeOffboardingCases).values({
+      employeeId: employee.id, startedBy: adminId, status: "in_progress",
+    }).returning();
+    const [item] = await db.insert(s.employeeOffboardingChecklistItems).values({
+      caseId: clearance.id, itemKey: "email_data_backup_verified",
+    }).returning();
+    const before = await snapshot([...RESET_BUSINESS_TABLES, ...RESET_PROTECTED_TABLES]);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await request({ confirmPassword: password });
+      expect(response.status).toBe(500);
+      expect((await response.json()).message).toContain("no changes were committed");
+      expect(await snapshot([...RESET_BUSINESS_TABLES, ...RESET_PROTECTED_TABLES])).toEqual(before);
+    } finally {
+      log.mockRestore();
+      // Only remove this test's disposable evidence in the isolated test schema.
+      await db.delete(s.employeeOffboardingChecklistItems).where(eq(s.employeeOffboardingChecklistItems.id, item.id));
+      await db.delete(s.employeeOffboardingCases).where(eq(s.employeeOffboardingCases.id, clearance.id));
+    }
   });
 
   it("rolls back all deletion if the final audit write fails", async () => {

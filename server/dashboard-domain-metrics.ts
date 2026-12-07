@@ -134,8 +134,10 @@ export async function getDashboardDomainData(
                   WHERE completed.employee_id = e.id AND completed.status = 'completed'
                     AND completed.completed_at > oc.completed_at))))) AS pending_offboarding,
         (SELECT count(*)::int FROM employees e WHERE lower(btrim(e.status)) IN ('offboarding', 'archived', 'disabled', 'offboarded', 'inactive', 'deleted', 'terminated')) AS offboarding_eligible,
-        (SELECT count(*)::int FROM employees e WHERE e.offboarding_completed_at IS NOT NULL
-          OR (lower(btrim(e.status)) IN ('archived', 'disabled', 'offboarded', 'inactive', 'deleted', 'terminated') AND e.offboarded_date IS NOT NULL
+        (SELECT count(*)::int FROM employees e
+          WHERE lower(btrim(e.status)) IN ('archived', 'disabled', 'offboarded', 'inactive', 'deleted', 'terminated')
+          AND (e.offboarding_completed_at IS NOT NULL
+          OR (e.offboarded_date IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM employee_offboarding_cases oc
             WHERE oc.employee_id = e.id AND oc.status = 'force_archived'
               AND NOT EXISTS (SELECT 1 FROM employee_offboarding_cases completed
@@ -144,7 +146,7 @@ export async function getDashboardDomainData(
           AND (SELECT count(DISTINCT c.clearance_type) FROM employee_offboarding_clearances c
             WHERE c.employee_id = e.id AND c.offboarding_date = e.offboarded_date
               AND c.status IN ('verified', 'waived')
-              AND c.clearance_type IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')) >= 3)) AS completed_offboarding,
+              AND c.clearance_type IN ('physical_asset_return', 'credential_vpn_revocation', 'license_reallocation')) >= 3))) AS completed_offboarding,
         (SELECT count(*)::int FROM vendors) AS vendor_total,
         (SELECT count(*)::int FROM vendors WHERE lower(coalesce(status, 'active')) = 'active' AND lower(coalesce(is_active, 'true')) <> 'false') AS vendor_active,
         (SELECT count(*)::int FROM vendors WHERE next_review_date <= $1::date + 30 AND next_review_date IS NOT NULL

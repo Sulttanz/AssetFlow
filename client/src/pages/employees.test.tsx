@@ -220,7 +220,9 @@ describe("Employees page import action", () => {
     render(<Employees />);
     expect(screen.getByTestId("employee-row-restored")).not.toBeNull();
     expect(screen.queryByTestId("employee-row-archived")).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: /Disabled \/ Offboarding History/ }));
+    const activeTab = screen.getByRole("tab", { name: /Active Employees/ });
+    activeTab.focus();
+    fireEvent.keyDown(activeTab, { key: "ArrowRight", code: "ArrowRight" });
     await waitFor(() => expect(screen.getByTestId("employee-row-archived")).not.toBeNull());
     const resumeButton = screen.getByTestId("offboard-employee-archived");
     expect(resumeButton.getAttribute("title")).toBe("Start / Resume Offboarding Checklist");
