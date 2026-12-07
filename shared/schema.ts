@@ -61,6 +61,7 @@ export const employeeAccessRights = pgTable("employee_access_rights", {
   nextReviewAt: date("next_review_at"),
   lastCertifiedAt: timestamp("last_certified_at"),
   lastCertifiedByUserId: varchar("last_certified_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  reviewDueReason: text("review_due_reason"),
   revokedAt: timestamp("revoked_at"),
   revocationReason: text("revocation_reason"),
   createdAt: timestamp("created_at").notNull().default(sql`now()`),
@@ -1584,6 +1585,7 @@ export const cmdbApplications = pgTable("cmdb_applications", {
   businessOwner: varchar("business_owner").references(() => employees.id, { onDelete: "set null" }),
   technicalOwner: varchar("technical_owner").references(() => employees.id, { onDelete: "set null" }),
   additionalTechnicalOwnerIds: jsonb("additional_technical_owner_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  backupReviewerEmployeeIds: jsonb("backup_reviewer_employee_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
   accessReviewCadence: text("access_review_cadence").notNull().default("quarterly"),
   hostingType: text("hosting_type").notNull(),
   applicationUrl: text("application_url"),
@@ -1630,6 +1632,7 @@ export const servers = pgTable("servers", {
   rto: text("rto"),
   rpo: text("rpo"),
   additionalTechnicalOwnerIds: jsonb("additional_technical_owner_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  backupReviewerEmployeeIds: jsonb("backup_reviewer_employee_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
   accessReviewCadence: text("access_review_cadence").notNull().default("quarterly"),
   createdAt: timestamp("created_at").notNull().default(sql`now()`),
   updatedAt: timestamp("updated_at").notNull().default(sql`now()`),
@@ -2481,15 +2484,17 @@ export const insertCmdbApplicationSchema = createInsertSchema(cmdbApplications, 
   rto: z.string().trim().max(120).nullable().optional(),
   rpo: z.string().trim().max(120).nullable().optional(),
   additionalTechnicalOwnerIds: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
+  backupReviewerEmployeeIds: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
   accessReviewCadence: z.enum(["quarterly", "semi_annual", "annual", "manual"]).default("quarterly"),
   status: z.enum(["active", "inactive", "retired"]),
 }).omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertCmdbApplication = z.infer<typeof insertCmdbApplicationSchema>;
 export const updateCmdbApplicationSchema = insertCmdbApplicationSchema
-  .omit({ additionalTechnicalOwnerIds: true, accessReviewCadence: true })
+  .omit({ additionalTechnicalOwnerIds: true, backupReviewerEmployeeIds: true, accessReviewCadence: true })
   .partial()
   .extend({
     additionalTechnicalOwnerIds: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+    backupReviewerEmployeeIds: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
     accessReviewCadence: z.enum(["quarterly", "semi_annual", "annual", "manual"]).optional(),
   });
 export const insertServerSchema = createInsertSchema(servers, {
@@ -2522,6 +2527,7 @@ export const insertServerSchema = createInsertSchema(servers, {
   rto: z.string().trim().max(120).nullable().optional(),
   rpo: z.string().trim().max(120).nullable().optional(),
   additionalTechnicalOwnerIds: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
+  backupReviewerEmployeeIds: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
   accessReviewCadence: z.enum(["quarterly", "semi_annual", "annual", "manual"]).default("quarterly"),
 }).omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertServer = z.infer<typeof insertServerSchema>;

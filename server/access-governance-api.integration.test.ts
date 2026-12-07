@@ -12,7 +12,11 @@ import {
   employeeAccessGovernanceEvents,
   employeeAccessRights,
   employeeAccessSodRules,
+  employeeOffboardingCases,
   employees,
+  permissions as permissionTable,
+  rolePermissions,
+  roles,
   servers,
   systemSettings,
   userRoles,
@@ -483,9 +487,9 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     expect(certified.response.status, JSON.stringify(certified.data)).toBe(200);
     const certifiedList = await request(auditorId, "/api/access-governance");
     const certifiedRecord = certifiedList.data.records.find((record: any) => record.id === rightId);
-    expect(certifiedRecord).toMatchObject({ lastCertifiedBy: auditorId });
+    expect(certifiedRecord).toMatchObject({ lastCertifiedByUserId: auditorId });
     expect(certifiedRecord.lastCertifiedAt).toBeTruthy();
-    expect(certifiedRecord.lastCertifiedRole).toBe("Access Reviewer");
+    expect(certifiedRecord.lastCertifiedRole).toBe("Delegated Reviewer");
     expect(certifiedRecord.lastCertificationReason).toBe("Reviewed the access evidence");
     expect(certifiedRecord.nextReviewAt).toBe(nextAccessReviewDate("annual", new Date(certifiedRecord.lastCertifiedAt)));
     const ownerlessApplication = await request(adminId, `/api/applications/${applicationId}`, "PUT", {
@@ -498,15 +502,31 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       reason: "Administrator reviewed this ownerless grant.",
     }, "access_governance_view", "admin");
     expect(adminCertified.response.status, JSON.stringify(adminCertified.data)).toBe(200);
+    for (const reason of ["Q3 owner review completed.", "Q4 owner review completed."]) {
+      const repeatedCertification = await request(adminId, `/api/access-governance/${rightId}/certify`, "POST", {
+        reason,
+      }, "access_governance_view", "admin");
+      expect(repeatedCertification.response.status, JSON.stringify(repeatedCertification.data)).toBe(200);
+    }
     const reviewView = await request(auditorId, "/api/access-governance?reviewView=true");
     expect(reviewView.data.records.every((record: any) => record.status === "active")).toBe(true);
     const adminReviewRecord = reviewView.data.records.find((record: any) => record.id === rightId);
     expect(adminReviewRecord).toMatchObject({
       systemOwner: null,
       lastCertifiedRole: "System Administrator",
-      lastCertificationReason: "Administrator reviewed this ownerless grant.",
+      lastCertificationReason: "Q4 owner review completed.",
       reviewCadence: "annual",
+      certificationCount: 4,
+      lastCertifiedByUserId: adminId,
     });
+    expect(adminReviewRecord.certificationTrail).toHaveLength(4);
+    expect(adminReviewRecord.certificationTrail.map((entry: any) => entry.reason)).toEqual([
+      "Reviewed the access evidence",
+      "Administrator reviewed this ownerless grant.",
+      "Q3 owner review completed.",
+      "Q4 owner review completed.",
+    ]);
+    expect(adminReviewRecord.certificationTrail.every((entry: any) => entry.certifierName && entry.certifierUserId && entry.certifierRole && entry.certifiedAt && entry.nextReviewAt)).toBe(true);
     const deniedCertification = await request(readOnlyId, `/api/access-governance/${rightId}/certify`, "POST", { reason: "A read-only user cannot certify" });
     expect(deniedCertification.response.status).toBe(403);
     const deniedApproval = await request(provisionerId, `/api/access-governance/${rightId}/approve`, "POST", { reason: "An agent cannot approve" });
@@ -520,6 +540,134 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       .set({ reason: "attempted rewrite" })
       .where(eq(employeeAccessGovernanceEvents.id, events[0].id)))
       .rejects.toMatchObject({ cause: expect.objectContaining({ message: expect.stringMatching(/append-only/i) }) });
+    await db.update(cmdbApplications).set({
+      businessOwner: employeeId,
+      technicalOwner: ownerEmployeeId,
+      additionalTechnicalOwnerIds: [employeeId],
+      backupReviewerEmployeeIds: [],
+    }).where(eq(cmdbApplications.id, applicationId));
+  });
+
+  it("bulk-certifies and revokes eligible grants, flags movers, and resolves fresh delegated reviewers", async () => {
+    const [lockedEmployee] = await db.insert(employees).values({
+      firstName: "Mover",
+      lastName: "Employee",
+      position: "Analyst",
+      department: `${prefix}-old-department`,
+      status: "active",
+    }).returning();
+    const [secondEmployee] = await db.insert(employees).values({
+      firstName: "Bulk",
+      lastName: "Recipient",
+      position: "Engineer",
+      department: `${prefix}-engineering`,
+      status: "active",
+    }).returning();
+    const [bulkApplication] = await db.insert(cmdbApplications).values({
+      name: `${prefix} bulk application`,
+      category: "business",
+      hostingType: "saas",
+      criticalityRating: "P2",
+      businessOwner: lockedEmployee.id,
+      technicalOwner: ownerEmployeeId,
+      accessReviewCadence: "annual",
+    }).returning();
+    const makeGrant = (employee: string, applicationName: string, status = "active") => ({
+      employeeId: employee,
+      applicationName,
+      privilegeLevel: "standard_user",
+      businessJustification: "Integration test access grant",
+      grantDate: "2026-12-01",
+      status,
+      grantType: "permanent",
+      catalogSource: "application",
+      catalogItemId: bulkApplication.id,
+    });
+    const [lockedGrant, eligibleGrant, pendingGrant] = await db.insert(employeeAccessRights).values([
+      makeGrant(lockedEmployee.id, `${prefix} locked grant`),
+      makeGrant(secondEmployee.id, `${prefix} eligible grant`),
+      makeGrant(lockedEmployee.id, `${prefix} pending grant`, "pending_provisioning"),
+    ]).returning();
+    const [offboardingCase] = await db.insert(employeeOffboardingCases).values({
+      employeeId: lockedEmployee.id,
+      startedBy: adminId,
+      reason: "Verify bulk review lock behavior",
+    }).returning();
+
+    const bulkCertified = await request(adminId, "/api/access-grants/bulk-certify", "POST", {
+      accessRightIds: [lockedGrant.id, eligibleGrant.id, pendingGrant.id],
+      reason: "Quarterly bulk review completed",
+    }, "system_admin");
+    expect(bulkCertified.response.status, JSON.stringify(bulkCertified.data)).toBe(200);
+    expect(bulkCertified.data.completed).toEqual([eligibleGrant.id]);
+    expect(bulkCertified.data.skipped).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: lockedGrant.id, reason: "Employee offboarding is in progress" }),
+      expect.objectContaining({ id: pendingGrant.id, reason: "Grant is not active" }),
+    ]));
+    const bulkCertEvents = await db.select().from(employeeAccessGovernanceEvents)
+      .where(eq(employeeAccessGovernanceEvents.accessRightId, eligibleGrant.id));
+    expect(bulkCertEvents.filter(event => event.eventType === "Certified")).toHaveLength(1);
+
+    const bulkRevoked = await request(adminId, "/api/access-grants/bulk-revoke", "POST", {
+      accessRightIds: [eligibleGrant.id, pendingGrant.id],
+      reason: "Bulk revocation test",
+    }, "system_admin");
+    expect(bulkRevoked.response.status, JSON.stringify(bulkRevoked.data)).toBe(200);
+    expect(bulkRevoked.data.completed).toEqual([eligibleGrant.id]);
+    expect(bulkRevoked.data.skipped).toEqual([expect.objectContaining({ id: pendingGrant.id, reason: "Grant is not active" })]);
+    await db.update(employeeOffboardingCases).set({ status: "completed", completedAt: new Date(), completedBy: adminId })
+      .where(eq(employeeOffboardingCases.id, offboardingCase.id));
+
+    const moved = await request(adminId, `/api/employees/${lockedEmployee.id}`, "PUT", {
+      department: `${prefix}-new-department`,
+      position: "Senior Analyst",
+    }, "system_admin");
+    expect(moved.response.status, JSON.stringify(moved.data)).toBe(200);
+    expect(moved.data.accessReview).toMatchObject({
+      flaggedGrantCount: 1,
+      reason: "role_or_department_changed",
+      changedFields: ["department", "position"],
+    });
+    const reviewRecords = await request(auditorId, "/api/access-governance?reviewView=true");
+    const moverGrant = reviewRecords.data.records.find((record: any) => record.id === lockedGrant.id);
+    expect(moverGrant).toMatchObject({ status: "active", reviewDue: true, reviewDueReason: "role_or_department_changed" });
+
+    await db.update(cmdbApplications).set({
+      businessOwner: employeeId,
+      technicalOwner: null,
+      additionalTechnicalOwnerIds: [],
+      backupReviewerEmployeeIds: [ownerEmployeeId],
+    }).where(eq(cmdbApplications.id, bulkApplication.id));
+    const reviewerUserId = randomUUID();
+    const [reviewerRole] = await db.insert(roles).values({
+      name: `${prefix}-delegated-reviewer`,
+      description: "Integration-only delegated reviewer",
+    }).returning();
+    const [viewPermission] = await db.select().from(permissionTable).where(eq(permissionTable.name, "access_governance_view"));
+    await db.insert(rolePermissions).values({ roleId: reviewerRole.id, permissionId: viewPermission.id });
+    await db.insert(users).values({
+      id: reviewerUserId,
+      username: `${prefix}-delegated-reviewer`,
+      email: `${prefix}-delegated-reviewer@example.test`,
+      password: "not-a-login-credential",
+      firstName: "Fresh",
+      lastName: "Reviewer",
+      employeeId: ownerEmployeeId,
+    });
+    await db.insert(userRoles).values({ userId: reviewerUserId, roleId: reviewerRole.id });
+    const freshOwnerCertification = await request(reviewerUserId, `/api/access-governance/${lockedGrant.id}/certify`, "POST", {
+      reason: "Delegated reviewer confirmed continuing need",
+    }, "access_governance_view");
+    expect(freshOwnerCertification.response.status, JSON.stringify(freshOwnerCertification.data)).toBe(200);
+    const refreshedGrant = await request(auditorId, "/api/access-governance?reviewView=true");
+    expect(refreshedGrant.data.records.find((record: any) => record.id === lockedGrant.id)).toMatchObject({
+      reviewDue: false,
+      reviewDueReason: null,
+      lastCertifiedRole: "Delegated Reviewer",
+    });
+    const delegatedEvents = await db.select().from(employeeAccessGovernanceEvents)
+      .where(eq(employeeAccessGovernanceEvents.accessRightId, lockedGrant.id));
+    expect(delegatedEvents.find(event => event.eventType === "Certified")?.payload.certifierEmployeeId).toBe(ownerEmployeeId);
   });
 
   it("allows a requester or approver to fulfill only when policy permits and audits the exception", async () => {

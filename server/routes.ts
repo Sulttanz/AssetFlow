@@ -4747,10 +4747,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     acknowledgeDependencyImpact: z.boolean().optional(),
   });
   const updateServerRequestSchema = serverRequestSchema
-    .omit({ additionalTechnicalOwnerIds: true, accessReviewCadence: true })
+    .omit({ additionalTechnicalOwnerIds: true, backupReviewerEmployeeIds: true, accessReviewCadence: true })
     .partial()
     .extend({
       additionalTechnicalOwnerIds: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+      backupReviewerEmployeeIds: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
       accessReviewCadence: z.enum(["quarterly", "semi_annual", "annual", "manual"]).optional(),
     });
   const serverUnavailableStatuses = new Set(["maintenance", "offline", "degraded"]);
@@ -4904,6 +4905,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
     return uniqueIds;
   };
+  const validateBackupReviewerIds = async (executor: any, ids: string[] | null | undefined) => {
+    const uniqueIds = Array.from(new Set(ids ?? []));
+    if (!uniqueIds.length) return uniqueIds;
+    const [employeeMatches, userMatches] = await Promise.all([
+      executor.select({ id: employees.id }).from(employees).where(inArray(employees.id, uniqueIds)),
+      executor.select({ id: users.id }).from(users).where(inArray(users.id, uniqueIds)),
+    ]);
+    const validIds = new Set([...employeeMatches, ...userMatches].map((row: { id: string }) => row.id));
+    if (validIds.size !== uniqueIds.length) {
+      throw Object.assign(new Error("One or more backup reviewers no longer exist"), { status: 400 });
+    }
+    return uniqueIds;
+  };
   const readEmployeeNames = async (executor: any, ids: string[]) => {
     const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
     if (!uniqueIds.length) return new Map<string, string>();
@@ -4917,41 +4931,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
     if (!includeEmployeeNames) return rows.map(row => ({
       ...row,
       additionalTechnicalOwnerIds: Array.isArray(row.additionalTechnicalOwnerIds) ? row.additionalTechnicalOwnerIds : [],
+      backupReviewerEmployeeIds: Array.isArray(row.backupReviewerEmployeeIds) ? row.backupReviewerEmployeeIds : [],
       additionalTechnicalOwnerNames: [],
       technicalOwnerNames: [],
     }));
     const names = await readEmployeeNames(executor, rows.flatMap(row => [
       row.technicalOwner,
       ...(Array.isArray(row.additionalTechnicalOwnerIds) ? row.additionalTechnicalOwnerIds : []),
+      ...(Array.isArray(row.backupReviewerEmployeeIds) ? row.backupReviewerEmployeeIds : []),
     ]).filter((id): id is string => typeof id === "string"));
     return rows.map(row => {
       const additionalIds: string[] = Array.isArray(row.additionalTechnicalOwnerIds)
         ? Array.from(new Set(row.additionalTechnicalOwnerIds.filter((id: unknown): id is string => typeof id === "string")))
+        : [];
+      const backupReviewerIds: string[] = Array.isArray(row.backupReviewerEmployeeIds)
+        ? Array.from(new Set(row.backupReviewerEmployeeIds.filter((id: unknown): id is string => typeof id === "string")))
         : [];
       const additionalTechnicalOwnerNames = additionalIds.map((id: string) => names.get(id)).filter((name): name is string => Boolean(name));
       const technicalOwnerNames = Array.from(new Set([
         ...(row.technicalOwnerName ? [row.technicalOwnerName] : []),
         ...additionalTechnicalOwnerNames,
       ]));
-      return { ...row, additionalTechnicalOwnerIds: additionalIds, additionalTechnicalOwnerNames, technicalOwnerNames };
+      return { ...row, additionalTechnicalOwnerIds: additionalIds, backupReviewerEmployeeIds: backupReviewerIds, additionalTechnicalOwnerNames, technicalOwnerNames };
     });
   };
   const expandServerOwnerNames = async (executor: any, rows: any[], includeEmployeeNames = true) => {
     if (!includeEmployeeNames) return rows.map(row => ({
       ...row,
       additionalTechnicalOwnerIds: Array.isArray(row.additionalTechnicalOwnerIds) ? row.additionalTechnicalOwnerIds : [],
+      backupReviewerEmployeeIds: Array.isArray(row.backupReviewerEmployeeIds) ? row.backupReviewerEmployeeIds : [],
       additionalTechnicalOwnerNames: [],
     }));
     const names = await readEmployeeNames(executor, rows.flatMap(row =>
-      Array.isArray(row.additionalTechnicalOwnerIds) ? row.additionalTechnicalOwnerIds : [],
+      [
+        ...(Array.isArray(row.additionalTechnicalOwnerIds) ? row.additionalTechnicalOwnerIds : []),
+        ...(Array.isArray(row.backupReviewerEmployeeIds) ? row.backupReviewerEmployeeIds : []),
+      ],
     ).filter((id): id is string => typeof id === "string"));
     return rows.map(row => {
       const additionalIds: string[] = Array.isArray(row.additionalTechnicalOwnerIds)
         ? Array.from(new Set(row.additionalTechnicalOwnerIds.filter((id: unknown): id is string => typeof id === "string")))
         : [];
+      const backupReviewerIds: string[] = Array.isArray(row.backupReviewerEmployeeIds)
+        ? Array.from(new Set(row.backupReviewerEmployeeIds.filter((id: unknown): id is string => typeof id === "string")))
+        : [];
       return {
         ...row,
         additionalTechnicalOwnerIds: additionalIds,
+        backupReviewerEmployeeIds: backupReviewerIds,
         additionalTechnicalOwnerNames: additionalIds.map((id: string) => names.get(id)).filter((name: string | undefined): name is string => Boolean(name)),
       };
     });
@@ -5006,6 +5033,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           technicalOwner: cmdbApplications.technicalOwner,
           technicalOwnerName: employeeDirectoryEnabled ? sql<string | null>`(SELECT concat_ws(' ', first_name, last_name) FROM employees WHERE id = ${cmdbApplications.technicalOwner})` : sql<string | null>`NULL`,
           additionalTechnicalOwnerIds: cmdbApplications.additionalTechnicalOwnerIds,
+          backupReviewerEmployeeIds: cmdbApplications.backupReviewerEmployeeIds,
           accessReviewCadence: cmdbApplications.accessReviewCadence,
           hostingType: cmdbApplications.hostingType,
           applicationUrl: cmdbApplications.applicationUrl,
@@ -5037,6 +5065,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       input.additionalTechnicalOwnerIds = (await validateTechnicalOwnerIds(db, input.additionalTechnicalOwnerIds))
         .filter(id => id !== input.technicalOwner);
+      input.backupReviewerEmployeeIds = await validateBackupReviewerIds(db, input.backupReviewerEmployeeIds);
       const [row] = await db.insert(cmdbApplications).values(input).returning();
       await logAudit(req.user?.id, "CREATE", "cmdb_applications", row.id, row.name, null, row, req);
       res.status(201).json(row);
@@ -5058,6 +5087,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (input.additionalTechnicalOwnerIds !== undefined) {
         input.additionalTechnicalOwnerIds = (await validateTechnicalOwnerIds(db, input.additionalTechnicalOwnerIds))
           .filter(id => id !== (input.technicalOwner ?? previous.technicalOwner));
+      }
+      if (input.backupReviewerEmployeeIds !== undefined) {
+        input.backupReviewerEmployeeIds = await validateBackupReviewerIds(db, input.backupReviewerEmployeeIds);
       }
       const [row] = await db.update(cmdbApplications).set({ ...input, updatedAt: new Date() })
         .where(eq(cmdbApplications.id, req.params.id)).returning();
@@ -5084,6 +5116,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         technicalOwner: cmdbApplications.technicalOwner,
         technicalOwnerName: employeeDirectoryEnabled ? sql<string | null>`(SELECT concat_ws(' ', first_name, last_name) FROM employees WHERE id = ${cmdbApplications.technicalOwner})` : sql<string | null>`NULL`,
         additionalTechnicalOwnerIds: cmdbApplications.additionalTechnicalOwnerIds,
+        backupReviewerEmployeeIds: cmdbApplications.backupReviewerEmployeeIds,
         accessReviewCadence: cmdbApplications.accessReviewCadence,
         hostingType: cmdbApplications.hostingType,
         applicationUrl: cmdbApplications.applicationUrl,
@@ -5232,6 +5265,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const applicationIds = applicationIdsInput ?? [];
       const portServices = portServicesInput ?? [];
       input.additionalTechnicalOwnerIds = await validateTechnicalOwnerIds(db, input.additionalTechnicalOwnerIds);
+      input.backupReviewerEmployeeIds = await validateBackupReviewerIds(db, input.backupReviewerEmployeeIds);
       if (!(await hasActiveDropdownValue("os_platform", input.osPlatform))) {
         return res.status(400).json({ message: "Select an active OS platform from System Dropdowns" });
       }
@@ -5297,6 +5331,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       } = parsed.data;
       if (input.additionalTechnicalOwnerIds !== undefined) {
         input.additionalTechnicalOwnerIds = await validateTechnicalOwnerIds(db, input.additionalTechnicalOwnerIds);
+      }
+      if (input.backupReviewerEmployeeIds !== undefined) {
+        input.backupReviewerEmployeeIds = await validateBackupReviewerIds(db, input.backupReviewerEmployeeIds);
       }
       if (input.osPlatform && !(await hasActiveDropdownValue("os_platform", input.osPlatform))) {
         return res.status(400).json({ message: "Select an active OS platform from System Dropdowns" });
@@ -6106,6 +6143,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         businessOwner: cmdbApplications.businessOwner,
         technicalOwner: cmdbApplications.technicalOwner,
         additionalTechnicalOwnerIds: cmdbApplications.additionalTechnicalOwnerIds,
+      backupReviewerEmployeeIds: cmdbApplications.backupReviewerEmployeeIds,
         accessReviewCadence: cmdbApplications.accessReviewCadence,
       }).from(cmdbApplications),
       executor.select({
@@ -6114,6 +6152,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         status: servers.status,
         environment: servers.environment,
         additionalTechnicalOwnerIds: servers.additionalTechnicalOwnerIds,
+      backupReviewerEmployeeIds: servers.backupReviewerEmployeeIds,
         accessReviewCadence: servers.accessReviewCadence,
       }).from(servers),
     ]);
@@ -6124,6 +6163,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const relatedOwnerIds = Array.from(new Set([
       ...applicationRows.flatMap((row: any) => [row.businessOwner, row.technicalOwner]),
       ...additionalOwnerIds,
+      ...applicationRows.flatMap((row: any) => Array.isArray(row.backupReviewerEmployeeIds) ? row.backupReviewerEmployeeIds : []),
+      ...serverRows.flatMap((row: any) => Array.isArray(row.backupReviewerEmployeeIds) ? row.backupReviewerEmployeeIds : []),
     ].filter((id): id is string => typeof id === "string" && Boolean(id))));
     const ownerRows = relatedOwnerIds.length ? await executor.select({
       id: employees.id,
@@ -6140,6 +6181,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       criticalSystem: boolean;
       ownerName: string | null;
       ownerEmployeeIds: string[];
+      businessOwnerEmployeeIds: string[];
+      technicalOwnerEmployeeIds: string[];
+      backupReviewerEmployeeIds: string[];
       reviewCadence: AccessReviewCadence;
     }> = [];
     const seen = new Set<string>();
@@ -6161,7 +6205,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         application.businessOwner,
         application.technicalOwner,
         ...technicalOwners,
+        ...(Array.isArray(application.backupReviewerEmployeeIds) ? application.backupReviewerEmployeeIds : []),
       ].filter((id): id is string => typeof id === "string" && Boolean(id))));
+      const businessOwnerEmployeeIds = application.businessOwner ? [application.businessOwner] : [];
+      const technicalOwnerEmployeeIds = Array.from(new Set([
+        ...(application.technicalOwner ? [application.technicalOwner] : []),
+        ...technicalOwners,
+      ]));
+      const backupReviewerEmployeeIds = Array.isArray(application.backupReviewerEmployeeIds)
+        ? application.backupReviewerEmployeeIds.filter((id: unknown): id is string => typeof id === "string" && Boolean(id))
+        : [];
       add({
         id: application.id,
         name,
@@ -6171,6 +6224,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         criticalSystem: ["p1", "critical"].includes(normalized(application.criticalityRating)),
         ownerName: ownerEmployeeIds.map(id => ownerNames.get(id)).filter((owner): owner is string => Boolean(owner)).join(" · ") || null,
         ownerEmployeeIds,
+        businessOwnerEmployeeIds,
+        technicalOwnerEmployeeIds,
+        backupReviewerEmployeeIds,
         reviewCadence: (application.accessReviewCadence || DEFAULT_ACCESS_REVIEW_CADENCE) as AccessReviewCadence,
       });
     }
@@ -6178,9 +6234,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     for (const server of serverRows) {
       if (["offline", "inactive", "disabled", "retired", "disposed", "decommissioned", "removed"].includes(normalized(server.status))) continue;
       const hostname = String(server.hostname ?? "").trim();
-      const ownerEmployeeIds: string[] = Array.isArray(server.additionalTechnicalOwnerIds)
+      const technicalOwnerEmployeeIds: string[] = Array.isArray(server.additionalTechnicalOwnerIds)
         ? Array.from(new Set<string>(server.additionalTechnicalOwnerIds.filter((id: unknown): id is string => typeof id === "string" && Boolean(id))))
         : [];
+      const backupReviewerEmployeeIds: string[] = Array.isArray(server.backupReviewerEmployeeIds)
+        ? Array.from(new Set<string>(server.backupReviewerEmployeeIds.filter((id: unknown): id is string => typeof id === "string" && Boolean(id))))
+        : [];
+      const ownerEmployeeIds = Array.from(new Set([...technicalOwnerEmployeeIds, ...backupReviewerEmployeeIds]));
       add({
         id: server.id,
         name: hostname,
@@ -6190,6 +6250,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         criticalSystem: normalized(server.environment) === "production",
         ownerName: ownerEmployeeIds.map(id => ownerNames.get(id)).filter((owner): owner is string => Boolean(owner)).join(" · ") || null,
         ownerEmployeeIds,
+        businessOwnerEmployeeIds: [],
+        technicalOwnerEmployeeIds,
+        backupReviewerEmployeeIds,
         reviewCadence: (server.accessReviewCadence || DEFAULT_ACCESS_REVIEW_CADENCE) as AccessReviewCadence,
       });
     }
@@ -6942,6 +7005,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         page: z.coerce.number().int().min(1).default(1),
         pageSize: z.enum(["20", "50"]).default("20").transform(Number),
         reviewView: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+        reviewDueOnly: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
         employeeId: z.string().trim().min(1).optional(),
         accessType: z.enum(ACCESS_TYPES).optional(),
         department: z.string().trim().min(1).max(200).optional(),
@@ -7031,6 +7095,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const conditions = [...commonConditions];
       if (filters.reviewView) {
         conditions.push(eq(employeeAccessRights.status, "active"));
+        if (filters.reviewDueOnly) {
+          conditions.push(or(
+            and(isNotNull(employeeAccessRights.nextReviewAt), lte(employeeAccessRights.nextReviewAt, today)),
+            isNotNull(employeeAccessRights.reviewDueReason),
+          )!);
+        }
       } else if (filters.status === "revoked" || filters.status === "expired_overdue" || filters.status === "expiry_review" || filters.status === "rejected" ||
         filters.status === "pending_approval" || filters.status === "pending_provisioning") {
         if (filters.status === "expired_overdue" || filters.status === "expiry_review") {
@@ -7054,7 +7124,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       } else if (filters.status === "review_due") {
         conditions.push(and(
           eq(employeeAccessRights.status, "active"),
-          sql`${employeeAccessRights.nextReviewAt} IS NOT NULL AND ${employeeAccessRights.nextReviewAt} <= ${today}::date`,
+          or(
+            sql`${employeeAccessRights.nextReviewAt} IS NOT NULL AND ${employeeAccessRights.nextReviewAt} <= ${today}::date`,
+            isNotNull(employeeAccessRights.reviewDueReason),
+          )!,
         ));
       }
       const where = conditions.length ? and(...conditions) : undefined;
@@ -7064,7 +7137,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         expired: sql<number>`count(*) FILTER (WHERE ${employeeAccessRights.status} = 'expired' OR (${employeeAccessRights.status} = 'active' AND ${employeeAccessRights.expiresAt} IS NOT NULL AND ${employeeAccessRights.expiresAt} <= ${today}::date))::int`,
         pendingApproval: sql<number>`count(*) FILTER (WHERE ${employeeAccessRights.status} = 'pending_approval')::int`,
         pendingProvisioning: sql<number>`count(*) FILTER (WHERE ${employeeAccessRights.status} = 'pending_provisioning')::int`,
-        reviewDue: sql<number>`count(*) FILTER (WHERE ${employeeAccessRights.status} = 'active' AND ${employeeAccessRights.nextReviewAt} IS NOT NULL AND ${employeeAccessRights.nextReviewAt} <= ${today}::date)::int`,
+        reviewDue: sql<number>`count(*) FILTER (WHERE ${employeeAccessRights.status} = 'active' AND ((${employeeAccessRights.nextReviewAt} IS NOT NULL AND ${employeeAccessRights.nextReviewAt} <= ${today}::date) OR ${employeeAccessRights.reviewDueReason} IS NOT NULL))::int`,
       }).from(employeeAccessRights).innerJoin(employees, eq(employees.id, employeeAccessRights.employeeId)).where(summaryWhere);
       const [{ total = 0 } = {}] = await db.select({
         total: sql<number>`count(*)::int`,
@@ -7130,11 +7203,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
           LIMIT 1
         ), '[]'::jsonb)`,
         nextReviewAt: employeeAccessRights.nextReviewAt,
+        reviewDueReason: employeeAccessRights.reviewDueReason,
         lastCertifiedAt: employeeAccessRights.lastCertifiedAt,
         lastCertifiedByUserId: employeeAccessRights.lastCertifiedByUserId,
         lastCertifiedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS certify_event WHERE certify_event.access_right_id = ${employeeAccessRights.id} AND certify_event.event_type = 'Certified' ORDER BY certify_event.occurred_at DESC LIMIT 1)`,
         lastCertifiedRole: sql<string | null>`(SELECT payload ->> 'certifierRole' FROM employee_access_governance_events AS certify_event WHERE certify_event.access_right_id = ${employeeAccessRights.id} AND certify_event.event_type = 'Certified' ORDER BY certify_event.occurred_at DESC LIMIT 1)`,
         lastCertificationReason: sql<string | null>`(SELECT reason FROM employee_access_governance_events AS certify_event WHERE certify_event.access_right_id = ${employeeAccessRights.id} AND certify_event.event_type = 'Certified' ORDER BY certify_event.occurred_at DESC LIMIT 1)`,
+        certificationCount: sql<number>`(SELECT count(*)::int FROM employee_access_governance_events AS certify_event WHERE certify_event.access_right_id = ${employeeAccessRights.id} AND certify_event.event_type = 'Certified')`,
+        certificationTrail: sql<Array<{
+          certifierName: string;
+          certifierUserId: string | null;
+          certifierRole: string | null;
+          certifiedAt: string;
+          reason: string;
+          nextReviewAt: string | null;
+        }>>`COALESCE((
+          SELECT json_agg(json_build_object(
+            'certifierName', certify_event.actor_snapshot,
+            'certifierUserId', certify_event.actor_user_id,
+            'certifierRole', certify_event.payload ->> 'certifierRole',
+            'certifiedAt', certify_event.occurred_at,
+            'reason', certify_event.reason,
+            'nextReviewAt', certify_event.payload ->> 'nextReviewAt'
+          ) ORDER BY certify_event.occurred_at ASC)
+          FROM employee_access_governance_events AS certify_event
+          WHERE certify_event.access_right_id = ${employeeAccessRights.id} AND certify_event.event_type = 'Certified'
+        ), '[]'::json)`,
         revocationReason: employeeAccessRights.revocationReason,
         revokedAt: employeeAccessRights.revokedAt,
         revokedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS revoke_event WHERE revoke_event.access_right_id = ${employeeAccessRights.id} AND revoke_event.event_type = 'Revoked' ORDER BY revoke_event.occurred_at DESC LIMIT 1)`,
@@ -7174,7 +7268,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             systemOwnerEmployeeIds: target?.ownerEmployeeIds ?? [],
             reviewCadence,
             nextReviewAt,
-            reviewDue: record.status === "active" && Boolean(nextReviewAt && nextReviewAt <= today),
+            reviewDue: record.status === "active" && Boolean(record.reviewDueReason || (nextReviewAt && nextReviewAt <= today)),
           };
         }),
         total,
@@ -7354,72 +7448,231 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  const resolveFreshCertifier = async (sessionActor: any) => {
+    const actorId = typeof sessionActor?.id === "string" ? sessionActor.id : "";
+    if (!actorId) throw Object.assign(new Error("Authentication required"), { status: 401 });
+    const [freshUser] = await db.select({
+      id: users.id,
+      username: users.username,
+      email: users.email,
+      firstName: users.firstName,
+      lastName: users.lastName,
+      employeeId: users.employeeId,
+      isActive: users.isActive,
+    }).from(users).where(eq(users.id, actorId)).limit(1);
+    if (!freshUser || freshUser.isActive === false) {
+      throw Object.assign(new Error("Your account is no longer active"), { status: 401 });
+    }
+    const [linkedEmployee, freshRoles, freshPermissions] = await Promise.all([
+      freshUser.employeeId
+        ? db.select({
+          id: employees.id,
+          email: employees.email,
+          firstName: employees.firstName,
+          lastName: employees.lastName,
+        }).from(employees).where(eq(employees.id, freshUser.employeeId)).limit(1).then(rows => rows[0])
+        : Promise.resolve(undefined),
+      storage.getUserRoles(actorId),
+      storage.getUserPermissions(actorId),
+    ]);
+    return {
+      ...freshUser,
+      linkedEmployee,
+      permissions: freshPermissions,
+      roleNames: freshRoles.map(role => role.name),
+      emailAliases: [freshUser.email, linkedEmployee?.email].filter((value): value is string => Boolean(value)),
+      nameAliases: [
+        [freshUser.firstName, freshUser.lastName].filter(Boolean).join(" ").trim(),
+        [linkedEmployee?.firstName, linkedEmployee?.lastName].filter(Boolean).join(" ").trim(),
+      ].filter(Boolean),
+    };
+  };
+
+  const certifyAccessGrant = async (
+    tx: any,
+    current: typeof employeeAccessRights.$inferSelect,
+    actor: Awaited<ReturnType<typeof resolveFreshCertifier>>,
+    reason: string,
+    catalogSnapshot?: Awaited<ReturnType<typeof getAccessSystemCatalog>>,
+  ) => {
+    if (current.status !== "active") throw Object.assign(new Error("Only active grants can be certified"), { status: 409 });
+    if (actor.employeeId && actor.employeeId === current.employeeId) {
+      throw Object.assign(new Error("Employees cannot certify their own access grants"), { status: 409 });
+    }
+    const target = (catalogSnapshot ?? await getAccessSystemCatalog(tx)).find(item =>
+      item.source === current.catalogSource && item.id === current.catalogItemId,
+    );
+    const roleGroups = [
+      { ids: target?.businessOwnerEmployeeIds ?? [], label: "Business Owner" },
+      { ids: target?.technicalOwnerEmployeeIds ?? [], label: "Technical Owner" },
+      { ids: target?.backupReviewerEmployeeIds ?? [], label: "Delegated Reviewer" },
+    ];
+    const ownerIds = Array.from(new Set(roleGroups.flatMap(group => group.ids)));
+    const ownerPeople = ownerIds.length ? await tx.select({
+      id: employees.id,
+      email: employees.email,
+      firstName: employees.firstName,
+      lastName: employees.lastName,
+    }).from(employees).where(inArray(employees.id, ownerIds)) : [];
+    const normalized = (value: unknown) => normalizeLookupKey(String(value ?? "")).replace(/[^a-z0-9\u00c0-\uffff]/gi, "");
+    const actorEmails = actor.emailAliases.map(normalized).filter(Boolean);
+    const actorNames = actor.nameAliases.map(normalized).filter(Boolean);
+    const matchingOwnerIds = new Set<string>();
+    if (actor.employeeId) matchingOwnerIds.add(actor.employeeId);
+    for (const person of ownerPeople) {
+      const personName = normalized(`${person.firstName} ${person.lastName}`);
+      if (actorEmails.includes(normalized(person.email)) || actorNames.includes(personName)) {
+        matchingOwnerIds.add(person.id);
+      }
+    }
+    if (roleGroups.some(group => group.ids.includes(actor.id))) matchingOwnerIds.add(actor.id);
+    const ownerRole = roleGroups.find(group => group.ids.some(id => matchingOwnerIds.has(id)))?.label;
+    const hasAdministratorRole = actor.roleNames.some(role => getStandardRoleKey(role) === "system_admin");
+    const isAdministrator = hasAdministratorRole || actor.permissions.includes("system_admin");
+    const hasCertifierPermission = actor.permissions.includes("access_review_certify") || isAdministrator;
+    if (!hasCertifierPermission && !ownerRole) {
+      throw Object.assign(new Error("Only a system owner or authorized reviewer can certify this grant"), { status: 403 });
+    }
+    const certifiedAt = new Date();
+    const reviewCadence = target?.reviewCadence ?? DEFAULT_ACCESS_REVIEW_CADENCE;
+    const nextReviewAt = nextAccessReviewDate(reviewCadence, certifiedAt);
+    const certifierRole = isAdministrator
+      ? "System Administrator"
+      : ownerRole ?? "Delegated Reviewer";
+    const [updated] = await tx.update(employeeAccessRights).set({
+      lastCertifiedAt: certifiedAt,
+      lastCertifiedByUserId: actor.id,
+      nextReviewAt,
+      reviewDueReason: null,
+      updatedAt: certifiedAt,
+    }).where(eq(employeeAccessRights.id, current.id)).returning();
+    await appendEmployeeAccessGovernanceEvent(tx, {
+      accessRightId: updated.id,
+      employeeId: updated.employeeId,
+      eventType: "Certified",
+      actorUserId: actor.id,
+      actorSnapshot: actor.username || actor.email || actor.id,
+      reason,
+      payload: {
+        certifierUserId: actor.id,
+        certifierRole,
+        certifierEmployeeId: actor.employeeId,
+        nextReviewAt: updated.nextReviewAt,
+        reviewCadence,
+      },
+    });
+    return updated;
+  };
+
   app.post("/api/access-governance/:rightId/certify", requireAuth, requireModule("asset_management"), requireAnyPermission("access_review_certify", "access_governance_view", "system_admin"), async (req, res) => {
     try {
       const { reason } = accessGovernanceReasonSchema.parse(req.body);
-      const actor = req.user as any;
+      const actor = await resolveFreshCertifier(req.user);
       const result = await db.transaction(async tx => {
         const [current] = await tx.select().from(employeeAccessRights)
           .where(eq(employeeAccessRights.id, req.params.rightId)).for("update");
         if (!current) throw Object.assign(new Error("Access grant not found"), { status: 404 });
-        if (current.status !== "active") throw Object.assign(new Error("Only active grants can be certified"), { status: 409 });
-        if (actor?.employeeId && actor.employeeId === current.employeeId) {
-          throw Object.assign(new Error("Employees cannot certify their own access grants"), { status: 409 });
-        }
-        const actorRoleNames = [
-          ...(Array.isArray(actor?.roles)
-            ? actor.roles.map((role: any) => typeof role === "string" ? role : role?.name)
-            : []),
-          ...(typeof actor?.role === "string" ? [actor.role] : []),
-        ].filter((role: unknown): role is string => typeof role === "string" && Boolean(role.trim()));
-        const hasAdministratorRole = actorRoleNames.some(role => getStandardRoleKey(role) === "system_admin");
-        const hasCertifierPermission = Array.isArray(actor?.permissions) &&
-          actor.permissions.includes("access_review_certify") ||
-          (Array.isArray(actor?.permissions) && actor.permissions.includes("system_admin")) ||
-          hasAdministratorRole;
-        const target = (await getAccessSystemCatalog(tx)).find(item =>
-          item.source === current.catalogSource && item.id === current.catalogItemId,
-        );
-        const isSystemOwner = Boolean(actor?.employeeId && target?.ownerEmployeeIds.includes(actor.employeeId));
-        if (!hasCertifierPermission && !isSystemOwner) {
-          throw Object.assign(new Error("Only a system owner or authorized reviewer can certify this grant"), { status: 403 });
-        }
-        const certifiedAt = new Date();
-        const reviewCadence = target?.reviewCadence ?? DEFAULT_ACCESS_REVIEW_CADENCE;
-        const nextReviewAt = nextAccessReviewDate(reviewCadence, certifiedAt);
-        const actorRoleLabels = Array.from(new Set(actorRoleNames.map(getRoleDisplayName)));
-        const certifierRole = actorRoleLabels.length
-          ? actorRoleLabels.join(", ")
-          : Array.isArray(actor?.permissions) && actor.permissions.includes("system_admin")
-            ? "System Administrator"
-            : hasCertifierPermission ? "Access Reviewer" : "System Owner";
-        const [updated] = await tx.update(employeeAccessRights).set({
-          lastCertifiedAt: certifiedAt,
-          lastCertifiedByUserId: actor?.id ?? null,
-          nextReviewAt,
-          updatedAt: certifiedAt,
-        }).where(eq(employeeAccessRights.id, current.id)).returning();
-        await appendEmployeeAccessGovernanceEvent(tx, {
-          accessRightId: updated.id,
-          employeeId: updated.employeeId,
-          eventType: "Certified",
-          actorUserId: actor?.id,
-          actorSnapshot: actor?.username ?? actor?.email ?? actor?.id ?? "User",
-          reason,
-          payload: {
-            nextReviewAt: updated.nextReviewAt,
-            reviewCadence,
-            certifierRole,
-            certifierEmployeeId: actor?.employeeId ?? null,
-          },
-        });
-        return updated;
+        return certifyAccessGrant(tx, current, actor, reason);
       });
       res.json(result);
     } catch (error: any) {
       if (error instanceof z.ZodError) return res.status(400).json({ message: "Enter the review certification reason", errors: error.issues });
       if (error?.status) return res.status(error.status).json({ message: error.message });
       respondWithApiError(res, error, "Failed to certify access review");
+    }
+  });
+
+  const bulkAccessActionSchema = z.object({
+    accessRightIds: z.array(z.string().uuid()).min(1).max(200).refine(ids => new Set(ids).size === ids.length, "Grant IDs must be unique."),
+    reason: z.string().trim().min(3).max(4000),
+  });
+  const runBulkAccessAction = async (
+    req: any,
+    action: "certify" | "revoke",
+  ) => {
+    const { accessRightIds, reason } = bulkAccessActionSchema.parse(req.body);
+    const actor = await resolveFreshCertifier(req.user);
+    return db.transaction(async tx => {
+      const catalogSnapshot = action === "certify" ? await getAccessSystemCatalog(tx) : undefined;
+      const rows = await tx.select().from(employeeAccessRights)
+        .where(inArray(employeeAccessRights.id, accessRightIds))
+        .orderBy(employeeAccessRights.id)
+        .for("update");
+      const foundIds = new Set(rows.map(row => row.id));
+      const skipped: Array<{ id: string; reason: string }> = accessRightIds
+        .filter(id => !foundIds.has(id))
+        .map(id => ({ id, reason: "Grant not found" }));
+      const offboardingRows = rows.length ? await tx.select({
+        employeeId: employeeOffboardingCases.employeeId,
+      }).from(employeeOffboardingCases).where(and(
+        inArray(employeeOffboardingCases.employeeId, rows.map(row => row.employeeId)),
+        eq(employeeOffboardingCases.status, "in_progress"),
+      )) : [];
+      const lockedEmployees = new Set(offboardingRows.map(row => row.employeeId));
+      const eligible = rows.filter(row => {
+        if (row.status !== "active") {
+          skipped.push({ id: row.id, reason: "Grant is not active" });
+          return false;
+        }
+        if (lockedEmployees.has(row.employeeId)) {
+          skipped.push({ id: row.id, reason: "Employee offboarding is in progress" });
+          return false;
+        }
+        return true;
+      });
+      const completed: string[] = [];
+      for (const current of eligible) {
+        if (action === "certify") {
+          try {
+            await certifyAccessGrant(tx, current, actor, reason, catalogSnapshot);
+          } catch (error: any) {
+            if (error?.status === 403 || error?.status === 409) {
+              skipped.push({ id: current.id, reason: error.message });
+              continue;
+            }
+            throw error;
+          }
+        } else {
+          const now = new Date();
+          const [revoked] = await tx.update(employeeAccessRights).set({
+            status: "revoked",
+            revokedAt: now,
+            revocationReason: reason,
+            updatedAt: now,
+          }).where(eq(employeeAccessRights.id, current.id)).returning();
+          await appendEmployeeAccessGovernanceEvent(tx, {
+            accessRightId: revoked.id,
+            employeeId: revoked.employeeId,
+            eventType: "Revoked",
+            actorUserId: actor.id,
+            actorSnapshot: actor.username || actor.email || actor.id,
+            reason,
+            payload: { previousStatus: current.status, status: revoked.status, bulkAction: true },
+          });
+        }
+        completed.push(current.id);
+      }
+      return { action, completed, skipped };
+    });
+  };
+
+  app.post("/api/access-grants/bulk-certify", requireAuth, requireModule("asset_management"), requireAnyPermission("access_review_certify", "access_governance_view", "system_admin"), async (req, res) => {
+    try {
+      res.json(await runBulkAccessAction(req, "certify"));
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Enter a reason and select valid grants", errors: error.issues });
+      if (error?.status) return res.status(error.status).json({ message: error.message });
+      respondWithApiError(res, error, "Failed to certify selected access grants");
+    }
+  });
+
+  app.post("/api/access-grants/bulk-revoke", requireAuth, requireModule("asset_management"), requireAnyPermission("access_request_revoke", "system_admin"), async (req, res) => {
+    try {
+      res.json(await runBulkAccessAction(req, "revoke"));
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Enter a reason and select valid grants", errors: error.issues });
+      if (error?.status) return res.status(error.status).json({ message: error.message });
+      respondWithApiError(res, error, "Failed to revoke selected access grants");
     }
   });
 
@@ -7587,18 +7840,47 @@ export async function registerRoutes(app: Express): Promise<Server> {
         reactivatedAt: true,
       }).parse(req.body);
       
-      // Get old employee for audit log
-      const oldEmployee = await storage.getEmployee(req.params.id);
-      
-      const employee = await storage.updateEmployee(req.params.id, validatedData);
-      if (!employee) {
+      const updateResult = await db.transaction(async tx => {
+        const [oldEmployee] = await tx.select().from(employees)
+          .where(eq(employees.id, req.params.id)).for("update");
+        if (!oldEmployee) return null;
+        const departmentChanged = validatedData.department !== undefined && validatedData.department !== oldEmployee.department ||
+          validatedData.departmentId !== undefined && validatedData.departmentId !== oldEmployee.departmentId;
+        const positionChanged = validatedData.position !== undefined && validatedData.position !== oldEmployee.position;
+        const [employee] = await tx.update(employees).set(validatedData)
+          .where(eq(employees.id, req.params.id)).returning();
+        let flaggedGrantCount = 0;
+        if (departmentChanged || positionChanged) {
+          const flagged = await tx.update(employeeAccessRights).set({
+            reviewDueReason: "role_or_department_changed",
+            updatedAt: new Date(),
+          }).where(and(
+            eq(employeeAccessRights.employeeId, employee.id),
+            eq(employeeAccessRights.status, "active"),
+          )).returning({ id: employeeAccessRights.id });
+          flaggedGrantCount = flagged.length;
+        }
+        return { employee, oldEmployee, flaggedGrantCount, departmentChanged, positionChanged };
+      });
+      if (!updateResult) {
         return res.status(404).json({ message: "Employee not found" });
       }
+      const { employee, oldEmployee, flaggedGrantCount, departmentChanged, positionChanged } = updateResult;
       
       // Log audit
       await logAudit(req.user?.id, 'UPDATE', 'employees', employee.id.toString(), `${employee.firstName} ${employee.lastName}`, oldEmployee, employee, req);
       
-      res.json(employee);
+      res.json({
+        ...employee,
+        accessReview: flaggedGrantCount ? {
+          flaggedGrantCount,
+          reason: "role_or_department_changed",
+          changedFields: [
+            ...(departmentChanged ? ["department"] : []),
+            ...(positionChanged ? ["position"] : []),
+          ],
+        } : null,
+      });
     } catch (error) {
       return respondWithApiError(res, error, "Update employee");
     }

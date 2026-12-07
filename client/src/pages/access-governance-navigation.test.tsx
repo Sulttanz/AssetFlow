@@ -10,7 +10,7 @@ vi.mock("@/hooks/use-auth", () => ({
     user: {
       id: "requester-id",
       employeeId: "employee-1",
-      permissions: ["access_governance_view", "access_request_approve", "access_request_create", "access_sod_rule_manage"],
+      permissions: ["access_governance_view", "access_request_approve", "access_request_create", "access_sod_rule_manage", "access_review_certify", "access_request_revoke"],
     },
   }),
 }));
@@ -85,6 +85,73 @@ it("switches directly between Access Matrix and Access Review", async () => {
   client.clear();
 });
 
+it("filters due reviews and bulk-selects grants for certification", async () => {
+  window.history.replaceState({}, "", "/access-governance");
+  const requested: Array<{ url: string; method: string }> = [];
+  const records = ["grant-one", "grant-two"].map((id, index) => ({
+    id,
+    employeeId: `employee-${index + 1}`,
+    applicationName: `Review target ${index + 1}`,
+    accessType: "application",
+    catalogSource: "application",
+    catalogItemId: `application-${index + 1}`,
+    privilegeLevel: "standard_user",
+    accountUsername: null,
+    businessJustification: "Annual access review",
+    grantDate: "2026-01-01",
+    expiresAt: null,
+    status: "active",
+    grantType: "permanent",
+    expiryState: "active",
+    criticalSystem: false,
+    systemOwner: null,
+    systemOwnerEmployeeIds: [],
+    reviewCadence: "annual",
+    reviewDue: true,
+    reviewDueReason: index === 0 ? "role_or_department_changed" : null,
+    nextReviewAt: "2026-01-01",
+    certificationCount: 0,
+    certificationTrail: [],
+    sodConflicts: [],
+    employee: { id: `employee-${index + 1}`, firstName: "Review", lastName: `Employee ${index + 1}`, status: "active" },
+  }));
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    requested.push({ url, method });
+    if (method === "POST" && url.includes("/api/access-grants/bulk-certify")) {
+      return new Response(JSON.stringify({ action: "certify", completed: ["grant-one", "grant-two"], skipped: [] }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (url.startsWith("/api/access-governance?")) {
+      return new Response(JSON.stringify({
+        records, total: 2, page: 1, pageSize: 20,
+        expirySummary: { expiring: 0, expired: 0, pendingApproval: 0, pendingProvisioning: 0, reviewDue: 2 },
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: Infinity, queryFn: async () => [] } } });
+  render(<QueryClientProvider client={client}><AccessGovernance /></QueryClientProvider>);
+
+  await userEvent.click(await screen.findByRole("button", { name: "Access Review" }));
+  const dueToggle = await screen.findByRole("button", { name: "Due / Overdue only" });
+  await userEvent.click(dueToggle);
+  await waitFor(() => expect(requested.some(item => item.url.includes("reviewDueOnly=true"))).toBe(true));
+  expect(screen.getByText("Role or department changed")).toBeTruthy();
+
+  await userEvent.click(screen.getByRole("checkbox", { name: "Select all visible" }));
+  expect(await screen.findByText("2 selected grants")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Certify Selected (2)" }));
+  fireEvent.change(screen.getByLabelText("Certification reason"), { target: { value: "Reviewed with business owners" } });
+  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Certify Selected" }));
+  await waitFor(() => expect(requested.some(item => item.method === "POST" && item.url.includes("/api/access-grants/bulk-certify"))).toBe(true));
+  expect(await screen.findByText("Bulk action results")).toBeTruthy();
+  expect(screen.getByText("All selected grants were processed.")).toBeTruthy();
+  client.clear();
+});
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -117,6 +184,15 @@ it("exports every matching row exactly once when started from the second display
        reviewCadence: "semi_annual",
        lastCertifiedRole: "System Administrator",
        lastCertificationReason: "Annual owner review completed",
+        certificationCount: 4,
+        certificationTrail: [{
+          certifierName: "Quarterly Reviewer",
+          certifierUserId: "reviewer-1",
+          certifierRole: "Business Owner",
+          certifiedAt: "2026-04-01T10:00:00.000Z",
+          reason: "Certified Q2 access",
+          nextReviewAt: "2026-07-01",
+        }],
       revokedBy: "IT Provisioner", revokedAt: "2026-02-02T09:00:00.000Z",
       revocationReason: "Employee offboarding completed",
       selfFulfilledByPolicy: true,
@@ -166,6 +242,10 @@ it("exports every matching row exactly once when started from the second display
   expect(csv).toContain("\"Review cadence\"");
   expect(csv).toContain("\"Last certifier role\"");
   expect(csv).toContain("\"Last certification reason\"");
+  expect(csv).toContain("\"Certification count\"");
+  expect(csv).toContain("\"Certification trail\"");
+  expect(csv).toContain("\"4\"");
+  expect(csv).toContain("Certified Q2 access");
   expect(csv).toContain("System Administrator");
   expect(csv).toContain("Annual owner review completed");
   expect(csv).toContain("\"Provisioned by\"");
@@ -182,7 +262,7 @@ it("exports every matching row exactly once when started from the second display
   client.clear();
 });
 
-it("shows and prints self-fulfillment policy evidence in grant history", async () => {
+it("shows and prints self-fulfillment and certification history", async () => {
   const record = {
     id: "self-fulfilled-grant",
     employeeId: "employee-1",
@@ -238,10 +318,18 @@ it("shows and prints self-fulfillment policy evidence in grant history", async (
     payload: { selfFulfilledByPolicy: true, fulfillmentPolicyFlag: "self_fulfilled_by_policy" },
     occurredAt: "2026-01-01T12:00:00.000Z",
   };
+  const certificationEvent = {
+    id: "certification-event",
+    eventType: "Certified",
+    actorSnapshot: "Amina Business Owner",
+    reason: "Quarterly certification retained",
+    payload: { certifierRole: "Business Owner", nextReviewAt: "2026-04-01" },
+    occurredAt: "2026-03-01T12:00:00.000Z",
+  };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     return new Response(JSON.stringify(url.includes("/events")
-      ? [event]
+      ? [certificationEvent, event]
       : {
         records: [record],
         total: 1,
@@ -270,6 +358,9 @@ it("shows and prints self-fulfillment policy evidence in grant history", async (
   await userEvent.click(await screen.findByRole("button", { name: "View lifecycle audit history" }));
   const historyDialog = await screen.findByRole("dialog");
   expect(within(historyDialog).getByText("Self-fulfilled by policy")).toBeTruthy();
+  expect(within(historyDialog).getByText("Certifications recorded: 1")).toBeTruthy();
+  expect(within(historyDialog).getByText("Quarterly certification retained")).toBeTruthy();
+  expect(within(historyDialog).getByText("Next review: 01-04-2026")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Print" }));
   expect(print).toHaveBeenCalledOnce();
   await userEvent.click(screen.getByRole("button", { name: "Export history CSV" }));
@@ -281,6 +372,9 @@ it("shows and prints self-fulfillment policy evidence in grant history", async (
     reader.readAsText(historyExport!);
   });
   expect(historyCsv).toContain("Self-fulfilled by policy");
+  expect(historyCsv).toContain("\"1\"");
+  expect(historyCsv).toContain("Quarterly certification retained");
+  expect(historyCsv).toContain("01-04-2026");
   client.clear();
 });
 

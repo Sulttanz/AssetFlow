@@ -52,6 +52,7 @@ type ServerRecord = {
   rpo: string | null;
   additionalTechnicalOwnerIds: string[];
   additionalTechnicalOwnerNames: string[];
+  backupReviewerEmployeeIds: string[];
   accessReviewCadence: "quarterly" | "semi_annual" | "annual" | "manual";
   status: "online" | "maintenance" | "offline" | "degraded";
   hostedApplications?: { id: string; name: string }[];
@@ -124,6 +125,7 @@ const emptyForm: ServerFormData = {
   rto: "",
   rpo: "",
   additionalTechnicalOwnerIds: [],
+  backupReviewerEmployeeIds: [],
   accessReviewCadence: "quarterly",
   portServices: [],
   statusChangeReason: "",
@@ -330,6 +332,7 @@ export default function Servers() {
       rto: record.rto ?? "",
       rpo: record.rpo ?? "",
       additionalTechnicalOwnerIds: record.additionalTechnicalOwnerIds ?? [],
+      backupReviewerEmployeeIds: record.backupReviewerEmployeeIds ?? [],
       accessReviewCadence: record.accessReviewCadence ?? "quarterly",
       portServices: [],
       statusChangeReason: "",
@@ -347,6 +350,7 @@ export default function Servers() {
   );
   const visibleTechnicalOwners = employees.filter(employee => employee.status !== "disabled" &&
     `${employee.firstName} ${employee.lastName} ${employee.employeeId ?? ""}`.toLocaleLowerCase().includes(ownerSearch.trim().toLocaleLowerCase()));
+  const visibleBackupReviewers = visibleTechnicalOwners;
   const employeeName = (id: string) => {
     const employee = employees.find(option => option.id === id);
     return employee ? `${employee.firstName} ${employee.lastName}` : id;
@@ -514,6 +518,26 @@ export default function Servers() {
                       <SelectItem value="annual">{t("Annual")}</SelectItem><SelectItem value="manual">{t("Manual / On-Demand")}</SelectItem>
                     </SelectContent>
                   </Select>
+                </div>
+                <div className="space-y-2 sm:col-span-2">
+                  <Label>{t("Backup / Delegated Reviewers")}</Label>
+                  <Input aria-label={t("Search backup reviewers")} value={ownerSearch} onChange={event => setOwnerSearch(event.target.value)} placeholder={t("Search employees…")} />
+                  {form.backupReviewerEmployeeIds.length > 0 && <div className="flex flex-wrap gap-1">
+                    {form.backupReviewerEmployeeIds.map(id => <Badge key={id} variant="secondary">{employeeName(id)}</Badge>)}
+                  </div>}
+                  <div className="max-h-36 overflow-y-auto rounded-md border p-2">
+                    {visibleBackupReviewers.map(employee => <label key={employee.id} className="flex min-h-9 items-center gap-2 px-1 text-sm">
+                      <input type="checkbox" checked={form.backupReviewerEmployeeIds.includes(employee.id)} onChange={event => setForm(current => ({
+                        ...current,
+                        backupReviewerEmployeeIds: event.target.checked
+                          ? Array.from(new Set([...current.backupReviewerEmployeeIds, employee.id]))
+                          : current.backupReviewerEmployeeIds.filter(id => id !== employee.id),
+                      }))} />
+                      <span>{employee.firstName} {employee.lastName}{employee.employeeId ? ` · ${employee.employeeId}` : ""}</span>
+                    </label>)}
+                    {visibleBackupReviewers.length === 0 && <p className="p-2 text-sm text-muted-foreground">{t("No employees match your search.")}</p>}
+                  </div>
+                  <p className="text-xs text-muted-foreground">{t("Backup reviewers can certify access when primary owners are unavailable.")}</p>
                 </div>
               </div>
               {form.status !== "online" && <div className="grid gap-4 rounded-md border border-amber-300 bg-amber-50/60 p-4 dark:bg-amber-950/20 sm:grid-cols-2">

@@ -34,6 +34,7 @@ type ApplicationRecord = {
   additionalTechnicalOwnerIds: string[];
   additionalTechnicalOwnerNames: string[];
   technicalOwnerNames: string[];
+  backupReviewerEmployeeIds: string[];
   accessReviewCadence: "quarterly" | "semi_annual" | "annual" | "manual";
   hostingType: "saas" | "on_prem" | "hybrid";
   applicationUrl: string | null;
@@ -84,6 +85,7 @@ const emptyForm: ApplicationFormData = {
   businessOwner: null,
   technicalOwner: null,
   additionalTechnicalOwnerIds: [],
+  backupReviewerEmployeeIds: [],
   accessReviewCadence: "quarterly",
   hostingType: "saas",
   applicationUrl: "",
@@ -174,6 +176,7 @@ export default function Applications() {
         businessOwner: form.businessOwner || null,
         technicalOwner: form.technicalOwner || null,
         additionalTechnicalOwnerIds: form.additionalTechnicalOwnerIds,
+        backupReviewerEmployeeIds: form.backupReviewerEmployeeIds,
       };
       if (editing) return apiRequest("PUT", `/api/applications/${editing.id}`, payload);
       return apiRequest("POST", "/api/applications", payload);
@@ -207,6 +210,7 @@ export default function Applications() {
       businessOwner: record.businessOwner,
       technicalOwner: record.technicalOwner,
       additionalTechnicalOwnerIds: record.additionalTechnicalOwnerIds ?? [],
+      backupReviewerEmployeeIds: record.backupReviewerEmployeeIds ?? [],
       accessReviewCadence: record.accessReviewCadence ?? "quarterly",
       hostingType: record.hostingType,
       applicationUrl: record.applicationUrl ?? "",
@@ -233,6 +237,8 @@ export default function Applications() {
     ...(form.technicalOwner ? [form.technicalOwner] : []),
     ...form.additionalTechnicalOwnerIds,
   ]));
+  const visibleBackupReviewers = employees.filter(employee => employee.status !== "disabled" &&
+    `${employee.firstName} ${employee.lastName} ${employee.employeeId ?? ""}`.toLocaleLowerCase().includes(ownerSearch.trim().toLocaleLowerCase()));
   const employeeName = (id: string) => {
     const employee = employees.find(option => option.id === id);
     return employee ? `${employee.firstName} ${employee.lastName}` : id;
@@ -343,6 +349,29 @@ export default function Applications() {
                   {visibleTechnicalOwners.length === 0 && <p className="p-2 text-sm text-muted-foreground">{t("No employees match your search.")}</p>}
                 </div>
                 <p className="text-xs text-muted-foreground">{t("The primary technical owner and additional technical owners share system hygiene and least-privilege reviews.")}</p>
+              </div>
+              <div className="space-y-2 sm:col-span-2">
+                <Label>{t("Backup / Delegated Reviewers")}</Label>
+                <Input aria-label={t("Search backup reviewers")} value={ownerSearch} onChange={event => setOwnerSearch(event.target.value)} placeholder={t("Search employees…")} />
+                {form.backupReviewerEmployeeIds.length > 0 && <div className="flex flex-wrap gap-1" aria-label={t("Selected backup reviewers")}>
+                  {form.backupReviewerEmployeeIds.map(id => <Badge key={id} variant="secondary">{employeeName(id)}</Badge>)}
+                </div>}
+                <div className="max-h-36 overflow-y-auto rounded-md border p-2">
+                  {visibleBackupReviewers.map(employee => {
+                    const selected = form.backupReviewerEmployeeIds.includes(employee.id);
+                    return <label key={employee.id} className="flex min-h-9 items-center gap-2 px-1 text-sm">
+                      <input type="checkbox" checked={selected} onChange={event => setForm(current => ({
+                        ...current,
+                        backupReviewerEmployeeIds: event.target.checked
+                          ? Array.from(new Set([...current.backupReviewerEmployeeIds, employee.id]))
+                          : current.backupReviewerEmployeeIds.filter(id => id !== employee.id),
+                      }))} />
+                      <span>{employee.firstName} {employee.lastName}{employee.employeeId ? ` · ${employee.employeeId}` : ""}</span>
+                    </label>;
+                  })}
+                  {visibleBackupReviewers.length === 0 && <p className="p-2 text-sm text-muted-foreground">{t("No employees match your search.")}</p>}
+                </div>
+                <p className="text-xs text-muted-foreground">{t("Backup reviewers can certify access when primary owners are unavailable.")}</p>
               </div>
               <div className="space-y-2">
                 <Label>{t("Access Review Cadence")}</Label>

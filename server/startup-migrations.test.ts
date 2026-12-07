@@ -279,6 +279,16 @@ describe("on-prem startup migrations", () => {
     expect(migration).not.toMatch(/^\s*(?:DROP|DELETE\s+FROM|TRUNCATE)\b/im);
   });
 
+  it("adds mover review flags and delegated reviewer fields without rewriting existing access data", async () => {
+    const filename = "20270119_access_review_certification_and_mover_flags.sql";
+    const migration = await readFile(`migrations/onprem/${filename}`, "utf8");
+    expect(() => assertAdditiveMigration(migration, filename)).not.toThrow();
+    expect(migration).toMatch(/employee_access_rights\s+ADD COLUMN IF NOT EXISTS review_due_reason text/i);
+    expect(migration).toMatch(/cmdb_applications\s+ADD COLUMN IF NOT EXISTS backup_reviewer_employee_ids jsonb NOT NULL DEFAULT '\[\]'::jsonb/i);
+    expect(migration).toMatch(/servers\s+ADD COLUMN IF NOT EXISTS backup_reviewer_employee_ids jsonb NOT NULL DEFAULT '\[\]'::jsonb/i);
+    expect(migration).not.toMatch(/^\s*(?:DROP|DELETE\s+FROM|TRUNCATE)\b/im);
+  });
+
   it("accepts the additive maintenance technician and vendor link migration", async () => {
     const migration = await readFile("migrations/onprem/20261220_maintenance_technician_vendor_links.sql", "utf8");
     expect(() => assertAdditiveMigration(migration, "20261220_maintenance_technician_vendor_links.sql")).not.toThrow();

@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -67,6 +68,16 @@ type AccessRecord = {
   systemOwnerEmployeeIds: string[];
   reviewCadence: AccessReviewCadence;
   reviewDue: boolean;
+  reviewDueReason: string | null;
+  certificationCount: number;
+  certificationTrail: Array<{
+    certifierName: string;
+    certifierUserId: string | null;
+    certifierRole: string | null;
+    certifiedAt: string;
+    reason: string;
+    nextReviewAt: string | null;
+  }>;
   nextReviewAt: string | null;
   lastCertifiedAt: string | null;
   ticketReference: string | null;
@@ -164,6 +175,11 @@ type StatusFilter =
 type ActionMode = "approve" | "reject" | "provision" | "revoke" | "certify" | "renew";
 type ActionState = { record: AccessRecord; mode: ActionMode } | null;
 type PageSize = 20 | 50;
+type BulkActionResult = {
+  action: string;
+  completed: string[];
+  skipped: Array<{ id: string; reason: string; label: string }>;
+};
 
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url, { credentials: "include" });
@@ -233,6 +249,11 @@ export default function AccessGovernance() {
     field: "accessGovernancePageSize",
   });
   const [page, setPage] = useState(1);
+  const [reviewDueOnly, setReviewDueOnly] = useState(false);
+  const [selectedGrantIds, setSelectedGrantIds] = useState<string[]>([]);
+  const [bulkDialogMode, setBulkDialogMode] = useState<"certify" | "revoke" | null>(null);
+  const [bulkReason, setBulkReason] = useState("");
+  const [bulkActionResult, setBulkActionResult] = useState<BulkActionResult | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [actionState, setActionState] = useState<ActionState>(null);
   const [actionReason, setActionReason] = useState("");
@@ -246,6 +267,7 @@ export default function AccessGovernance() {
   });
   const resetFilters = useCallback(() => {
     setPage(1);
+    setReviewDueOnly(false);
     const url = new URL(window.location.href);
     for (const key of [
       "employeeId", "target", "department", "privilegeTier", "grantType", "criticalSystem",
@@ -253,7 +275,7 @@ export default function AccessGovernance() {
     ]) url.searchParams.delete(key);
     navigate(`${url.pathname}${url.search}${url.hash}`);
   }, [navigate]);
-  const hasActiveFilters = employeeFilter !== "all" || systemFilter !== "all" ||
+  const hasActiveFilters = reviewDueOnly || employeeFilter !== "all" || systemFilter !== "all" ||
     departmentFilter !== "all" || privilegeFilter !== "all" || grantTypeFilter !== "all" ||
     criticalFilter !== "all" || statusFilter !== "all" || Boolean(expiryAfter || expiryBefore || search.trim());
   useEffect(() => {
@@ -293,7 +315,10 @@ export default function AccessGovernance() {
 
   const queryUrl = useMemo(() => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), status: statusFilter });
-    if (view === "reviews") params.set("reviewView", "true");
+    if (view === "reviews") {
+      params.set("reviewView", "true");
+      if (reviewDueOnly) params.set("reviewDueOnly", "true");
+    }
     if (search.trim()) params.set("search", search.trim());
     if (employeeFilter !== "all") params.set("employeeId", employeeFilter);
     if (selectedCatalog) {
@@ -307,7 +332,7 @@ export default function AccessGovernance() {
     if (expiryAfter) params.set("expiryAfter", expiryAfter);
     if (expiryBefore) params.set("expiryBefore", expiryBefore);
     return `/api/access-governance?${params.toString()}`;
-  }, [criticalFilter, departmentFilter, employeeFilter, expiryAfter, expiryBefore, grantTypeFilter, page, pageSize, privilegeFilter, search, selectedCatalog, statusFilter, view]);
+  }, [criticalFilter, departmentFilter, employeeFilter, expiryAfter, expiryBefore, grantTypeFilter, page, pageSize, privilegeFilter, reviewDueOnly, search, selectedCatalog, statusFilter, view]);
 
   const { data, isLoading, isError, error } = useQuery<AccessResponse>({
     queryKey: ["/api/access-governance", queryUrl],
@@ -318,11 +343,22 @@ export default function AccessGovernance() {
     queryFn: () => fetchJson<AccessEvent[]>(`/api/access-governance/${historyRecord!.id}/events`),
     enabled: Boolean(historyRecord),
   });
+  const chronologicalEvents = useMemo(
+    () => [...events].sort((left, right) => new Date(left.occurredAt).getTime() - new Date(right.occurredAt).getTime()),
+    [events],
+  );
+  const visibleReviewRecords = view === "reviews" ? (data?.records ?? []) : [];
+  const allVisibleSelected = visibleReviewRecords.length > 0 &&
+    visibleReviewRecords.every(record => selectedGrantIds.includes(record.id));
+  const canCertifySelected = canCertify || Boolean(userEmployeeId && visibleReviewRecords.some(record =>
+    selectedGrantIds.includes(record.id) && record.systemOwnerEmployeeIds?.includes(userEmployeeId),
+  ));
 
   useEffect(() => setPage(1), [
     employeeFilter, systemFilter, departmentFilter, privilegeFilter, grantTypeFilter,
     criticalFilter, statusFilter, expiryAfter, expiryBefore, search, pageSize,
   ]);
+  useEffect(() => setSelectedGrantIds([]), [queryUrl]);
 
   const invalidateGovernance = async (employeeId?: string) => {
     await Promise.all([
@@ -355,6 +391,42 @@ export default function AccessGovernance() {
     },
     onError: (mutationError: Error) => toast({
       title: t("Could not update access grant"),
+      description: mutationError.message,
+      variant: "destructive",
+    }),
+  });
+
+  const bulkActionMutation = useMutation({
+    mutationFn: async () => {
+      if (!bulkDialogMode) throw new Error("Select an access action.");
+      const response = await apiRequest("POST", `/api/access-grants/bulk-${bulkDialogMode}`, {
+        accessRightIds: selectedGrantIds,
+        reason: bulkReason.trim(),
+      });
+      return response.json() as Promise<{ action: string; completed: string[]; skipped: Array<{ id: string; reason: string }> }>;
+    },
+    onSuccess: async result => {
+      const skipped = result.skipped.map(item => {
+        const record = visibleReviewRecords.find(candidate => candidate.id === item.id);
+        return {
+          ...item,
+          label: record
+            ? `${record.employee.firstName} ${record.employee.lastName} · ${record.applicationName}`
+            : item.id,
+        };
+      });
+      setBulkActionResult({ action: result.action, completed: result.completed, skipped });
+      await invalidateGovernance();
+      setSelectedGrantIds([]);
+      setBulkDialogMode(null);
+      setBulkReason("");
+      toast({
+        title: t(result.action === "certify" ? "Bulk certification finished" : "Bulk revocation finished"),
+        description: `${t("Completed")}: ${result.completed.length} · ${t("Skipped")}: ${result.skipped.length}`,
+      });
+    },
+    onError: (mutationError: Error) => toast({
+      title: t("Could not update selected grants"),
       description: mutationError.message,
       variant: "destructive",
     }),
@@ -430,6 +502,7 @@ export default function AccessGovernance() {
         t("Provisioned at"), t("Provisioning evidence"), t("Review cadence"), t("Next review date"),
         t("Last certified by"), t("Last certified at"), t("Revoked by"), t("Revoked at"),
         t("Revocation reason"), t("Last certifier role"), t("Last certification reason"),
+        t("Certification count"), t("Certification trail"),
       ];
       const rows = allRecords.map(record => [
         `${record.employee.firstName} ${record.employee.lastName}`,
@@ -474,6 +547,10 @@ export default function AccessGovernance() {
         record.revocationReason ?? "",
         record.lastCertifiedRole ?? "",
         record.lastCertificationReason ?? "",
+        record.certificationCount ?? 0,
+        (record.certificationTrail ?? []).map(certification =>
+          `${certification.certifierName} (${certification.certifierRole ?? ""}) · ${eventTimestamp(certification.certifiedAt, language)} · ${certification.reason} · ${t("Next review")}: ${certification.nextReviewAt ? formatDateDisplay(certification.nextReviewAt) : ""}`,
+        ).join(" | "),
       ]);
       const csv = "\uFEFF" + [columns, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n");
       const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -493,9 +570,10 @@ export default function AccessGovernance() {
 
   const exportHistoryCsv = () => {
     if (!historyRecord) return;
-    const columns = [t("Event"), t("Target"), t("Employee"), t("Actor"), t("Actor role"), t("Timestamp"), t("Reason")];
-    columns.push(t("Fulfillment policy flag"));
-    const rows = events.map(event => [
+    const certifications = chronologicalEvents.filter(event => event.eventType === "Certified");
+    const columns = [t("Event"), t("Target"), t("Employee"), t("Actor"), t("Actor role"), t("Timestamp"), t("Reason"), t("Fulfillment policy flag")];
+    columns.push(t("Certification count"), t("Certification trail"));
+    const rows = chronologicalEvents.map(event => [
       t(event.eventType),
       historyRecord.applicationName,
       `${historyRecord.employee.firstName} ${historyRecord.employee.lastName}`,
@@ -506,6 +584,20 @@ export default function AccessGovernance() {
       event.payload?.fulfillmentPolicyFlag === "self_fulfilled_by_policy"
         ? t(ACCESS_SELF_FULFILLMENT_FLAG)
         : "",
+    ]);
+    rows.unshift([
+      t("Certification summary"),
+      historyRecord.applicationName,
+      `${historyRecord.employee.firstName} ${historyRecord.employee.lastName}`,
+      "",
+      "",
+      "",
+      "",
+      "",
+      String(certifications.length),
+      certifications.map(event =>
+        `${event.actorSnapshot} (${typeof event.payload?.certifierRole === "string" ? event.payload.certifierRole : ""}) · ${eventTimestamp(event.occurredAt, language)} · ${event.reason} · ${t("Next review")}: ${typeof event.payload?.nextReviewAt === "string" ? formatDateDisplay(event.payload.nextReviewAt) : ""}`,
+      ).join(" | "),
     ]);
     const csv = "\uFEFF" + [columns, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -553,6 +645,7 @@ export default function AccessGovernance() {
             {view === "matrix" && canManageRules && <Button variant="outline" onClick={() => setSodRuleDialogOpen(true)}>{t("Manage SoD rules")}</Button>}
             {view === "matrix" && <Button variant="outline" onClick={() => setView("reviews")}>{t("Access Review")}</Button>}
             {view === "reviews" && <Button variant="outline" onClick={() => setView("matrix")}>{t("Access matrix")}</Button>}
+            {view === "reviews" && <Button variant={reviewDueOnly ? "default" : "outline"} aria-pressed={reviewDueOnly} onClick={() => setReviewDueOnly(value => !value)}>{t("Due / Overdue only")}</Button>}
             {hasActiveFilters && <Button variant="outline" onClick={resetFilters}>{t("Reset filters")}</Button>}
             <Button variant="outline" onClick={exportCsv} disabled={isLoading || total === 0}><Download className="me-2 h-4 w-4" />{t("Export CSV")}</Button>
             <Button variant="outline" onClick={() => window.print()}><Printer className="me-2 h-4 w-4" />{t("Print")}</Button>
@@ -678,9 +771,29 @@ export default function AccessGovernance() {
             )}
 
             {view === "reviews" && (
+              <>
+              {selectedGrantIds.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 p-3">
+                  <span className="text-sm font-medium">{selectedGrantIds.length} {t("selected grants")}</span>
+                  <div className="flex flex-wrap gap-2">
+                    {canCertifySelected && <Button size="sm" onClick={() => { setBulkDialogMode("certify"); setBulkReason(""); }}>{t("Certify Selected")} ({selectedGrantIds.length})</Button>}
+                    {canRevoke && <Button size="sm" variant="destructive" onClick={() => { setBulkDialogMode("revoke"); setBulkReason(""); }}>{t("Revoke Selected")} ({selectedGrantIds.length})</Button>}
+                    <Button size="sm" variant="outline" onClick={() => setSelectedGrantIds([])}>{t("Clear selection")}</Button>
+                  </div>
+                </div>
+              )}
               <div className="overflow-x-auto rounded-md border">
                 <Table className="min-w-[1650px]">
                   <TableHeader><TableRow>
+                    <TableHead className="w-12">
+                      <Checkbox
+                        aria-label={t("Select all visible")}
+                        checked={allVisibleSelected}
+                        onCheckedChange={checked => setSelectedGrantIds(current => checked
+                          ? Array.from(new Set([...current, ...visibleReviewRecords.map(record => record.id)]))
+                          : current.filter(id => !visibleReviewRecords.some(record => record.id === id)))}
+                      />
+                    </TableHead>
                     <TableHead>{t("Employee")}</TableHead>
                     <TableHead>{t("Entitlement tier")}</TableHead>
                     <TableHead>{t("CMDB / Infrastructure target")}</TableHead>
@@ -697,9 +810,18 @@ export default function AccessGovernance() {
                   </TableRow></TableHeader>
                   <TableBody>
                     {isLoading ? (
-                      <TableRow><TableCell colSpan={13} className="py-10 text-center text-muted-foreground"><Loader2 className="me-2 inline h-4 w-4 animate-spin" />{t("Loading access records…")}</TableCell></TableRow>
+                      <TableRow><TableCell colSpan={14} className="py-10 text-center text-muted-foreground"><Loader2 className="me-2 inline h-4 w-4 animate-spin" />{t("Loading access records…")}</TableCell></TableRow>
                     ) : data?.records.length ? data.records.map(record => (
                       <TableRow key={record.id}>
+                        <TableCell>
+                          <Checkbox
+                            aria-label={`${t("Select grant for")} ${record.employee.firstName} ${record.employee.lastName} · ${record.applicationName}`}
+                            checked={selectedGrantIds.includes(record.id)}
+                            onCheckedChange={checked => setSelectedGrantIds(current => checked
+                              ? Array.from(new Set([...current, record.id]))
+                              : current.filter(id => id !== record.id))}
+                          />
+                        </TableCell>
                         <TableCell>
                           <div className="font-medium">{record.employee.firstName} {record.employee.lastName}</div>
                           <div className="text-xs text-muted-foreground">{record.employee.employeeId || record.employee.email || "—"}</div>
@@ -717,6 +839,7 @@ export default function AccessGovernance() {
                         <TableCell className="whitespace-nowrap">
                           {record.nextReviewAt ? formatDateDisplay(record.nextReviewAt) : t("Not scheduled")}
                           {record.reviewDue && <Badge variant="outline" className="ms-1 border-violet-400 text-violet-700">{t("Overdue")}</Badge>}
+                          {record.reviewDueReason && <Badge variant="outline" className="ms-1 border-amber-400 text-amber-800">{t("Role or department changed")}</Badge>}
                         </TableCell>
                         <TableCell>{record.lastCertifiedBy || "—"}</TableCell>
                         <TableCell>{record.lastCertifiedRole || "—"}</TableCell>
@@ -731,11 +854,12 @@ export default function AccessGovernance() {
                         </TableCell>
                       </TableRow>
                     )) : (
-                      <TableRow><TableCell colSpan={13} className="py-12 text-center text-muted-foreground">{t("No active access grants need review.")}</TableCell></TableRow>
+                      <TableRow><TableCell colSpan={14} className="py-12 text-center text-muted-foreground">{t("No active access grants need review.")}</TableCell></TableRow>
                     )}
                   </TableBody>
                 </Table>
               </div>
+              </>
             )}
             {view === "matrix" && <div className="overflow-x-auto rounded-md border">
               <Table className="min-w-[1580px]">
@@ -983,6 +1107,55 @@ export default function AccessGovernance() {
         </DialogContent>
       </Dialog>
 
+      <Dialog open={Boolean(bulkDialogMode)} onOpenChange={open => { if (!open) { setBulkDialogMode(null); setBulkReason(""); } }}>
+        <DialogContent dir={language === "ar" ? "rtl" : "ltr"}>
+          <DialogHeader>
+            <DialogTitle>{t(bulkDialogMode === "certify" ? "Certify selected access grants" : "Revoke selected access grants")}</DialogTitle>
+            <DialogDescription>{selectedGrantIds.length} {t("selected grants")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="bulk-access-reason">{t(bulkDialogMode === "certify" ? "Certification reason" : "Revocation reason")}</Label>
+            <Textarea id="bulk-access-reason" value={bulkReason} onChange={event => setBulkReason(event.target.value)} maxLength={4000} rows={4} required />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBulkDialogMode(null)}>{t("Cancel")}</Button>
+            <Button
+              variant={bulkDialogMode === "revoke" ? "destructive" : "default"}
+              disabled={!bulkDialogMode || selectedGrantIds.length === 0 || bulkReason.trim().length < 3 || bulkActionMutation.isPending}
+              onClick={() => bulkActionMutation.mutate()}
+            >
+              {bulkActionMutation.isPending ? t("Saving…") : t(bulkDialogMode === "certify" ? "Certify Selected" : "Revoke Selected")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(bulkActionResult)} onOpenChange={open => { if (!open) setBulkActionResult(null); }}>
+        <DialogContent dir={language === "ar" ? "rtl" : "ltr"}>
+          <DialogHeader>
+            <DialogTitle>{t("Bulk action results")}</DialogTitle>
+            <DialogDescription>
+              {t("Completed")}: {bulkActionResult?.completed.length ?? 0} · {t("Skipped")}: {bulkActionResult?.skipped.length ?? 0}
+            </DialogDescription>
+          </DialogHeader>
+          {bulkActionResult?.skipped.length ? (
+            <div className="max-h-72 space-y-2 overflow-y-auto rounded-md border p-3" aria-label={t("Skipped grants")}>
+              {bulkActionResult.skipped.map(item => (
+                <div key={item.id} className="text-sm">
+                  <span className="font-medium">{item.label}</span>
+                  <span className="block text-muted-foreground">{t(item.reason)}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t("All selected grants were processed.")}</p>
+          )}
+          <DialogFooter>
+            <Button onClick={() => setBulkActionResult(null)}>{t("Close")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={Boolean(historyRecord)} onOpenChange={open => { if (!open) setHistoryRecord(null); }}>
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" dir={language === "ar" ? "rtl" : "ltr"}>
           <DialogHeader>
@@ -990,7 +1163,12 @@ export default function AccessGovernance() {
             <DialogDescription>{historyRecord?.applicationName} · {historyRecord?.employee.firstName} {historyRecord?.employee.lastName}</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            {events.length === 0 ? <p className="text-sm text-muted-foreground">{t("No lifecycle events are recorded for this grant.")}</p> : events.map(event => (
+            {chronologicalEvents.filter(event => event.eventType === "Certified").length > 0 && (
+              <Badge variant="outline">
+                {t("Certifications recorded")}: {chronologicalEvents.filter(event => event.eventType === "Certified").length}
+              </Badge>
+            )}
+            {chronologicalEvents.length === 0 ? <p className="text-sm text-muted-foreground">{t("No lifecycle events are recorded for this grant.")}</p> : chronologicalEvents.map(event => (
               <div key={event.id} className="rounded-md border p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Badge variant="outline">{t(event.eventType)}</Badge>
@@ -1002,6 +1180,8 @@ export default function AccessGovernance() {
                 <div className="mt-2 text-sm font-medium">{event.actorSnapshot}</div>
                 {typeof event.payload?.certifierRole === "string" &&
                   <p className="mt-1 text-xs text-muted-foreground">{t("Certifier role")}: {event.payload.certifierRole}</p>}
+                {event.eventType === "Certified" && typeof event.payload?.nextReviewAt === "string" &&
+                  <p className="mt-1 text-xs text-muted-foreground">{t("Next review")}: {formatDateDisplay(event.payload.nextReviewAt)}</p>}
                 <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">{translateApprovalReason(event.reason, t)}</p>
               </div>
             ))}
