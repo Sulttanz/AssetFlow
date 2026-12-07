@@ -1582,6 +1582,8 @@ export const cmdbApplications = pgTable("cmdb_applications", {
   vendor: text("vendor"),
   businessOwner: varchar("business_owner").references(() => employees.id, { onDelete: "set null" }),
   technicalOwner: varchar("technical_owner").references(() => employees.id, { onDelete: "set null" }),
+  additionalTechnicalOwnerIds: jsonb("additional_technical_owner_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  accessReviewCadence: text("access_review_cadence").notNull().default("quarterly"),
   hostingType: text("hosting_type").notNull(),
   applicationUrl: text("application_url"),
   authenticationMethod: text("authentication_method"),
@@ -1626,6 +1628,8 @@ export const servers = pgTable("servers", {
   criticalityRationale: text("criticality_rationale"),
   rto: text("rto"),
   rpo: text("rpo"),
+  additionalTechnicalOwnerIds: jsonb("additional_technical_owner_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  accessReviewCadence: text("access_review_cadence").notNull().default("quarterly"),
   createdAt: timestamp("created_at").notNull().default(sql`now()`),
   updatedAt: timestamp("updated_at").notNull().default(sql`now()`),
 }, table => [
@@ -2475,9 +2479,18 @@ export const insertCmdbApplicationSchema = createInsertSchema(cmdbApplications, 
   criticalityRationale: z.string().trim().max(4000).nullable().optional(),
   rto: z.string().trim().max(120).nullable().optional(),
   rpo: z.string().trim().max(120).nullable().optional(),
+  additionalTechnicalOwnerIds: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
+  accessReviewCadence: z.enum(["quarterly", "semi_annual", "annual", "manual"]).default("quarterly"),
   status: z.enum(["active", "inactive", "retired"]),
 }).omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertCmdbApplication = z.infer<typeof insertCmdbApplicationSchema>;
+export const updateCmdbApplicationSchema = insertCmdbApplicationSchema
+  .omit({ additionalTechnicalOwnerIds: true, accessReviewCadence: true })
+  .partial()
+  .extend({
+    additionalTechnicalOwnerIds: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+    accessReviewCadence: z.enum(["quarterly", "semi_annual", "annual", "manual"]).optional(),
+  });
 export const insertServerSchema = createInsertSchema(servers, {
   hostname: z.string().trim().min(1).max(255),
   ipAddress: z.string().trim().max(100).nullable().optional(),
@@ -2507,6 +2520,8 @@ export const insertServerSchema = createInsertSchema(servers, {
   criticalityRationale: z.string().trim().max(4000).nullable().optional(),
   rto: z.string().trim().max(120).nullable().optional(),
   rpo: z.string().trim().max(120).nullable().optional(),
+  additionalTechnicalOwnerIds: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
+  accessReviewCadence: z.enum(["quarterly", "semi_annual", "annual", "manual"]).default("quarterly"),
 }).omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertServer = z.infer<typeof insertServerSchema>;
 export const insertServerPortServiceSchema = createInsertSchema(serverPortServices, {

@@ -27,6 +27,26 @@ export const ACCESS_GOVERNANCE_STATUSES = [
 
 export const ACCESS_GOVERNANCE_CATALOG_SOURCES = ["application", "server"] as const;
 
+export const ACCESS_REVIEW_CADENCES = ["quarterly", "semi_annual", "annual", "manual"] as const;
+export type AccessReviewCadence = typeof ACCESS_REVIEW_CADENCES[number];
+export const DEFAULT_ACCESS_REVIEW_CADENCE: AccessReviewCadence = "quarterly";
+
+/**
+ * Return the next calendar review date for a cadence. Manual reviews are
+ * intentionally unscheduled; quarterly is the compatibility default.
+ */
+export function nextAccessReviewDate(cadence: AccessReviewCadence, from: Date): string | null {
+  if (cadence === "manual") return null;
+  const months = cadence === "quarterly" ? 3 : cadence === "semi_annual" ? 6 : 12;
+  const next = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate()));
+  const day = next.getUTCDate();
+  next.setUTCDate(1);
+  next.setUTCMonth(next.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 0)).getUTCDate();
+  next.setUTCDate(Math.min(day, lastDay));
+  return next.toISOString().slice(0, 10);
+}
+
 const calendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a valid YYYY-MM-DD date");
 
 export const accessGovernanceRequestSchema = z.object({

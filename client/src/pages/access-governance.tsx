@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useUrlFilter } from "@/hooks/use-url-filter";
+import { useLocation } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download, History, Loader2, Printer, Search, ShieldOff } from "lucide-react";
 import { ACCESS_TYPE_LABELS, ACCESS_TYPES, type AccessType } from "@shared/access-governance";
@@ -11,6 +12,7 @@ import {
   ACCESS_SELF_APPROVAL_FLAG,
   ACCESS_SELF_FULFILLMENT_FLAG,
   type AccessSodRuleScope,
+  type AccessReviewCadence,
 } from "@shared/access-governance-workflow";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { formatDateDisplay } from "@/lib/date-utils";
@@ -63,6 +65,7 @@ type AccessRecord = {
   criticalSystem: boolean;
   systemOwner: string | null;
   systemOwnerEmployeeIds: string[];
+  reviewCadence: AccessReviewCadence;
   reviewDue: boolean;
   nextReviewAt: string | null;
   lastCertifiedAt: string | null;
@@ -91,6 +94,8 @@ type AccessRecord = {
   provisionedBy: string | null;
   provisioningEvidence: string | null;
   lastCertifiedBy: string | null;
+  lastCertifiedRole: string | null;
+  lastCertificationReason: string | null;
   revocationReason: string | null;
   revokedAt: string | null;
   revokedBy: string | null;
@@ -199,6 +204,7 @@ export default function AccessGovernance() {
   const { toast } = useToast();
   const { user } = useAuth();
   const { t, language } = useLanguage();
+  const [, navigate] = useLocation();
   const permissions = user?.permissions ?? [];
   const canRequest = permissions.includes("access_request_create") || permissions.includes("system_admin");
   const canApprove = permissions.includes("access_request_approve") || permissions.includes("system_admin");
@@ -221,6 +227,7 @@ export default function AccessGovernance() {
   const [expiryAfter, setExpiryAfter] = useUrlFilter<string>("expiryAfter", "");
   const [expiryBefore, setExpiryBefore] = useUrlFilter<string>("expiryBefore", "");
   const [search, setSearch] = useUrlFilter<string>("search", "");
+  const [view, setView] = useUrlFilter<"matrix" | "reviews">("view", "matrix", ["matrix", "reviews"]);
   const [pageSize, setPageSize] = useTablePageSizePreference({
     userId: user?.id,
     field: "accessGovernancePageSize",
@@ -237,6 +244,24 @@ export default function AccessGovernance() {
     scope: "global",
     description: "",
   });
+  const resetFilters = useCallback(() => {
+    setPage(1);
+    const url = new URL(window.location.href);
+    for (const key of [
+      "employeeId", "target", "department", "privilegeTier", "grantType", "criticalSystem",
+      "status", "expiryAfter", "expiryBefore", "search",
+    ]) url.searchParams.delete(key);
+    navigate(`${url.pathname}${url.search}${url.hash}`);
+  }, [navigate]);
+  const hasActiveFilters = employeeFilter !== "all" || systemFilter !== "all" ||
+    departmentFilter !== "all" || privilegeFilter !== "all" || grantTypeFilter !== "all" ||
+    criticalFilter !== "all" || statusFilter !== "all" || Boolean(expiryAfter || expiryBefore || search.trim());
+  useEffect(() => {
+    const handleReset = () => resetFilters();
+    window.addEventListener("assetflow:reset-access-governance-filters", handleReset);
+    return () => window.removeEventListener("assetflow:reset-access-governance-filters", handleReset);
+  }, [resetFilters]);
+  useEffect(() => setPage(1), [view]);
 
   const { data: employees = [], isLoading: employeesLoading } = useQuery<Employee[]>({ queryKey: ["/api/employees"] });
   const { data: catalog = [], isLoading: catalogLoading } = useQuery<AccessCatalogItem[]>({
@@ -268,6 +293,7 @@ export default function AccessGovernance() {
 
   const queryUrl = useMemo(() => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), status: statusFilter });
+    if (view === "reviews") params.set("reviewView", "true");
     if (search.trim()) params.set("search", search.trim());
     if (employeeFilter !== "all") params.set("employeeId", employeeFilter);
     if (selectedCatalog) {
@@ -281,7 +307,7 @@ export default function AccessGovernance() {
     if (expiryAfter) params.set("expiryAfter", expiryAfter);
     if (expiryBefore) params.set("expiryBefore", expiryBefore);
     return `/api/access-governance?${params.toString()}`;
-  }, [criticalFilter, departmentFilter, employeeFilter, expiryAfter, expiryBefore, grantTypeFilter, page, pageSize, privilegeFilter, search, selectedCatalog, statusFilter]);
+  }, [criticalFilter, departmentFilter, employeeFilter, expiryAfter, expiryBefore, grantTypeFilter, page, pageSize, privilegeFilter, search, selectedCatalog, statusFilter, view]);
 
   const { data, isLoading, isError, error } = useQuery<AccessResponse>({
     queryKey: ["/api/access-governance", queryUrl],
@@ -401,9 +427,9 @@ export default function AccessGovernance() {
         t("Approval policy flag"),
         t("Fulfillment policy flag"),
         t("Rejected by"), t("Rejected at"), t("Rejection reason"), t("Provisioned by"),
-        t("Provisioned at"), t("Provisioning evidence"), t("Next review date"),
+        t("Provisioned at"), t("Provisioning evidence"), t("Review cadence"), t("Next review date"),
         t("Last certified by"), t("Last certified at"), t("Revoked by"), t("Revoked at"),
-        t("Revocation reason"),
+        t("Revocation reason"), t("Last certifier role"), t("Last certification reason"),
       ];
       const rows = allRecords.map(record => [
         `${record.employee.firstName} ${record.employee.lastName}`,
@@ -439,12 +465,15 @@ export default function AccessGovernance() {
         record.provisionedBy ?? "",
         record.provisionedAt ? eventTimestamp(record.provisionedAt, language) : "",
         record.provisioningEvidence ?? "",
+        t(({ quarterly: "Quarterly", semi_annual: "Semi-Annual", annual: "Annual", manual: "Manual / On-Demand" } as const)[record.reviewCadence] ?? "Quarterly"),
         record.nextReviewAt ? formatDateDisplay(record.nextReviewAt) : "",
         record.lastCertifiedBy ?? "",
         record.lastCertifiedAt ? eventTimestamp(record.lastCertifiedAt, language) : "",
         record.revokedBy ?? "",
         record.revokedAt ? eventTimestamp(record.revokedAt, language) : "",
         record.revocationReason ?? "",
+        record.lastCertifiedRole ?? "",
+        record.lastCertificationReason ?? "",
       ]);
       const csv = "\uFEFF" + [columns, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n");
       const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -464,13 +493,14 @@ export default function AccessGovernance() {
 
   const exportHistoryCsv = () => {
     if (!historyRecord) return;
-    const columns = [t("Event"), t("Target"), t("Employee"), t("Actor"), t("Timestamp"), t("Reason")];
+    const columns = [t("Event"), t("Target"), t("Employee"), t("Actor"), t("Actor role"), t("Timestamp"), t("Reason")];
     columns.push(t("Fulfillment policy flag"));
     const rows = events.map(event => [
       t(event.eventType),
       historyRecord.applicationName,
       `${historyRecord.employee.firstName} ${historyRecord.employee.lastName}`,
       event.actorSnapshot,
+      typeof event.payload?.certifierRole === "string" ? event.payload.certifierRole : "",
       eventTimestamp(event.occurredAt, language),
       event.reason,
       event.payload?.fulfillmentPolicyFlag === "self_fulfilled_by_policy"
@@ -503,26 +533,32 @@ export default function AccessGovernance() {
   return (
     <div data-testid="access-governance-page" dir={language === "ar" ? "rtl" : "ltr"}>
       <Header
-        title={t("Access Governance")}
-        description={t("Govern CMDB and infrastructure access from request through periodic review and revocation.")}
+        title={view === "reviews" ? t("Access Review") : t("Access Governance")}
+        description={view === "reviews"
+          ? t("Review current access, cadence, due dates, and certification evidence.")
+          : t("Govern CMDB and infrastructure access from request through periodic review and revocation.")}
         showAddButton={false}
         showSearch={false}
       />
       <main className="space-y-5 p-4 md:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-semibold">{t("Access matrix and active grants")}</h2>
-            <p className="text-sm text-muted-foreground">{t("Requests stay inactive until they are approved and technical fulfillment is recorded.")}</p>
+            <h2 className="text-lg font-semibold">{view === "reviews" ? t("Current access review") : t("Access matrix and active grants")}</h2>
+            <p className="text-sm text-muted-foreground">{view === "reviews"
+              ? t("Review each active user's entitlement, target cadence, next review date, and certification evidence.")
+              : t("Requests stay inactive until they are approved and technical fulfillment is recorded.")}</p>
           </div>
           <div className="flex flex-wrap gap-2 print:hidden">
-            {canRequest && <Button onClick={() => setWizardOpen(true)}>{t("Request access")}</Button>}
-            {canManageRules && <Button variant="outline" onClick={() => setSodRuleDialogOpen(true)}>{t("Manage SoD rules")}</Button>}
+            {view === "matrix" && canRequest && <Button onClick={() => setWizardOpen(true)}>{t("Request access")}</Button>}
+            {view === "matrix" && canManageRules && <Button variant="outline" onClick={() => setSodRuleDialogOpen(true)}>{t("Manage SoD rules")}</Button>}
+            {view === "reviews" && <Button variant="outline" onClick={() => setView("matrix")}>{t("Access matrix")}</Button>}
+            {hasActiveFilters && <Button variant="outline" onClick={resetFilters}>{t("Reset filters")}</Button>}
             <Button variant="outline" onClick={exportCsv} disabled={isLoading || total === 0}><Download className="me-2 h-4 w-4" />{t("Export CSV")}</Button>
             <Button variant="outline" onClick={() => window.print()}><Printer className="me-2 h-4 w-4" />{t("Print")}</Button>
           </div>
         </div>
 
-        <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        {view === "matrix" && <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
           {([
             ["pending_approval", t("Pending Approval"), data?.expirySummary?.pendingApproval ?? 0, "border-indigo-200 bg-indigo-50 text-indigo-950"],
             ["pending_provisioning", t("Pending Provisioning"), data?.expirySummary?.pendingProvisioning ?? 0, "border-sky-200 bg-sky-50 text-sky-950"],
@@ -533,7 +569,8 @@ export default function AccessGovernance() {
             <button
               key={status}
               type="button"
-              onClick={() => setStatusFilter(status)}
+              aria-pressed={statusFilter === status}
+              onClick={() => statusFilter === status ? resetFilters() : setStatusFilter(status)}
               className={`rounded-xl border p-4 text-start transition hover:brightness-[0.98] ${className} ${statusFilter === status ? "ring-2 ring-primary" : ""}`}
             >
               <span className="flex items-center justify-between gap-2 text-sm font-medium">
@@ -541,7 +578,7 @@ export default function AccessGovernance() {
               </span>
             </button>
           ))}
-        </section>
+        </section>}
 
         <Card>
           <CardContent className="space-y-4 p-4">
@@ -606,7 +643,7 @@ export default function AccessGovernance() {
                   <SelectItem value="noncritical">{t("Non-critical systems")}</SelectItem>
                 </SelectContent>
               </Select>
-              <Select value={statusFilter} onValueChange={value => setStatusFilter(value as StatusFilter)}>
+              <Select value={view === "reviews" ? "active" : statusFilter} onValueChange={value => setStatusFilter(value as StatusFilter)} disabled={view === "reviews"}>
                 <SelectTrigger aria-label={t("Filter by status")}><SelectValue placeholder={t("All statuses")} /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">{t("All statuses")}</SelectItem>
@@ -639,7 +676,67 @@ export default function AccessGovernance() {
               </div>
             )}
 
-            <div className="overflow-x-auto rounded-md border">
+            {view === "reviews" && (
+              <div className="overflow-x-auto rounded-md border">
+                <Table className="min-w-[1650px]">
+                  <TableHeader><TableRow>
+                    <TableHead>{t("Employee")}</TableHead>
+                    <TableHead>{t("Entitlement tier")}</TableHead>
+                    <TableHead>{t("CMDB / Infrastructure target")}</TableHead>
+                    <TableHead>{t("Account username")}</TableHead>
+                    <TableHead>{t("Access type")}</TableHead>
+                    <TableHead>{t("Grant type")}</TableHead>
+                    <TableHead>{t("System owner")}</TableHead>
+                    <TableHead>{t("Review cadence")}</TableHead>
+                    <TableHead>{t("Next review")}</TableHead>
+                    <TableHead>{t("Last certified by")}</TableHead>
+                    <TableHead>{t("Last certifier role")}</TableHead>
+                    <TableHead>{t("Last certification reason")}</TableHead>
+                    <TableHead className="print:hidden">{t("Actions")}</TableHead>
+                  </TableRow></TableHeader>
+                  <TableBody>
+                    {isLoading ? (
+                      <TableRow><TableCell colSpan={13} className="py-10 text-center text-muted-foreground"><Loader2 className="me-2 inline h-4 w-4 animate-spin" />{t("Loading access records…")}</TableCell></TableRow>
+                    ) : data?.records.length ? data.records.map(record => (
+                      <TableRow key={record.id}>
+                        <TableCell>
+                          <div className="font-medium">{record.employee.firstName} {record.employee.lastName}</div>
+                          <div className="text-xs text-muted-foreground">{record.employee.employeeId || record.employee.email || "—"}</div>
+                        </TableCell>
+                        <TableCell>{t(ACCESS_ENTITLEMENT_TIER_LABELS[record.privilegeLevel as AccessEntitlementTier] ?? record.privilegeLevel)}</TableCell>
+                        <TableCell>
+                          <div className="font-medium">{record.applicationName}</div>
+                          <div className="text-xs text-muted-foreground">{t(ACCESS_TYPE_LABELS[record.accessType] ?? record.accessType)}</div>
+                        </TableCell>
+                        <TableCell>{record.accountUsername || "—"}</TableCell>
+                        <TableCell>{t(ACCESS_TYPE_LABELS[record.accessType] ?? record.accessType)}</TableCell>
+                        <TableCell>{record.grantType === "time_bound" ? t("Time-Bound") : t("Permanent")}</TableCell>
+                        <TableCell>{record.systemOwner || "—"}</TableCell>
+                        <TableCell>{t(({ quarterly: "Quarterly", semi_annual: "Semi-Annual", annual: "Annual", manual: "Manual / On-Demand" } as const)[record.reviewCadence] ?? "Quarterly")}</TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          {record.nextReviewAt ? formatDateDisplay(record.nextReviewAt) : t("Not scheduled")}
+                          {record.reviewDue && <Badge variant="outline" className="ms-1 border-violet-400 text-violet-700">{t("Overdue")}</Badge>}
+                        </TableCell>
+                        <TableCell>{record.lastCertifiedBy || "—"}</TableCell>
+                        <TableCell>{record.lastCertifiedRole || "—"}</TableCell>
+                        <TableCell className="max-w-xs whitespace-normal">{record.lastCertificationReason || "—"}</TableCell>
+                        <TableCell className="print:hidden">
+                          <div className="flex flex-wrap gap-1.5">
+                            {(canCertify || Boolean(userEmployeeId && record.systemOwnerEmployeeIds?.includes(userEmployeeId))) &&
+                              <Button size="sm" variant="outline" onClick={() => openAction(record, "certify")}>{record.reviewDue ? t("Certify review") : t("Certify")}</Button>}
+                            {canRevoke && <Button size="sm" variant="outline" onClick={() => openAction(record, "revoke")}><ShieldOff className="me-1 h-3.5 w-3.5" />{t("Revoke")}</Button>}
+                            <Button size="sm" variant="ghost" onClick={() => setHistoryRecord(record)} aria-label={t("View lifecycle audit history")}><History className="me-1 h-3.5 w-3.5" />{t("History")}</Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )) : (
+                      <TableRow><TableCell colSpan={13} className="py-12 text-center text-muted-foreground">{t("No active access grants need review.")}</TableCell></TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+            {view === "matrix" && <div className="overflow-x-auto rounded-md border">
               <Table className="min-w-[1580px]">
                 <TableHeader>
                   <TableRow>
@@ -744,7 +841,7 @@ export default function AccessGovernance() {
                   )}
                 </TableBody>
               </Table>
-            </div>
+            </div>}
 
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="text-sm text-muted-foreground">{t("Showing")} {first}–{last} {t("of")} {total} {t("access records")}</div>
@@ -851,6 +948,11 @@ export default function AccessGovernance() {
               {actionState && `${actionState.record.applicationName} · ${actionState.record.employee.firstName} ${actionState.record.employee.lastName}`}
             </DialogDescription>
           </DialogHeader>
+          {actionState?.mode === "certify" && (
+            <p className="rounded-md border bg-muted/40 p-3 text-sm text-muted-foreground">
+              {t("Assigned system owners and authorized reviewers can certify access. A Global Administrator can certify when no owner is assigned.")}
+            </p>
+          )}
           <div className="space-y-2">
             <Label htmlFor="access-action-reason">{actionFieldLabel}</Label>
             <Textarea
@@ -897,6 +999,8 @@ export default function AccessGovernance() {
                   <span className="text-xs text-muted-foreground">{eventTimestamp(event.occurredAt, language)}</span>
                 </div>
                 <div className="mt-2 text-sm font-medium">{event.actorSnapshot}</div>
+                {typeof event.payload?.certifierRole === "string" &&
+                  <p className="mt-1 text-xs text-muted-foreground">{t("Certifier role")}: {event.payload.certifierRole}</p>}
                 <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">{translateApprovalReason(event.reason, t)}</p>
               </div>
             ))}

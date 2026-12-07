@@ -5,6 +5,7 @@ import {
   ACCESS_ENTITLEMENT_TIERS,
   ACCESS_AUTO_APPROVAL_NOTE,
   ACCESS_SELF_APPROVAL_FLAG,
+  nextAccessReviewDate,
   DEFAULT_ACCESS_APPROVAL_POLICY,
   ACCESS_APPROVAL_POLICY_KEYS,
   accessApprovalPolicySchema,
@@ -39,6 +40,12 @@ describe("access governance catalog classification", () => {
 });
 
 describe("enterprise access governance validation", () => {
+  it("calculates calendar-based review dates and leaves manual reviews unscheduled", () => {
+    expect(nextAccessReviewDate("quarterly", new Date("2026-01-31T16:00:00.000Z"))).toBe("2026-04-30");
+    expect(nextAccessReviewDate("semi_annual", new Date("2026-08-31T00:00:00.000Z"))).toBe("2027-02-28");
+    expect(nextAccessReviewDate("annual", new Date("2024-02-29T00:00:00.000Z"))).toBe("2025-02-28");
+    expect(nextAccessReviewDate("manual", new Date("2026-01-01T00:00:00.000Z"))).toBeNull();
+  });
   it("opens governance workbenches for operators and keeps auditor certification explicitly authorized", () => {
     for (const role of ["it_manager", "it_agent"]) {
       expect(isPersonaPageAllowed([role], ["access_governance_view"], "/access-governance")).toBe(true);

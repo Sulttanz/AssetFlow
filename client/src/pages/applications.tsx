@@ -31,6 +31,10 @@ type ApplicationRecord = {
   businessOwnerName: string | null;
   technicalOwner: string | null;
   technicalOwnerName: string | null;
+  additionalTechnicalOwnerIds: string[];
+  additionalTechnicalOwnerNames: string[];
+  technicalOwnerNames: string[];
+  accessReviewCadence: "quarterly" | "semi_annual" | "annual" | "manual";
   hostingType: "saas" | "on_prem" | "hybrid";
   applicationUrl: string | null;
   authenticationMethod: "ad_ldap" | "entra_saml_sso" | "local_auth" | "other" | null;
@@ -70,7 +74,7 @@ type HostedServer = {
     occurredAt: string;
   }>;
 };
-type ApplicationFormData = Omit<ApplicationRecord, "id" | "businessOwnerName" | "technicalOwnerName" | "createdAt" | "updatedAt">;
+type ApplicationFormData = Omit<ApplicationRecord, "id" | "businessOwnerName" | "technicalOwnerName" | "additionalTechnicalOwnerNames" | "technicalOwnerNames" | "createdAt" | "updatedAt">;
 
 const emptyForm: ApplicationFormData = {
   name: "",
@@ -79,6 +83,8 @@ const emptyForm: ApplicationFormData = {
   vendor: "",
   businessOwner: null,
   technicalOwner: null,
+  additionalTechnicalOwnerIds: [],
+  accessReviewCadence: "quarterly",
   hostingType: "saas",
   applicationUrl: "",
   authenticationMethod: null,
@@ -112,6 +118,7 @@ export default function Applications() {
   const [documentsFor, setDocumentsFor] = useState<ApplicationRecord | null>(null);
   const [detailsFor, setDetailsFor] = useState<ApplicationRecord | null>(null);
   const [form, setForm] = useState<ApplicationFormData>(emptyForm);
+  const [ownerSearch, setOwnerSearch] = useState("");
 
   const listUrl = useMemo(() => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
@@ -166,6 +173,7 @@ export default function Applications() {
         rpo: form.rpo?.trim() || null,
         businessOwner: form.businessOwner || null,
         technicalOwner: form.technicalOwner || null,
+        additionalTechnicalOwnerIds: form.additionalTechnicalOwnerIds,
       };
       if (editing) return apiRequest("PUT", `/api/applications/${editing.id}`, payload);
       return apiRequest("POST", "/api/applications", payload);
@@ -183,12 +191,14 @@ export default function Applications() {
 
   const startCreate = () => {
     setEditing(null);
+    setOwnerSearch("");
     setForm({ ...emptyForm, category: categoryOptions[0]?.value ?? "" });
     setFormOpen(true);
   };
 
   const startEdit = (record: ApplicationRecord) => {
     setEditing(record);
+    setOwnerSearch("");
     setForm({
       name: record.name,
       description: record.description ?? "",
@@ -196,6 +206,8 @@ export default function Applications() {
       vendor: record.vendor ?? "",
       businessOwner: record.businessOwner,
       technicalOwner: record.technicalOwner,
+      additionalTechnicalOwnerIds: record.additionalTechnicalOwnerIds ?? [],
+      accessReviewCadence: record.accessReviewCadence ?? "quarterly",
       hostingType: record.hostingType,
       applicationUrl: record.applicationUrl ?? "",
       authenticationMethod: record.authenticationMethod,
@@ -215,6 +227,16 @@ export default function Applications() {
   const detailRecord = applicationDetails ?? detailsFor;
   const unavailableHostedServers = hostedServers.filter(server => ["offline", "maintenance", "degraded"].includes(server.status));
   const criticalApplicationHasUnavailableHost = detailRecord?.criticalityRating === "P1" && unavailableHostedServers.length > 0;
+  const visibleTechnicalOwners = employees.filter(employee => employee.status !== "disabled" &&
+    `${employee.firstName} ${employee.lastName} ${employee.employeeId ?? ""}`.toLocaleLowerCase().includes(ownerSearch.trim().toLocaleLowerCase()));
+  const selectedTechnicalOwners = Array.from(new Set([
+    ...(form.technicalOwner ? [form.technicalOwner] : []),
+    ...form.additionalTechnicalOwnerIds,
+  ]));
+  const employeeName = (id: string) => {
+    const employee = employees.find(option => option.id === id);
+    return employee ? `${employee.firstName} ${employee.lastName}` : id;
+  };
 
   return (
     <div className="space-y-6 p-4 text-start md:p-6" dir={language === "ar" ? "rtl" : "ltr"}>
@@ -256,7 +278,7 @@ export default function Applications() {
                     <TableCell>{categoryOptions.find(option => option.value === record.category)?.label ?? record.category}</TableCell>
                     <TableCell>{record.vendor || "—"}</TableCell>
                     <TableCell>{record.businessOwnerName || "—"}</TableCell>
-                    <TableCell>{record.technicalOwnerName || "—"}</TableCell>
+                     <TableCell>{record.technicalOwnerNames?.join(", ") || record.technicalOwnerName || "—"}</TableCell>
                     <TableCell>{t(labelize(record.hostingType))}</TableCell>
                     <TableCell><Badge variant={record.criticalityRating === "P1" ? "destructive" : "outline"}>{record.criticalityRating}</Badge></TableCell>
                     <TableCell className="min-w-32 whitespace-nowrap text-xs"><span>{t("RTO")}: {record.rto || "—"}</span><br /><span>{t("RPO")}: {record.rpo || "—"}</span></TableCell>
@@ -299,6 +321,38 @@ export default function Applications() {
               <div className="space-y-2"><Label htmlFor="app-vendor">{t("Vendor")}</Label><Input id="app-vendor" maxLength={200} value={form.vendor ?? ""} onChange={event => setForm(current => ({ ...current, vendor: event.target.value }))} /></div>
               <div className="space-y-2"><Label>{t("Business Owner")}</Label><Select value={form.businessOwner || "unassigned"} onValueChange={value => setForm(current => ({ ...current, businessOwner: value === "unassigned" ? null : value }))}><SelectTrigger><SelectValue placeholder={t("Select owner")} /></SelectTrigger><SelectContent><SelectItem value="unassigned">{t("Unassigned")}</SelectItem>{employees.filter(employee => employee.status !== "disabled").map(employee => <SelectItem key={employee.id} value={employee.id}>{employee.firstName} {employee.lastName}{employee.employeeId ? ` · ${employee.employeeId}` : ""}</SelectItem>)}</SelectContent></Select></div>
               <div className="space-y-2"><Label>{t("Technical Owner")}</Label><Select value={form.technicalOwner || "unassigned"} onValueChange={value => setForm(current => ({ ...current, technicalOwner: value === "unassigned" ? null : value }))}><SelectTrigger><SelectValue placeholder={t("Select owner")} /></SelectTrigger><SelectContent><SelectItem value="unassigned">{t("Unassigned")}</SelectItem>{employees.filter(employee => employee.status !== "disabled").map(employee => <SelectItem key={employee.id} value={employee.id}>{employee.firstName} {employee.lastName}{employee.employeeId ? ` · ${employee.employeeId}` : ""}</SelectItem>)}</SelectContent></Select></div>
+              <div className="space-y-2 sm:col-span-2">
+                <Label>{t("Additional Technical Owners")}</Label>
+                <Input aria-label={t("Search technical owners")} value={ownerSearch} onChange={event => setOwnerSearch(event.target.value)} placeholder={t("Search employees…")} />
+                {selectedTechnicalOwners.length > 0 && <div className="flex flex-wrap gap-1" aria-label={t("Selected technical owners")}>
+                  {selectedTechnicalOwners.map(id => <Badge key={id} variant="secondary">{employeeName(id)}</Badge>)}
+                </div>}
+                <div className="max-h-36 overflow-y-auto rounded-md border p-2">
+                  {visibleTechnicalOwners.map(employee => {
+                    const selected = form.additionalTechnicalOwnerIds.includes(employee.id);
+                    return <label key={employee.id} className="flex min-h-9 items-center gap-2 px-1 text-sm">
+                      <input type="checkbox" checked={selected} onChange={event => setForm(current => ({
+                        ...current,
+                        additionalTechnicalOwnerIds: event.target.checked
+                          ? Array.from(new Set([...current.additionalTechnicalOwnerIds, employee.id]))
+                          : current.additionalTechnicalOwnerIds.filter(id => id !== employee.id),
+                      }))} />
+                      <span>{employee.firstName} {employee.lastName}{employee.employeeId ? ` · ${employee.employeeId}` : ""}</span>
+                    </label>;
+                  })}
+                  {visibleTechnicalOwners.length === 0 && <p className="p-2 text-sm text-muted-foreground">{t("No employees match your search.")}</p>}
+                </div>
+                <p className="text-xs text-muted-foreground">{t("The primary technical owner and additional technical owners share system hygiene and least-privilege reviews.")}</p>
+              </div>
+              <div className="space-y-2">
+                <Label>{t("Access Review Cadence")}</Label>
+                <Select value={form.accessReviewCadence} onValueChange={value => setForm(current => ({ ...current, accessReviewCadence: value as ApplicationFormData["accessReviewCadence"] }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
+                    <SelectItem value="quarterly">{t("Quarterly")}</SelectItem><SelectItem value="semi_annual">{t("Semi-Annual")}</SelectItem>
+                    <SelectItem value="annual">{t("Annual")}</SelectItem><SelectItem value="manual">{t("Manual / On-Demand")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               <div className="space-y-2"><Label>{t("Hosting Type")}</Label><Select value={form.hostingType} onValueChange={value => setForm(current => ({ ...current, hostingType: value as ApplicationFormData["hostingType"] }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="saas">SaaS</SelectItem><SelectItem value="on_prem">{t("On-Prem")}</SelectItem><SelectItem value="hybrid">{t("Hybrid")}</SelectItem></SelectContent></Select></div>
               <div className="space-y-2"><Label>{t("Criticality Rating")}</Label><Select value={form.criticalityRating} onValueChange={value => setForm(current => ({ ...current, criticalityRating: value as ApplicationFormData["criticalityRating"] }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{(["P1", "P2", "P3", "P4"] as const).map((value, index) => <SelectItem key={value} value={value}>{t(["P1 / Critical", "P2 / High", "P3 / Medium", "P4 / Low"][index])}</SelectItem>)}</SelectContent></Select></div>
               <div className="space-y-2"><Label htmlFor="app-rto">{t("RTO")}</Label><Input id="app-rto" maxLength={120} placeholder={t("Example: 4 hours")} value={form.rto ?? ""} onChange={event => setForm(current => ({ ...current, rto: event.target.value }))} /></div>
@@ -333,7 +387,8 @@ export default function Applications() {
                 <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Category")}</p><p className="mt-1">{categoryOptions.find(option => option.value === detailRecord.category)?.label ?? detailRecord.category}</p></div>
                 <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Vendor")}</p><p className="mt-1">{detailRecord.vendor || "—"}</p></div>
                 <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Business Owner")}</p><p className="mt-1">{detailRecord.businessOwnerName || t("Unassigned")}</p></div>
-                <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Technical Owner")}</p><p className="mt-1">{detailRecord.technicalOwnerName || t("Unassigned")}</p></div>
+                 <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Technical Owner")}</p><p className="mt-1">{detailRecord.technicalOwnerNames?.join(", ") || detailRecord.technicalOwnerName || t("Unassigned")}</p></div>
+                 <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Access Review Cadence")}</p><p className="mt-1">{t(({ quarterly: "Quarterly", semi_annual: "Semi-Annual", annual: "Annual", manual: "Manual / On-Demand" } as const)[detailRecord.accessReviewCadence] ?? "Quarterly")}</p></div>
                 <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Hosting Type")}</p><p className="mt-1">{t(labelize(detailRecord.hostingType))}</p></div>
                 <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("Criticality / Status")}</p><p className="mt-1">{t(["P1 / Critical", "P2 / High", "P3 / Medium", "P4 / Low"][Number(detailRecord.criticalityRating.slice(1)) - 1] ?? detailRecord.criticalityRating)} · {t(labelize(detailRecord.status))}</p></div>
                 <div><p className="text-xs font-medium uppercase text-muted-foreground">{t("RTO / RPO")}</p><p className="mt-1">{t("RTO")}: {detailRecord.rto || "—"} · {t("RPO")}: {detailRecord.rpo || "—"}</p></div>

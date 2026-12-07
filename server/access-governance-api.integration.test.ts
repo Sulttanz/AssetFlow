@@ -24,6 +24,7 @@ import {
   ACCESS_AUTO_APPROVAL_NOTE,
   ACCESS_SELF_APPROVAL_FLAG,
   ACCESS_SELF_FULFILLMENT_FLAG,
+  nextAccessReviewDate,
 } from "@shared/access-governance-workflow";
 import { KPI_TARGETS_SETTING_KEY } from "@shared/kpi-targets";
 
@@ -91,6 +92,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   let server: Server;
   let baseUrl: string;
   let employeeId: string;
+  let ownerEmployeeId: string;
   let applicationId: string;
   let serverId: string;
 
@@ -165,11 +167,23 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       status: "active",
     }).returning();
     employeeId = employee.id;
+    const [ownerEmployee] = await db.insert(employees).values({
+      firstName: "System",
+      lastName: "Owner",
+      position: "Owner",
+      department: `${prefix}-department`,
+      status: "active",
+    }).returning();
+    ownerEmployeeId = ownerEmployee.id;
     const [application] = await db.insert(cmdbApplications).values({
       name: `${prefix} application`,
       category: "business",
       hostingType: "saas",
       criticalityRating: "P1",
+      businessOwner: employeeId,
+      technicalOwner: ownerEmployeeId,
+      additionalTechnicalOwnerIds: [employeeId],
+      accessReviewCadence: "annual",
     }).returning();
     applicationId = application.id;
     const [serverRow] = await db.insert(servers).values({
@@ -177,6 +191,8 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       osPlatform: "linux",
       environment: "production",
       status: "online",
+      additionalTechnicalOwnerIds: [ownerEmployeeId],
+      accessReviewCadence: "semi_annual",
     }).returning();
     serverId = serverRow.id;
     await db.insert(dropdownOptions).values({
@@ -221,6 +237,31 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     expect(result.data.map((item: any) => item.id)).toEqual(expect.arrayContaining([applicationId, serverId]));
     expect(result.data.every((item: any) => ["application", "server"].includes(item.source))).toBe(true);
     expect(result.data.some((item: any) => item.label === "Test VPN")).toBe(false);
+    expect(result.data.find((item: any) => item.id === applicationId)).toMatchObject({
+      ownerEmployeeIds: expect.arrayContaining([employeeId, ownerEmployeeId]),
+      reviewCadence: "annual",
+    });
+    expect(result.data.find((item: any) => item.id === serverId)).toMatchObject({
+      ownerEmployeeIds: [ownerEmployeeId],
+      reviewCadence: "semi_annual",
+    });
+    const applicationDetails = await request(adminId, `/api/applications/${applicationId}`, "GET", undefined, "system_admin");
+    expect(applicationDetails.data).toMatchObject({
+      businessOwner: employeeId,
+      technicalOwner: ownerEmployeeId,
+      additionalTechnicalOwnerIds: [employeeId],
+      technicalOwnerNames: expect.arrayContaining(["System Owner"]),
+      accessReviewCadence: "annual",
+    });
+    const updatedApplicationOwners = await request(adminId, `/api/applications/${applicationId}`, "PUT", {
+      additionalTechnicalOwnerIds: [employeeId],
+      accessReviewCadence: "annual",
+    }, "system_admin");
+    expect(updatedApplicationOwners.response.status, JSON.stringify(updatedApplicationOwners.data)).toBe(200);
+    expect(updatedApplicationOwners.data).toMatchObject({
+      businessOwner: employeeId,
+      technicalOwner: ownerEmployeeId,
+    });
     const expiryReview = await request(requesterId, "/api/access-governance?status=expiry_review");
     expect(expiryReview.response.status, JSON.stringify(expiryReview.data)).toBe(200);
 
@@ -380,6 +421,11 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     const rightId = requested.data.records[0].id;
     expect(requested.data.records[0].status).toBe("pending_approval");
 
+    const nonActiveCertification = await request(adminId, `/api/access-governance/${rightId}/certify`, "POST", {
+      reason: "Pending grants must not be certified.",
+    }, "system_admin");
+    expect(nonActiveCertification.response.status).toBe(409);
+
     const selfApproval = await request(requesterId, `/api/access-governance/${rightId}/approve`, "POST", {
       reason: "Approved by requester",
     });
@@ -408,6 +454,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     expect(provisioned.data.status).toBe("active");
     expect(provisioned.data.provisionedByUserId).toBe(provisionerId);
     expect(provisioned.data.provisioningEvidence).toContain("CHG-ACCESS-42");
+    expect(provisioned.data.nextReviewAt).toBe(nextAccessReviewDate("annual", new Date(provisioned.data.provisionedAt)));
     for (const path of ["/api/access-governance", "/api/access-governance/catalog", "/api/access-governance/sod-rules", "/api/access-governance/revocation-checklist", `/api/access-governance/${rightId}/events`]) {
       const viewed = await request(auditorId, path);
       expect(viewed.response.status, `${path}: ${JSON.stringify(viewed.data)}`).toBe(200);
@@ -429,6 +476,28 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     const certifiedRecord = certifiedList.data.records.find((record: any) => record.id === rightId);
     expect(certifiedRecord).toMatchObject({ lastCertifiedBy: auditorId });
     expect(certifiedRecord.lastCertifiedAt).toBeTruthy();
+    expect(certifiedRecord.lastCertifiedRole).toBe("Access Reviewer");
+    expect(certifiedRecord.lastCertificationReason).toBe("Reviewed the access evidence");
+    expect(certifiedRecord.nextReviewAt).toBe(nextAccessReviewDate("annual", new Date(certifiedRecord.lastCertifiedAt)));
+    const ownerlessApplication = await request(adminId, `/api/applications/${applicationId}`, "PUT", {
+      businessOwner: null,
+      technicalOwner: null,
+      additionalTechnicalOwnerIds: [],
+    }, "system_admin");
+    expect(ownerlessApplication.response.status, JSON.stringify(ownerlessApplication.data)).toBe(200);
+    const adminCertified = await request(adminId, `/api/access-governance/${rightId}/certify`, "POST", {
+      reason: "Administrator reviewed this ownerless grant.",
+    }, "system_admin");
+    expect(adminCertified.response.status, JSON.stringify(adminCertified.data)).toBe(200);
+    const reviewView = await request(auditorId, "/api/access-governance?reviewView=true");
+    expect(reviewView.data.records.every((record: any) => record.status === "active")).toBe(true);
+    const adminReviewRecord = reviewView.data.records.find((record: any) => record.id === rightId);
+    expect(adminReviewRecord).toMatchObject({
+      systemOwner: null,
+      lastCertifiedRole: "System Administrator",
+      lastCertificationReason: "Administrator reviewed this ownerless grant.",
+      reviewCadence: "annual",
+    });
     const deniedCertification = await request(readOnlyId, `/api/access-governance/${rightId}/certify`, "POST", { reason: "A read-only user cannot certify" });
     expect(deniedCertification.response.status).toBe(403);
     const deniedApproval = await request(provisionerId, `/api/access-governance/${rightId}/approve`, "POST", { reason: "An agent cannot approve" });
@@ -732,6 +801,12 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     expect(legacy.grantType).toBe("permanent");
     expect(legacy.requestedAt).toBeNull();
     expect((await db.select().from(employeeAccessRights).where(eq(employeeAccessRights.id, legacy.id))).length).toBe(1);
+    const legacyReview = await request(auditorId, `/api/access-governance?search=${encodeURIComponent(`${prefix} legacy application`)}`);
+    expect(legacyReview.response.status, JSON.stringify(legacyReview.data)).toBe(200);
+    expect(legacyReview.data.records.find((record: any) => record.id === legacy.id)).toMatchObject({
+      reviewCadence: "quarterly",
+    });
+    expect(legacyReview.data.records.find((record: any) => record.id === legacy.id).nextReviewAt).toBeTruthy();
   });
 
   it("keeps expired access on an offboarded employee's checklist until an IT agent confirms revocation", async () => {

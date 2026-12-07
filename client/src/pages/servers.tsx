@@ -50,6 +50,9 @@ type ServerRecord = {
   criticalityRationale: string | null;
   rto: string | null;
   rpo: string | null;
+  additionalTechnicalOwnerIds: string[];
+  additionalTechnicalOwnerNames: string[];
+  accessReviewCadence: "quarterly" | "semi_annual" | "annual" | "manual";
   status: "online" | "maintenance" | "offline" | "degraded";
   hostedApplications?: { id: string; name: string }[];
   createdAt: string;
@@ -65,13 +68,14 @@ type PortServiceForm = {
   allowedSourceZone: string | null;
   notes: string | null;
 };
-type ServerFormData = Omit<ServerRecord, "id" | "createdAt" | "updatedAt" | "hostedApplications"> & {
+type ServerFormData = Omit<ServerRecord, "id" | "createdAt" | "updatedAt" | "hostedApplications" | "additionalTechnicalOwnerNames"> & {
   portServices: PortServiceForm[];
   statusChangeReason: string;
 };
 type ListResponse = { data: ServerRecord[]; total: number; page: number; pageSize: number };
 type Option = { id: string; value: string; label: string; isActive: boolean };
 type ApplicationOption = { id: string; name: string; status: string };
+type EmployeeOption = { id: string; firstName: string; lastName: string; employeeId?: string; status?: string };
 type HostedApplication = { id: string; name: string; category: string; status: string };
 type RelatedOptions = {
   physicalHosts: { id: string; hostname: string; ciType: string | null }[];
@@ -119,6 +123,8 @@ const emptyForm: ServerFormData = {
   criticalityRationale: "",
   rto: "",
   rpo: "",
+  additionalTechnicalOwnerIds: [],
+  accessReviewCadence: "quarterly",
   portServices: [],
   statusChangeReason: "",
 };
@@ -148,6 +154,7 @@ export default function Servers() {
   const [detailsFor, setDetailsFor] = useState<ServerRecord | null>(null);
   const [documentsFor, setDocumentsFor] = useState<ServerRecord | null>(null);
   const [form, setForm] = useState<ServerFormData>(emptyForm);
+  const [ownerSearch, setOwnerSearch] = useState("");
   const [selectedApplicationIds, setSelectedApplicationIds] = useState<string[]>([]);
   const [impactAcknowledged, setImpactAcknowledged] = useState(false);
 
@@ -193,6 +200,10 @@ export default function Servers() {
     enabled: canManageCmdb,
   });
   const { data: applicationOptions = [] } = useQuery<ApplicationOption[]>({ queryKey: ["/api/cmdb/application-options"], enabled: canManageCmdb });
+  const { data: employees = [] } = useQuery<EmployeeOption[]>({
+    queryKey: ["/api/employees"],
+    enabled: canManageCmdb,
+  });
   const topologyTargetId = formOpen ? editing?.id : detailsFor?.id;
   const { data: topology, isFetching: topologyLoading, isError: topologyError } = useQuery<ServerTopology>({
     queryKey: ["/api/servers", topologyTargetId, "topology"],
@@ -282,6 +293,7 @@ export default function Servers() {
   const startCreate = () => {
     setEditing(null);
     setSelectedApplicationIds([]);
+    setOwnerSearch("");
     setForm({ ...emptyForm, osPlatform: platforms[0]?.value ?? "" });
     setImpactAcknowledged(false);
     setFormOpen(true);
@@ -290,6 +302,7 @@ export default function Servers() {
   const startEdit = (record: ServerRecord) => {
     setEditing(record);
     setSelectedApplicationIds([]);
+    setOwnerSearch("");
     setForm({
       hostname: record.hostname,
       ipAddress: record.ipAddress ?? "",
@@ -316,6 +329,8 @@ export default function Servers() {
       criticalityRationale: record.criticalityRationale ?? "",
       rto: record.rto ?? "",
       rpo: record.rpo ?? "",
+      additionalTechnicalOwnerIds: record.additionalTechnicalOwnerIds ?? [],
+      accessReviewCadence: record.accessReviewCadence ?? "quarterly",
       portServices: [],
       statusChangeReason: "",
     });
@@ -330,6 +345,12 @@ export default function Servers() {
     () => buildServerPurposeOptions(configuredPurposeOptions, editing?.purpose, t),
     [configuredPurposeOptions, editing?.purpose, t],
   );
+  const visibleTechnicalOwners = employees.filter(employee => employee.status !== "disabled" &&
+    `${employee.firstName} ${employee.lastName} ${employee.employeeId ?? ""}`.toLocaleLowerCase().includes(ownerSearch.trim().toLocaleLowerCase()));
+  const employeeName = (id: string) => {
+    const employee = employees.find(option => option.id === id);
+    return employee ? `${employee.firstName} ${employee.lastName}` : id;
+  };
   const currentCiType = editing?.ciType && !ciTypeOptions.some(option => option.value === editing.ciType)
     ? [...ciTypeOptions, { id: editing.ciType, value: editing.ciType, label: editing.ciType, isActive: false }]
     : ciTypeOptions;
@@ -464,6 +485,36 @@ export default function Servers() {
                 <div className="space-y-2"><Label htmlFor="server-specs">{t("CPU / RAM Specs")}</Label><Input id="server-specs" maxLength={1000} value={form.cpuRamSpecs ?? ""} onChange={event => setForm(current => ({ ...current, cpuRamSpecs: event.target.value }))} /></div>
                 <div className="space-y-2"><Label htmlFor="server-location">{t("Location")}</Label><Input id="server-location" maxLength={255} value={form.location ?? ""} onChange={event => setForm(current => ({ ...current, location: event.target.value }))} /></div>
                 <div className="space-y-2"><Label>{t("Status")}</Label><Select value={form.status} onValueChange={value => { setImpactAcknowledged(false); setForm(current => ({ ...current, status: value as ServerFormData["status"] })); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="online">{t("Online")}</SelectItem><SelectItem value="maintenance">{t("Maintenance")}</SelectItem><SelectItem value="offline">{t("Offline")}</SelectItem><SelectItem value="degraded">{t("Degraded")}</SelectItem></SelectContent></Select></div>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2 sm:col-span-2">
+                  <Label>{t("Additional Technical Owners")}</Label>
+                  <Input aria-label={t("Search technical owners")} value={ownerSearch} onChange={event => setOwnerSearch(event.target.value)} placeholder={t("Search employees…")} />
+                  {form.additionalTechnicalOwnerIds.length > 0 && <div className="flex flex-wrap gap-1">
+                    {form.additionalTechnicalOwnerIds.map(id => <Badge key={id} variant="secondary">{employeeName(id)}</Badge>)}
+                  </div>}
+                  <div className="max-h-36 overflow-y-auto rounded-md border p-2">
+                    {visibleTechnicalOwners.map(employee => <label key={employee.id} className="flex min-h-9 items-center gap-2 px-1 text-sm">
+                      <input type="checkbox" checked={form.additionalTechnicalOwnerIds.includes(employee.id)} onChange={event => setForm(current => ({
+                        ...current,
+                        additionalTechnicalOwnerIds: event.target.checked
+                          ? Array.from(new Set([...current.additionalTechnicalOwnerIds, employee.id]))
+                          : current.additionalTechnicalOwnerIds.filter(id => id !== employee.id),
+                      }))} />
+                      <span>{employee.firstName} {employee.lastName}{employee.employeeId ? ` · ${employee.employeeId}` : ""}</span>
+                    </label>)}
+                    {visibleTechnicalOwners.length === 0 && <p className="p-2 text-sm text-muted-foreground">{t("No employees match your search.")}</p>}
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <Label>{t("Access Review Cadence")}</Label>
+                  <Select value={form.accessReviewCadence} onValueChange={value => setForm(current => ({ ...current, accessReviewCadence: value as ServerFormData["accessReviewCadence"] }))}>
+                    <SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
+                      <SelectItem value="quarterly">{t("Quarterly")}</SelectItem><SelectItem value="semi_annual">{t("Semi-Annual")}</SelectItem>
+                      <SelectItem value="annual">{t("Annual")}</SelectItem><SelectItem value="manual">{t("Manual / On-Demand")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
               {form.status !== "online" && <div className="grid gap-4 rounded-md border border-amber-300 bg-amber-50/60 p-4 dark:bg-amber-950/20 sm:grid-cols-2">
                 <div className="space-y-2"><Label>{t("Offline reason category")}</Label><Select value={form.offlineReasonCategory ?? "not_set"} onValueChange={value => setForm(current => ({ ...current, offlineReasonCategory: value === "not_set" ? null : value }))}><SelectTrigger><SelectValue placeholder={t("Choose a reason")} /></SelectTrigger><SelectContent><SelectItem value="not_set">{t("Choose a reason")}</SelectItem>{currentOfflineReasonOptions.filter(option => option.isActive || option.value === form.offlineReasonCategory).map(option => <SelectItem key={option.id} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent></Select></div>

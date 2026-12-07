@@ -60,6 +60,20 @@ describe("Enterprise sidebar navigation", () => {
     expect(button("Toggle report categories").getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("offers a dedicated Access Review link and resets governance filters on the current-page link", () => {
+    path("/access-governance?status=review_due&search=finance");
+    render(<Sidebar />);
+    const identitySection = button("Identity & Access");
+    if (identitySection.getAttribute("aria-expanded") !== "true") fireEvent.click(identitySection);
+    expect(screen.getByRole("link", { name: "Access Review" }).getAttribute("href"))
+      .toBe("/access-governance?view=reviews");
+    const reset = vi.fn();
+    window.addEventListener("assetflow:reset-access-governance-filters", reset);
+    fireEvent.click(screen.getByRole("link", { name: "Access Governance" }));
+    expect(reset).toHaveBeenCalledTimes(1);
+    window.removeEventListener("assetflow:reset-access-governance-filters", reset);
+  });
+
   it("points every visible item and report submenu at an existing application route", () => {
     render(<Sidebar />);
     screen.getAllByTestId(/^section-toggle-/).forEach(element => {

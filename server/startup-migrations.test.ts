@@ -266,6 +266,19 @@ describe("on-prem startup migrations", () => {
     expect(migration).not.toMatch(/^\s*(?:DROP|DELETE\s+FROM|TRUNCATE)\b/im);
   });
 
+  it("adds owner arrays and review cadence defaults without changing grants or uploads", async () => {
+    const filename = "20270117_access_governance_review_cadence.sql";
+    const migration = await readFile(`migrations/onprem/${filename}`, "utf8");
+    expect(() => assertAdditiveMigration(migration, filename)).not.toThrow();
+    const normalized = migration.toLowerCase().replace(/\s+/g, " ");
+    for (const table of ["cmdb_applications", "servers"]) {
+      expect(normalized).toContain(`alter table ${table} add column if not exists additional_technical_owner_ids jsonb not null default '[]'::jsonb`);
+      expect(normalized).toContain(`add column if not exists access_review_cadence text not null default 'quarterly'`);
+    }
+    expect(migration).toMatch(/CREATE INDEX IF NOT EXISTS employee_access_rights_review_idx/i);
+    expect(migration).not.toMatch(/^\s*(?:DROP|DELETE\s+FROM|TRUNCATE)\b/im);
+  });
+
   it("accepts the additive maintenance technician and vendor link migration", async () => {
     const migration = await readFile("migrations/onprem/20261220_maintenance_technician_vendor_links.sql", "utf8");
     expect(() => assertAdditiveMigration(migration, "20261220_maintenance_technician_vendor_links.sql")).not.toThrow();

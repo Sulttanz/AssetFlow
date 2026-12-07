@@ -92,6 +92,9 @@ it("exports every matching row exactly once when started from the second display
       provisionedBy: "IT Provisioner", provisionedAt: "2026-01-04T10:00:00.000Z",
       provisioningEvidence: "=OPENURL", nextReviewAt: "2026-04-04",
       lastCertifiedBy: "Access Auditor", lastCertifiedAt: "2026-02-01T09:00:00.000Z",
+       reviewCadence: "semi_annual",
+       lastCertifiedRole: "System Administrator",
+       lastCertificationReason: "Annual owner review completed",
       revokedBy: "IT Provisioner", revokedAt: "2026-02-02T09:00:00.000Z",
       revocationReason: "Employee offboarding completed",
       selfFulfilledByPolicy: true,
@@ -138,6 +141,11 @@ it("exports every matching row exactly once when started from the second display
   expect(csv).toContain("\"Approved by\"");
   expect(csv).toContain("\"Approval policy flag\"");
   expect(csv).toContain("\"Fulfillment policy flag\"");
+  expect(csv).toContain("\"Review cadence\"");
+  expect(csv).toContain("\"Last certifier role\"");
+  expect(csv).toContain("\"Last certification reason\"");
+  expect(csv).toContain("System Administrator");
+  expect(csv).toContain("Annual owner review completed");
   expect(csv).toContain("\"Provisioned by\"");
   expect(csv).toContain("\"Amina Approver\"");
   expect(csv).toContain("\"Payroll (admin_privileged) conflicts with standard_user [Any Target / Global]: Separate payroll administration duties [prior-grant-9]\"");
@@ -358,6 +366,81 @@ it("allows the requester to approve their own row when the response policy permi
   render(<QueryClientProvider client={client}><AccessGovernance /></QueryClientProvider>);
   expect(await screen.findByText("Finance ERP")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
+  client.clear();
+});
+
+it("shows the dedicated review view with cadence and certification evidence", async () => {
+  window.history.replaceState({}, "", "/access-governance?view=reviews");
+  const requested: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requested.push(url);
+    if (url.startsWith("/api/access-governance?")) {
+      return new Response(JSON.stringify({
+        records: [{
+          id: "review-grant",
+          employeeId: "employee-1",
+          applicationName: "Finance ERP",
+          accessType: "application",
+          catalogSource: "application",
+          catalogItemId: "app-1",
+          privilegeLevel: "standard_user",
+          grantType: "permanent",
+          grantDate: "2026-01-01",
+          expiresAt: null,
+          status: "active",
+          expiryState: "active",
+          nextReviewAt: "2026-06-01",
+          lastCertifiedAt: "2026-03-01T12:00:00.000Z",
+          lastCertifiedBy: "Taylor Reviewer",
+          lastCertifiedRole: "System Administrator",
+          lastCertificationReason: "Reviewed owner and access evidence.",
+          reviewCadence: "semi_annual",
+          reviewDue: true,
+          systemOwner: "Jordan Owner · Casey Owner",
+          systemOwnerEmployeeIds: ["employee-1"],
+          employee: { id: "employee-1", firstName: "Amina", lastName: "Khan", employeeId: "E-1", status: "active" },
+        }],
+        total: 1, page: 1, pageSize: 20,
+        expirySummary: { expiring: 0, expired: 0, pendingApproval: 0, pendingProvisioning: 0, reviewDue: 1 },
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, queryFn: async () => [] } } });
+  render(<QueryClientProvider client={client}><AccessGovernance /></QueryClientProvider>);
+  expect(await screen.findByText("Current access review")).toBeTruthy();
+  expect(await screen.findByText("Jordan Owner · Casey Owner")).toBeTruthy();
+  expect(screen.getByText("Semi-Annual")).toBeTruthy();
+  expect(screen.getByText("System Administrator")).toBeTruthy();
+  expect(screen.getByText("Reviewed owner and access evidence.")).toBeTruthy();
+  await waitFor(() => expect(requested.some(url => url.includes("reviewView=true"))).toBe(true));
+  client.clear();
+});
+
+it("toggles off a selected KPI and Reset filters clears every active filter", async () => {
+  window.history.replaceState({}, "", "/access-governance?search=Finance&employeeId=employee-1&department=IT&status=all");
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).startsWith("/api/access-governance?")) {
+      return new Response(JSON.stringify({
+        records: [], total: 0, page: 1, pageSize: 20,
+        expirySummary: { expiring: 0, expired: 0, pendingApproval: 0, pendingProvisioning: 0, reviewDue: 2 },
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  const user = userEvent.setup();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, queryFn: async () => [] } } });
+  render(<QueryClientProvider client={client}><AccessGovernance /></QueryClientProvider>);
+  const reviewCard = await screen.findByRole("button", { name: /Reviews Due/ });
+  await user.click(reviewCard);
+  await waitFor(() => expect(new URLSearchParams(window.location.search).get("status")).toBe("review_due"));
+  await user.click(screen.getByRole("button", { name: /Reviews Due/ }));
+  await waitFor(() => expect(new URLSearchParams(window.location.search).has("status")).toBe(false));
+  expect(new URLSearchParams(window.location.search).has("search")).toBe(false);
+  expect(new URLSearchParams(window.location.search).has("employeeId")).toBe(false);
+  expect(new URLSearchParams(window.location.search).has("department")).toBe(false);
+  expect(screen.queryByRole("button", { name: "Reset filters" })).toBeNull();
   client.clear();
 });
 

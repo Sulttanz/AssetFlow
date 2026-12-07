@@ -37,8 +37,12 @@ const application = {
   vendor: "Example Vendor",
   businessOwner: null,
   businessOwnerName: null,
-  technicalOwner: null,
-  technicalOwnerName: null,
+  technicalOwner: "employee-1",
+  technicalOwnerName: "Amina Khan",
+  additionalTechnicalOwnerIds: ["employee-2"],
+  additionalTechnicalOwnerNames: ["Omar Saleh"],
+  technicalOwnerNames: ["Amina Khan", "Omar Saleh"],
+  accessReviewCadence: "annual",
   hostingType: "saas",
   applicationUrl: "https://finance.example.test",
   authenticationMethod: "entra_saml_sso",
@@ -120,7 +124,10 @@ function stubCatalogFetch() {
       return new Response(JSON.stringify([{ id: "category-1", value: "finance", label: "Finance", isActive: true }]), { status: 200 });
     }
     if (url === "/api/dropdowns/options/server_purpose") return new Response(JSON.stringify([]), { status: 200 });
-    if (url === "/api/employees") return new Response(JSON.stringify([]), { status: 200 });
+    if (url === "/api/employees") return new Response(JSON.stringify([
+      { id: "employee-1", firstName: "Amina", lastName: "Khan", employeeId: "E-1", status: "active" },
+      { id: "employee-2", firstName: "Omar", lastName: "Saleh", employeeId: "E-2", status: "active" },
+    ]), { status: 200 });
     if (url.includes("/servers")) return new Response(JSON.stringify([hostedServer]), { status: 200 });
     return new Response(JSON.stringify([]), { status: 200 });
   }));
@@ -171,6 +178,8 @@ describe("Applications Catalog enterprise metadata", () => {
     expect(screen.getByLabelText("Criticality Rationale / Business Impact")).toBeTruthy();
     expect(screen.getByLabelText("RTO")).toBeTruthy();
     expect(screen.getByLabelText("RPO")).toBeTruthy();
+    expect(screen.getByText("Omar Saleh")).toBeTruthy();
+    expect(screen.getAllByText("Annual").length).toBeGreaterThanOrEqual(1);
     editClient.clear();
   });
 

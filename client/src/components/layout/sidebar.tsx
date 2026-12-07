@@ -236,6 +236,13 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
           current: location === "/access-governance",
           permission: ["employee_update", "access_governance_view", "access_request_create", "access_request_approve", "access_request_provision", "access_request_revoke", "access_review_certify", "access_sod_rule_manage", "system_admin"],
         },
+        {
+          name: "Access Review",
+          href: "/access-governance?view=reviews",
+          icon: ClipboardCheck,
+          current: location === "/access-governance" && new URLSearchParams(search).get("view") === "reviews",
+          permission: ["employee_update", "access_governance_view", "access_review_certify", "access_request_revoke", "system_admin"],
+        },
       ],
     },
     {
@@ -549,7 +556,12 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
                           key={item.name}
                           href={item.href}
                           aria-current={item.current ? "page" : undefined}
-                          onClick={onNavigate}
+                          onClick={() => {
+                            if (item.name === "Access Governance" && location === "/access-governance") {
+                              window.dispatchEvent(new Event("assetflow:reset-access-governance-filters"));
+                            }
+                            onNavigate?.();
+                          }}
                           className={cn(
                               "flex items-center gap-3 rounded-lg border-s-2 px-3 py-[0.7rem] text-[0.9375rem] font-medium transition-colors",
                             item.current

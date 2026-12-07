@@ -43,7 +43,7 @@ import {
   insertWarehouseLocationSchema, insertConsumableSchema, insertCatalogItemSchema, purchaseOrderItems,
   cmdbApplications, servers, applicationServerLinks, serverStatusHistory, serverPortServices, changeCiLinks, changeAssetLinks, assetRelationships,
   systemSettings,
-  configurationDocuments, insertCmdbApplicationSchema, insertServerSchema, insertServerPortServiceSchema,
+  configurationDocuments, insertCmdbApplicationSchema, updateCmdbApplicationSchema, insertServerSchema, insertServerPortServiceSchema,
   employeeOffboardingSubmissionSchema
 } from "@shared/schema";
 import { MODULE_REGISTRY, isValidModuleKey, getModuleDefinition } from "@shared/modules";
@@ -67,6 +67,9 @@ import {
   ACCESS_AUTO_APPROVAL_NOTE,
   ACCESS_SELF_APPROVAL_FLAG,
   ACCESS_SELF_FULFILLMENT_FLAG,
+  DEFAULT_ACCESS_REVIEW_CADENCE,
+  nextAccessReviewDate,
+  type AccessReviewCadence,
   accessGovernanceReasonSchema,
   accessGovernanceRequestSchema,
   accessProvisionSchema,
@@ -522,11 +525,7 @@ async function expireDueEmployeeAccessRights() {
   try {
     const today = toDateInputValue(new Date());
     return await db.transaction(async tx => {
-      const readyRows = await tx.update(employeeAccessRights).set({
-        status: "active",
-        nextReviewAt: sql`${today}::date + interval '90 days'`,
-        updatedAt: new Date(),
-      }).where(and(
+      const readyRows = await tx.select().from(employeeAccessRights).where(and(
         eq(employeeAccessRights.status, "pending_provisioning"),
         isNotNull(employeeAccessRights.approvedAt),
         isNotNull(employeeAccessRights.provisionedAt),
@@ -536,15 +535,29 @@ async function expireDueEmployeeAccessRights() {
           WHERE e.id = ${employeeAccessRights.employeeId}
             AND lower(btrim(e.status)) <> 'active'
         )`,
-      )).returning();
+      )).for("update");
+      const activatedRows = [];
       for (const row of readyRows) {
+        const [target] = row.catalogSource === "application"
+          ? await tx.select({ cadence: cmdbApplications.accessReviewCadence }).from(cmdbApplications).where(eq(cmdbApplications.id, row.catalogItemId ?? ""))
+          : row.catalogSource === "server"
+            ? await tx.select({ cadence: servers.accessReviewCadence }).from(servers).where(eq(servers.id, row.catalogItemId ?? ""))
+            : [];
+        const cadence = (target?.cadence || DEFAULT_ACCESS_REVIEW_CADENCE) as AccessReviewCadence;
+        const nextReviewAt = nextAccessReviewDate(cadence, new Date(`${today}T00:00:00Z`));
+        const [activated] = await tx.update(employeeAccessRights).set({
+          status: "active",
+          nextReviewAt,
+          updatedAt: new Date(),
+        }).where(eq(employeeAccessRights.id, row.id)).returning();
+        activatedRows.push(activated);
         await appendEmployeeAccessGovernanceEvent(tx, {
-          accessRightId: row.id,
-          employeeId: row.employeeId,
+          accessRightId: activated.id,
+          employeeId: activated.employeeId,
           eventType: "Activated",
           actorSnapshot: "System",
           reason: "The approved grant reached its scheduled start date.",
-          payload: { status: "active", grantDate: row.grantDate },
+          payload: { status: "active", grantDate: row.grantDate, nextReviewAt, reviewCadence: cadence },
         });
       }
       const expiredRows = await tx.update(employeeAccessRights).set({
@@ -572,7 +585,7 @@ async function expireDueEmployeeAccessRights() {
           payload: { status: "expired", expiresAt: row.expiresAt },
         });
       }
-      return expiredRows.length + readyRows.length;
+      return expiredRows.length + activatedRows.length;
     });
   } catch (error) {
     console.error("Failed to expire employee access rights:", error);
@@ -4733,6 +4746,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     statusChangeReason: z.string().trim().max(4000).nullable().optional(),
     acknowledgeDependencyImpact: z.boolean().optional(),
   });
+  const updateServerRequestSchema = serverRequestSchema
+    .omit({ additionalTechnicalOwnerIds: true, accessReviewCadence: true })
+    .partial()
+    .extend({
+      additionalTechnicalOwnerIds: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+      accessReviewCadence: z.enum(["quarterly", "semi_annual", "annual", "manual"]).optional(),
+    });
   const serverUnavailableStatuses = new Set(["maintenance", "offline", "degraded"]);
   const serverPurposeIsActive = async (value: string) => {
     const [option] = await db.select({ isActive: dropdownOptions.isActive }).from(dropdownOptions).where(and(
@@ -4875,6 +4895,68 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  const validateTechnicalOwnerIds = async (executor: any, ids: string[] | null | undefined) => {
+    const uniqueIds = Array.from(new Set(ids ?? []));
+    if (!uniqueIds.length) return uniqueIds;
+    const found = await executor.select({ id: employees.id }).from(employees).where(inArray(employees.id, uniqueIds));
+    if (found.length !== uniqueIds.length) {
+      throw Object.assign(new Error("One or more technical owners no longer exist"), { status: 400 });
+    }
+    return uniqueIds;
+  };
+  const readEmployeeNames = async (executor: any, ids: string[]) => {
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (!uniqueIds.length) return new Map<string, string>();
+    const rows = await executor.select({
+      id: employees.id,
+      name: sql<string>`concat_ws(' ', ${employees.firstName}, ${employees.lastName})`,
+    }).from(employees).where(inArray(employees.id, uniqueIds));
+    return new Map<string, string>(rows.map((row: { id: string; name: string }) => [row.id, row.name]));
+  };
+  const expandApplicationOwnerNames = async (executor: any, rows: any[], includeEmployeeNames = true) => {
+    if (!includeEmployeeNames) return rows.map(row => ({
+      ...row,
+      additionalTechnicalOwnerIds: Array.isArray(row.additionalTechnicalOwnerIds) ? row.additionalTechnicalOwnerIds : [],
+      additionalTechnicalOwnerNames: [],
+      technicalOwnerNames: [],
+    }));
+    const names = await readEmployeeNames(executor, rows.flatMap(row => [
+      row.technicalOwner,
+      ...(Array.isArray(row.additionalTechnicalOwnerIds) ? row.additionalTechnicalOwnerIds : []),
+    ]).filter((id): id is string => typeof id === "string"));
+    return rows.map(row => {
+      const additionalIds: string[] = Array.isArray(row.additionalTechnicalOwnerIds)
+        ? Array.from(new Set(row.additionalTechnicalOwnerIds.filter((id: unknown): id is string => typeof id === "string")))
+        : [];
+      const additionalTechnicalOwnerNames = additionalIds.map((id: string) => names.get(id)).filter((name): name is string => Boolean(name));
+      const technicalOwnerNames = Array.from(new Set([
+        ...(row.technicalOwnerName ? [row.technicalOwnerName] : []),
+        ...additionalTechnicalOwnerNames,
+      ]));
+      return { ...row, additionalTechnicalOwnerIds: additionalIds, additionalTechnicalOwnerNames, technicalOwnerNames };
+    });
+  };
+  const expandServerOwnerNames = async (executor: any, rows: any[], includeEmployeeNames = true) => {
+    if (!includeEmployeeNames) return rows.map(row => ({
+      ...row,
+      additionalTechnicalOwnerIds: Array.isArray(row.additionalTechnicalOwnerIds) ? row.additionalTechnicalOwnerIds : [],
+      additionalTechnicalOwnerNames: [],
+    }));
+    const names = await readEmployeeNames(executor, rows.flatMap(row =>
+      Array.isArray(row.additionalTechnicalOwnerIds) ? row.additionalTechnicalOwnerIds : [],
+    ).filter((id): id is string => typeof id === "string"));
+    return rows.map(row => {
+      const additionalIds: string[] = Array.isArray(row.additionalTechnicalOwnerIds)
+        ? Array.from(new Set(row.additionalTechnicalOwnerIds.filter((id: unknown): id is string => typeof id === "string")))
+        : [];
+      return {
+        ...row,
+        additionalTechnicalOwnerIds: additionalIds,
+        additionalTechnicalOwnerNames: additionalIds.map((id: string) => names.get(id)).filter((name: string | undefined): name is string => Boolean(name)),
+      };
+    });
+  };
+
   app.get("/api/applications", requireAuth, requireModule("cmdb"), requireAnyPermission("asset_update", "cmdb_view", "system_admin"), async (req, res) => {
     try {
       const employeeDirectoryEnabled = await isFeatureEnabled("asset_management");
@@ -4904,6 +4986,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
           ilike(cmdbApplications.criticalityRationale, term),
           sql`EXISTS (SELECT 1 FROM employees e WHERE e.id = ${cmdbApplications.businessOwner} AND concat_ws(' ', e.first_name, e.last_name) ILIKE ${term})`,
           sql`EXISTS (SELECT 1 FROM employees e WHERE e.id = ${cmdbApplications.technicalOwner} AND concat_ws(' ', e.first_name, e.last_name) ILIKE ${term})`,
+          sql`EXISTS (
+            SELECT 1 FROM employees e
+            WHERE e.id IN (SELECT jsonb_array_elements_text(COALESCE(${cmdbApplications.additionalTechnicalOwnerIds}, '[]'::jsonb)))
+              AND concat_ws(' ', e.first_name, e.last_name) ILIKE ${term}
+          )`,
         )!);
       }
       const where = conditions.length ? and(...conditions)! : sql`true`;
@@ -4918,6 +5005,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           businessOwnerName: employeeDirectoryEnabled ? sql<string | null>`(SELECT concat_ws(' ', first_name, last_name) FROM employees WHERE id = ${cmdbApplications.businessOwner})` : sql<string | null>`NULL`,
           technicalOwner: cmdbApplications.technicalOwner,
           technicalOwnerName: employeeDirectoryEnabled ? sql<string | null>`(SELECT concat_ws(' ', first_name, last_name) FROM employees WHERE id = ${cmdbApplications.technicalOwner})` : sql<string | null>`NULL`,
+          additionalTechnicalOwnerIds: cmdbApplications.additionalTechnicalOwnerIds,
+          accessReviewCadence: cmdbApplications.accessReviewCadence,
           hostingType: cmdbApplications.hostingType,
           applicationUrl: cmdbApplications.applicationUrl,
           authenticationMethod: cmdbApplications.authenticationMethod,
@@ -4934,7 +5023,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .limit(pageSize).offset((page - 1) * pageSize),
         db.select({ total: sql<number>`count(*)::int` }).from(cmdbApplications).where(where),
       ]);
-      res.json({ data, total, page, pageSize });
+      res.json({ data: await expandApplicationOwnerNames(db, data, employeeDirectoryEnabled), total, page, pageSize });
     } catch (error) {
       respondWithApiError(res, error, "Failed to load applications");
     }
@@ -4946,6 +5035,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await hasActiveDropdownValue("application_category", input.category))) {
         return res.status(400).json({ message: "Select an active application category from System Dropdowns" });
       }
+      input.additionalTechnicalOwnerIds = (await validateTechnicalOwnerIds(db, input.additionalTechnicalOwnerIds))
+        .filter(id => id !== input.technicalOwner);
       const [row] = await db.insert(cmdbApplications).values(input).returning();
       await logAudit(req.user?.id, "CREATE", "cmdb_applications", row.id, row.name, null, row, req);
       res.status(201).json(row);
@@ -4958,12 +5049,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.put("/api/applications/:id", requireAuth, requireModule("cmdb"), requirePermission("asset_update"), async (req, res) => {
     try {
-      const input = insertCmdbApplicationSchema.partial().parse(req.body);
+      const input = updateCmdbApplicationSchema.parse(req.body);
       if (input.category && !(await hasActiveDropdownValue("application_category", input.category))) {
         return res.status(400).json({ message: "Select an active application category from System Dropdowns" });
       }
       const [previous] = await db.select().from(cmdbApplications).where(eq(cmdbApplications.id, req.params.id));
       if (!previous) return res.status(404).json({ message: "Application not found" });
+      if (input.additionalTechnicalOwnerIds !== undefined) {
+        input.additionalTechnicalOwnerIds = (await validateTechnicalOwnerIds(db, input.additionalTechnicalOwnerIds))
+          .filter(id => id !== (input.technicalOwner ?? previous.technicalOwner));
+      }
       const [row] = await db.update(cmdbApplications).set({ ...input, updatedAt: new Date() })
         .where(eq(cmdbApplications.id, req.params.id)).returning();
       await logAudit(req.user?.id, "UPDATE", "cmdb_applications", row.id, row.name, previous, row, req);
@@ -4988,6 +5083,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         businessOwnerName: employeeDirectoryEnabled ? sql<string | null>`(SELECT concat_ws(' ', first_name, last_name) FROM employees WHERE id = ${cmdbApplications.businessOwner})` : sql<string | null>`NULL`,
         technicalOwner: cmdbApplications.technicalOwner,
         technicalOwnerName: employeeDirectoryEnabled ? sql<string | null>`(SELECT concat_ws(' ', first_name, last_name) FROM employees WHERE id = ${cmdbApplications.technicalOwner})` : sql<string | null>`NULL`,
+        additionalTechnicalOwnerIds: cmdbApplications.additionalTechnicalOwnerIds,
+        accessReviewCadence: cmdbApplications.accessReviewCadence,
         hostingType: cmdbApplications.hostingType,
         applicationUrl: cmdbApplications.applicationUrl,
         authenticationMethod: cmdbApplications.authenticationMethod,
@@ -5001,7 +5098,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         updatedAt: cmdbApplications.updatedAt,
       }).from(cmdbApplications).where(eq(cmdbApplications.id, req.params.id)).limit(1);
       if (!application) return res.status(404).json({ message: "Application not found" });
-      res.json(application);
+      res.json((await expandApplicationOwnerNames(db, [application], employeeDirectoryEnabled))[0]);
     } catch (error) {
       respondWithApiError(res, error, "Failed to load application");
     }
@@ -5094,6 +5191,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .limit(pageSize).offset((page - 1) * pageSize),
         db.select({ total: sql<number>`count(*)::int` }).from(servers).where(where),
       ]);
+      const employeeDirectoryEnabled = await isFeatureEnabled("asset_management");
       const hostedApplications = data.length ? await db.select({
         serverId: applicationServerLinks.serverId,
         id: cmdbApplications.id,
@@ -5109,7 +5207,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         applicationsByServer.set(application.serverId, serverApps);
       }
       res.json({
-        data: data.map(server => ({ ...server, hostedApplications: applicationsByServer.get(server.id) ?? [] })),
+        data: await expandServerOwnerNames(db, data.map(server => ({
+          ...server,
+          hostedApplications: applicationsByServer.get(server.id) ?? [],
+        })), employeeDirectoryEnabled),
         total, page, pageSize,
       });
     } catch (error) {
@@ -5130,6 +5231,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       } = parsed.data;
       const applicationIds = applicationIdsInput ?? [];
       const portServices = portServicesInput ?? [];
+      input.additionalTechnicalOwnerIds = await validateTechnicalOwnerIds(db, input.additionalTechnicalOwnerIds);
       if (!(await hasActiveDropdownValue("os_platform", input.osPlatform))) {
         return res.status(400).json({ message: "Select an active OS platform from System Dropdowns" });
       }
@@ -5184,7 +5286,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.put("/api/servers/:id", requireAuth, requireModule("cmdb"), requirePermission("asset_update"), async (req, res) => {
     try {
-      const parsed = serverRequestSchema.partial().safeParse(req.body);
+      const parsed = updateServerRequestSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ message: "Invalid server data", errors: parsed.error.issues });
       const {
         applicationIds,
@@ -5193,6 +5295,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         acknowledgeDependencyImpact,
         ...input
       } = parsed.data;
+      if (input.additionalTechnicalOwnerIds !== undefined) {
+        input.additionalTechnicalOwnerIds = await validateTechnicalOwnerIds(db, input.additionalTechnicalOwnerIds);
+      }
       if (input.osPlatform && !(await hasActiveDropdownValue("os_platform", input.osPlatform))) {
         return res.status(400).json({ message: "Select an active OS platform from System Dropdowns" });
       }
@@ -5972,18 +6077,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
         criticalityRating: cmdbApplications.criticalityRating,
         businessOwner: cmdbApplications.businessOwner,
         technicalOwner: cmdbApplications.technicalOwner,
-        ownerName: sql<string | null>`COALESCE(
-          (SELECT concat_ws(' ', e.first_name, e.last_name) FROM employees e WHERE e.id = ${cmdbApplications.businessOwner}),
-          (SELECT concat_ws(' ', e.first_name, e.last_name) FROM employees e WHERE e.id = ${cmdbApplications.technicalOwner})
-        )`,
+        additionalTechnicalOwnerIds: cmdbApplications.additionalTechnicalOwnerIds,
+        accessReviewCadence: cmdbApplications.accessReviewCadence,
       }).from(cmdbApplications),
       executor.select({
         id: servers.id,
         hostname: servers.hostname,
         status: servers.status,
         environment: servers.environment,
+        additionalTechnicalOwnerIds: servers.additionalTechnicalOwnerIds,
+        accessReviewCadence: servers.accessReviewCadence,
       }).from(servers),
     ]);
+    const additionalOwnerIds = Array.from(new Set([
+      ...applicationRows.flatMap((row: any) => Array.isArray(row.additionalTechnicalOwnerIds) ? row.additionalTechnicalOwnerIds : []),
+      ...serverRows.flatMap((row: any) => Array.isArray(row.additionalTechnicalOwnerIds) ? row.additionalTechnicalOwnerIds : []),
+    ].filter((id): id is string => typeof id === "string" && Boolean(id))));
+    const relatedOwnerIds = Array.from(new Set([
+      ...applicationRows.flatMap((row: any) => [row.businessOwner, row.technicalOwner]),
+      ...additionalOwnerIds,
+    ].filter((id): id is string => typeof id === "string" && Boolean(id))));
+    const ownerRows = relatedOwnerIds.length ? await executor.select({
+      id: employees.id,
+      name: sql<string>`concat_ws(' ', ${employees.firstName}, ${employees.lastName})`,
+    }).from(employees).where(inArray(employees.id, relatedOwnerIds)) : [];
+    const ownerNames = new Map<string, string>(ownerRows.map((row: any) => [row.id, row.name]));
     const catalog: Array<{
       key: string;
       id: string;
@@ -5994,6 +6112,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       criticalSystem: boolean;
       ownerName: string | null;
       ownerEmployeeIds: string[];
+      reviewCadence: AccessReviewCadence;
     }> = [];
     const seen = new Set<string>();
     const normalized = (value: unknown) => normalizeLookupKey(String(value ?? ""));
@@ -6007,6 +6126,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     for (const application of applicationRows) {
       if (normalized(application.status) !== "active") continue;
       const name = String(application.name ?? "").trim();
+      const technicalOwners = Array.isArray(application.additionalTechnicalOwnerIds)
+        ? application.additionalTechnicalOwnerIds.filter((id: unknown): id is string => typeof id === "string")
+        : [];
+      const ownerEmployeeIds: string[] = Array.from(new Set<string>([
+        application.businessOwner,
+        application.technicalOwner,
+        ...technicalOwners,
+      ].filter((id): id is string => typeof id === "string" && Boolean(id))));
       add({
         id: application.id,
         name,
@@ -6014,14 +6141,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         accessType: "application",
         source: "application",
         criticalSystem: ["p1", "critical"].includes(normalized(application.criticalityRating)),
-        ownerName: application.ownerName,
-        ownerEmployeeIds: [application.businessOwner, application.technicalOwner].filter((id): id is string => Boolean(id)),
+        ownerName: ownerEmployeeIds.map(id => ownerNames.get(id)).filter((owner): owner is string => Boolean(owner)).join(" · ") || null,
+        ownerEmployeeIds,
+        reviewCadence: (application.accessReviewCadence || DEFAULT_ACCESS_REVIEW_CADENCE) as AccessReviewCadence,
       });
     }
 
     for (const server of serverRows) {
       if (["offline", "inactive", "disabled", "retired", "disposed", "decommissioned", "removed"].includes(normalized(server.status))) continue;
       const hostname = String(server.hostname ?? "").trim();
+      const ownerEmployeeIds: string[] = Array.isArray(server.additionalTechnicalOwnerIds)
+        ? Array.from(new Set<string>(server.additionalTechnicalOwnerIds.filter((id: unknown): id is string => typeof id === "string" && Boolean(id))))
+        : [];
       add({
         id: server.id,
         name: hostname,
@@ -6029,8 +6160,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         accessType: "server_remote_access",
         source: "server",
         criticalSystem: normalized(server.environment) === "production",
-        ownerName: null,
-        ownerEmployeeIds: [],
+        ownerName: ownerEmployeeIds.map(id => ownerNames.get(id)).filter((owner): owner is string => Boolean(owner)).join(" · ") || null,
+        ownerEmployeeIds,
+        reviewCadence: (server.accessReviewCadence || DEFAULT_ACCESS_REVIEW_CADENCE) as AccessReviewCadence,
       });
     }
 
@@ -6781,6 +6913,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const parsed = z.object({
         page: z.coerce.number().int().min(1).default(1),
         pageSize: z.enum(["20", "50"]).default("20").transform(Number),
+        reviewView: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
         employeeId: z.string().trim().min(1).optional(),
         accessType: z.enum(ACCESS_TYPES).optional(),
         department: z.string().trim().min(1).max(200).optional(),
@@ -6868,7 +7001,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       throughDate.setDate(throughDate.getDate() + 30);
       const through = toDateInputValue(throughDate);
       const conditions = [...commonConditions];
-      if (filters.status === "revoked" || filters.status === "expired_overdue" || filters.status === "expiry_review" || filters.status === "rejected" ||
+      if (filters.reviewView) {
+        conditions.push(eq(employeeAccessRights.status, "active"));
+      } else if (filters.status === "revoked" || filters.status === "expired_overdue" || filters.status === "expiry_review" || filters.status === "rejected" ||
         filters.status === "pending_approval" || filters.status === "pending_provisioning") {
         if (filters.status === "expired_overdue" || filters.status === "expiry_review") {
           conditions.push(or(
@@ -6970,6 +7105,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         lastCertifiedAt: employeeAccessRights.lastCertifiedAt,
         lastCertifiedByUserId: employeeAccessRights.lastCertifiedByUserId,
         lastCertifiedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS certify_event WHERE certify_event.access_right_id = ${employeeAccessRights.id} AND certify_event.event_type = 'Certified' ORDER BY certify_event.occurred_at DESC LIMIT 1)`,
+        lastCertifiedRole: sql<string | null>`(SELECT payload ->> 'certifierRole' FROM employee_access_governance_events AS certify_event WHERE certify_event.access_right_id = ${employeeAccessRights.id} AND certify_event.event_type = 'Certified' ORDER BY certify_event.occurred_at DESC LIMIT 1)`,
+        lastCertificationReason: sql<string | null>`(SELECT reason FROM employee_access_governance_events AS certify_event WHERE certify_event.access_right_id = ${employeeAccessRights.id} AND certify_event.event_type = 'Certified' ORDER BY certify_event.occurred_at DESC LIMIT 1)`,
         revocationReason: employeeAccessRights.revocationReason,
         revokedAt: employeeAccessRights.revokedAt,
         revokedBy: sql<string | null>`(SELECT actor_snapshot FROM employee_access_governance_events AS revoke_event WHERE revoke_event.access_right_id = ${employeeAccessRights.id} AND revoke_event.event_type = 'Revoked' ORDER BY revoke_event.occurred_at DESC LIMIT 1)`,
@@ -6991,15 +7128,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .offset((filters.page - 1) * filters.pageSize);
 
       res.json({
-        records: records.map(record => ({
-          ...record,
-          grantType: !record.requestedAt && record.expiresAt ? "time_bound" : record.grantType,
-          expiryState: getAccessExpiryState(record.status, record.expiresAt),
-          criticalSystem: currentCatalog.some(item => item.source === record.catalogSource && item.id === record.catalogItemId && item.criticalSystem),
-          systemOwner: currentCatalog.find(item => item.source === record.catalogSource && item.id === record.catalogItemId)?.ownerName ?? null,
-          systemOwnerEmployeeIds: currentCatalog.find(item => item.source === record.catalogSource && item.id === record.catalogItemId)?.ownerEmployeeIds ?? [],
-          reviewDue: record.status === "active" && Boolean(record.nextReviewAt && record.nextReviewAt <= today),
-        })),
+        records: records.map(record => {
+          const target = currentCatalog.find(item => item.source === record.catalogSource && item.id === record.catalogItemId);
+          const reviewCadence = target?.reviewCadence ?? DEFAULT_ACCESS_REVIEW_CADENCE;
+          const reviewAnchor = record.lastCertifiedAt
+            ? new Date(record.lastCertifiedAt)
+            : new Date(`${record.grantDate}T00:00:00Z`);
+          const nextReviewAt = record.nextReviewAt ?? (record.status === "active"
+            ? nextAccessReviewDate(reviewCadence, reviewAnchor)
+            : null);
+          return {
+            ...record,
+            grantType: !record.requestedAt && record.expiresAt ? "time_bound" : record.grantType,
+            expiryState: getAccessExpiryState(record.status, record.expiresAt),
+            criticalSystem: target?.criticalSystem ?? false,
+            systemOwner: target?.ownerName ?? null,
+            systemOwnerEmployeeIds: target?.ownerEmployeeIds ?? [],
+            reviewCadence,
+            nextReviewAt,
+            reviewDue: record.status === "active" && Boolean(nextReviewAt && nextReviewAt <= today),
+          };
+        }),
         total,
         page: filters.page,
         pageSize: filters.pageSize,
@@ -7136,14 +7285,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
           throw Object.assign(new Error("Provisioning evidence has already been recorded"), { status: 409 });
         }
         const startsNow = current.grantDate <= today;
-        const nextReview = new Date(now);
-        nextReview.setDate(nextReview.getDate() + 90);
+        const target = (await getAccessSystemCatalog(tx)).find(item =>
+          item.source === current.catalogSource && item.id === current.catalogItemId,
+        );
+        const reviewCadence = target?.reviewCadence ?? DEFAULT_ACCESS_REVIEW_CADENCE;
         const [updated] = await tx.update(employeeAccessRights).set({
           status: startsNow ? "active" : "pending_provisioning",
           provisionedByUserId: actor?.id ?? null,
           provisionedAt: now,
           provisioningEvidence: evidence,
-          nextReviewAt: startsNow ? toDateInputValue(nextReview) : null,
+          nextReviewAt: startsNow ? nextAccessReviewDate(reviewCadence, now) : null,
           updatedAt: now,
         }).where(eq(employeeAccessRights.id, current.id)).returning();
         await appendEmployeeAccessGovernanceEvent(tx, {
@@ -7156,6 +7307,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           payload: {
             status: updated.status,
             grantDate: updated.grantDate,
+            reviewCadence,
+            nextReviewAt: updated.nextReviewAt,
             scheduled: !startsNow,
             ...(isSelfFulfillment ? {
               selfFulfilledByPolicy: true,
@@ -7187,25 +7340,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
         const hasCertifierPermission = Array.isArray(actor?.permissions) &&
           (actor.permissions.includes("access_review_certify") || actor.permissions.includes("system_admin"));
-        let isApplicationOwner = false;
-        if (current.catalogSource === "application" && current.catalogItemId && actor?.employeeId) {
-          const [application] = await tx.select({
-            businessOwner: cmdbApplications.businessOwner,
-            technicalOwner: cmdbApplications.technicalOwner,
-          }).from(cmdbApplications).where(eq(cmdbApplications.id, current.catalogItemId));
-          isApplicationOwner = Boolean(application &&
-            [application.businessOwner, application.technicalOwner].includes(actor.employeeId));
-        }
-        if (!hasCertifierPermission && !isApplicationOwner) {
-          throw Object.assign(new Error("Only an application owner or authorized reviewer can certify this grant"), { status: 403 });
+        const target = (await getAccessSystemCatalog(tx)).find(item =>
+          item.source === current.catalogSource && item.id === current.catalogItemId,
+        );
+        const isSystemOwner = Boolean(actor?.employeeId && target?.ownerEmployeeIds.includes(actor.employeeId));
+        if (!hasCertifierPermission && !isSystemOwner) {
+          throw Object.assign(new Error("Only a system owner or authorized reviewer can certify this grant"), { status: 403 });
         }
         const certifiedAt = new Date();
-        const nextReview = new Date(certifiedAt);
-        nextReview.setDate(nextReview.getDate() + 90);
+        const reviewCadence = target?.reviewCadence ?? DEFAULT_ACCESS_REVIEW_CADENCE;
+        const nextReviewAt = nextAccessReviewDate(reviewCadence, certifiedAt);
+        const actorRoleNames = Array.isArray(actor?.roles)
+          ? actor.roles.map((role: any) => typeof role === "string" ? role : role?.name)
+            .filter((role: unknown): role is string => typeof role === "string" && Boolean(role.trim()))
+          : [];
+        const certifierRole = actorRoleNames.length
+          ? actorRoleNames.join(", ")
+          : Array.isArray(actor?.permissions) && actor.permissions.includes("system_admin")
+            ? "System Administrator"
+            : hasCertifierPermission ? "Access Reviewer" : "System Owner";
         const [updated] = await tx.update(employeeAccessRights).set({
           lastCertifiedAt: certifiedAt,
           lastCertifiedByUserId: actor?.id ?? null,
-          nextReviewAt: toDateInputValue(nextReview),
+          nextReviewAt,
           updatedAt: certifiedAt,
         }).where(eq(employeeAccessRights.id, current.id)).returning();
         await appendEmployeeAccessGovernanceEvent(tx, {
@@ -7215,7 +7372,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
           actorUserId: actor?.id,
           actorSnapshot: actor?.username ?? actor?.email ?? actor?.id ?? "User",
           reason,
-          payload: { nextReviewAt: updated.nextReviewAt },
+          payload: {
+            nextReviewAt: updated.nextReviewAt,
+            reviewCadence,
+            certifierRole,
+            certifierEmployeeId: actor?.employeeId ?? null,
+          },
         });
         return updated;
       });
