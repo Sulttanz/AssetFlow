@@ -13933,7 +13933,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      const previousVote = { decision: existing.decision, comments: existing.comments };
       let approval: Awaited<ReturnType<typeof storage.updateChangeApproval>>;
       try {
         approval = await storage.updateChangeApproval(
@@ -13942,9 +13941,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
           req.body.decision,
           req.body.comments,
           existing.reviewVersion,
+          {
+            actorId: user.id,
+            ipAddress: req.ip,
+            userAgent: req.get("user-agent"),
+          },
         );
       } catch (saveError) {
         console.error("Failed to save CAB vote:", saveError);
+        if ((saveError as { code?: string })?.code === "CAB_AUDIT_UNAVAILABLE") {
+          return res.status(503).json({
+            message: "Your CAB vote was not recorded because its audit record could not be saved. The approval remains pending. Please try again later.",
+            code: "CAB_AUDIT_UNAVAILABLE",
+          });
+        }
         try {
           const [currentChange, currentApprovals] = await Promise.all([
             storage.getChange(req.params.changeId),
@@ -14001,24 +14011,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
         return res.status(409).json({ message: "This CAB approval was already voted on or removed" });
       }
-
-      await logAudit(
-        user.id,
-        "UPDATE",
-        "change_approvals",
-        approval.id,
-        `CAB approver ${existing.approverLabel || existing.originalApproverId} on change ${req.params.changeId}`,
-        previousVote,
-        {
-          changeId: req.params.changeId,
-          approverId: existing.originalApproverId,
-          approverLabel: existing.approverLabel,
-          decision: approval.decision,
-          comments: approval.comments,
-          decidedAt: approval.decidedAt,
-        },
-        req,
-      );
 
       await publishCabChange();
       const currentChange = await storage.getChange(req.params.changeId);

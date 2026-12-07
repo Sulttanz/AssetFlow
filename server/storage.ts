@@ -601,7 +601,14 @@ export interface IStorage {
   getChangeApprovals(changeId: string): Promise<ChangeApproval[]>;
   getAllChangeApprovalRecords(changeId: string): Promise<ChangeApproval[]>;
   createChangeApproval(approval: InsertChangeApproval): Promise<ChangeApproval>;
-  updateChangeApproval(changeId: string, id: string, decision: string, comments?: string, expectedReviewVersion?: number): Promise<ChangeApproval | undefined>;
+  updateChangeApproval(
+    changeId: string,
+    id: string,
+    decision: string,
+    comments?: string,
+    expectedReviewVersion?: number,
+    auditContext?: { actorId: string; ipAddress?: string | null; userAgent?: string | null },
+  ): Promise<ChangeApproval | undefined>;
   removeChangeApproval(id: string, removedById: string, auditContext?: {
     ipAddress?: string | null;
     userAgent?: string | null;
@@ -3155,7 +3162,14 @@ export class MemStorage implements IStorage {
     }
     return { id: randomUUID(), ...approval, approverId: approver.id, originalApproverId: approver.id, approverLabel: [approver.firstName, approver.lastName].filter(Boolean).join(" ") || approver.username, decision: approval.decision ?? "pending", comments: approval.comments ?? null, decidedAt: null, reviewVersion: 1, decisionHistory: [], removedAt: null, removedById: null, removedByLabel: null, createdAt: new Date() };
   }
-  async updateChangeApproval(_changeId: string, _id: string, _decision: string, _comments?: string, _expectedReviewVersion?: number): Promise<ChangeApproval | undefined> { return undefined; }
+  async updateChangeApproval(
+    _changeId: string,
+    _id: string,
+    _decision: string,
+    _comments?: string,
+    _expectedReviewVersion?: number,
+    _auditContext?: { actorId: string; ipAddress?: string | null; userAgent?: string | null },
+  ): Promise<ChangeApproval | undefined> { return undefined; }
   async removeChangeApproval(
     _id: string,
     _removedById: string,
@@ -5462,6 +5476,7 @@ export class DatabaseStorage implements IStorage {
     decision: string,
     comments?: string,
     expectedReviewVersion?: number,
+    auditContext?: { actorId: string; ipAddress?: string | null; userAgent?: string | null },
   ): Promise<ChangeApproval | undefined> {
     return db.transaction(async tx => {
       // Lock the parent before updating any vote. Votes on separate approvals
@@ -5485,7 +5500,7 @@ export class DatabaseStorage implements IStorage {
       // locks the user first and then its FK action updates approvals; locking
       // these rows in the opposite order here can deadlock deletion against a
       // vote that is waiting for the same user.
-      const [candidate] = await tx.select({ approverId: changeApprovals.approverId })
+      const [candidate] = await tx.select()
         .from(changeApprovals).where(pendingConditions);
       if (!candidate?.approverId) return undefined;
       // Account deactivation and deletion both lock the user row. Taking this
@@ -5494,15 +5509,46 @@ export class DatabaseStorage implements IStorage {
       const [activeApprover] = await tx.select({ id: users.id }).from(users)
         .where(and(eq(users.id, candidate.approverId), eq(users.isActive, true))).for("update");
       if (!activeApprover) return undefined;
-      const [pending] = await tx.select({ approverId: changeApprovals.approverId })
+      const [previous] = await tx.select()
         .from(changeApprovals).where(pendingConditions).for("update");
-      if (!pending?.approverId || pending.approverId !== candidate.approverId) return undefined;
+      if (!previous?.approverId || previous.approverId !== candidate.approverId) return undefined;
 
       const [approval] = await tx.update(changeApprovals)
         .set({ decision, comments: comments ?? null, decidedAt: new Date() })
         .where(pendingConditions)
         .returning();
       if (!approval) return undefined;
+
+      if (auditContext) {
+        try {
+          await tx.insert(auditLogs).values({
+            userId: auditContext.actorId,
+            action: "UPDATE",
+            tableName: "change_approvals",
+            recordId: approval.id,
+            recordName: `CAB approver ${previous.approverLabel || previous.originalApproverId} on change ${changeId}`,
+            oldValues: JSON.stringify({
+              decision: previous.decision,
+              comments: previous.comments,
+            }),
+            newValues: JSON.stringify({
+              changeId,
+              approverId: previous.originalApproverId,
+              approverLabel: previous.approverLabel,
+              decision: approval.decision,
+              comments: approval.comments,
+              decidedAt: approval.decidedAt,
+            }),
+            ipAddress: auditContext.ipAddress ?? null,
+            userAgent: auditContext.userAgent ?? null,
+          });
+        } catch (cause) {
+          throw Object.assign(new Error("CAB vote audit record could not be saved"), {
+            code: "CAB_AUDIT_UNAVAILABLE",
+            cause,
+          });
+        }
+      }
 
       const active = await tx.select({ decision: changeApprovals.decision })
         .from(changeApprovals)

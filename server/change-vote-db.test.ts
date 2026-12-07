@@ -8031,6 +8031,124 @@ describe.skipIf(!databaseIntegrationEnabled)("concurrent CAB votes (PostgreSQL a
     }
   });
 
+  it("does not save a CAB vote when its audit event cannot be stored", async () => {
+    const voterId = randomUUID();
+    const changeId = randomUUID();
+    const approvalId = randomUUID();
+    await db.insert(users).values({
+      id: voterId,
+      username: `voter-${voterId}`,
+      email: `${voterId}@example.invalid`,
+      password: "test-only",
+      firstName: "CAB",
+      lastName: "Voter",
+    });
+    await db.insert(changes).values({
+      id: changeId,
+      changeNumber: `TEST-${changeId}`,
+      title: "CAB vote audit persistence failure",
+      status: "submitted",
+      cabRequired: true,
+    });
+    await db.insert(changeApprovals).values({
+      id: approvalId,
+      changeId,
+      approverId: voterId,
+      originalApproverId: voterId,
+      approverLabel: "CAB Voter",
+      decision: "pending",
+    });
+    const permissionSpy = vi.spyOn(storage, "getUserPermissions").mockResolvedValue(["change_approve"]);
+
+    try {
+      await appPool.query(`
+        CREATE FUNCTION reject_cab_vote_audit() RETURNS trigger AS $$
+        BEGIN
+          IF NEW.table_name = 'change_approvals' AND NEW.action = 'UPDATE' THEN
+            RAISE EXCEPTION 'simulated vote audit storage outage';
+          END IF;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE TRIGGER reject_cab_vote_audit
+        BEFORE INSERT ON audit_logs
+        FOR EACH ROW EXECUTE FUNCTION reject_cab_vote_audit();
+      `);
+
+      const castVote = (comments: string) => fetch(
+        `${baseUrl}/api/changes/${changeId}/approvals/${approvalId}`,
+        {
+          method: "PUT",
+          headers: {
+            "content-type": "application/json",
+            "x-test-user": voterId,
+            "x-forwarded-for": "198.51.100.65",
+            "user-agent": "cab-vote-audit-failed-attempt",
+          },
+          body: JSON.stringify({ decision: "approved", comments }),
+        },
+      );
+      const failedResponse = await castVote("Must not be saved without audit");
+      expect(failedResponse.status).toBe(503);
+      expect(await failedResponse.json()).toEqual({
+        message: "Your CAB vote was not recorded because its audit record could not be saved. The approval remains pending. Please try again later.",
+        code: "CAB_AUDIT_UNAVAILABLE",
+      });
+
+      const [unchangedApproval] = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.id, approvalId));
+      expect(unchangedApproval).toMatchObject({
+        decision: "pending",
+        comments: null,
+        decidedAt: null,
+      });
+      const [unchangedChange] = await db.select().from(changes).where(eq(changes.id, changeId));
+      expect(unchangedChange).toMatchObject({ status: "submitted", approvedAt: null });
+      expect(await db.select().from(auditLogs).where(eq(auditLogs.recordId, approvalId))).toHaveLength(0);
+
+      await appPool.query("DROP TRIGGER reject_cab_vote_audit ON audit_logs");
+      const retryResponse = await castVote("Saved with its audit record");
+      expect(retryResponse.status).toBe(200);
+      expect(await retryResponse.json()).toMatchObject({
+        decision: "approved",
+        comments: "Saved with its audit record",
+      });
+
+      const [savedApproval] = await db.select().from(changeApprovals)
+        .where(eq(changeApprovals.id, approvalId));
+      expect(savedApproval).toMatchObject({
+        decision: "approved",
+        comments: "Saved with its audit record",
+      });
+      expect(savedApproval.decidedAt).toBeInstanceOf(Date);
+      const [audit] = await db.select().from(auditLogs).where(eq(auditLogs.recordId, approvalId));
+      expect(audit).toMatchObject({
+        userId: voterId,
+        action: "UPDATE",
+        tableName: "change_approvals",
+        recordId: approvalId,
+        ipAddress: "198.51.100.65",
+        userAgent: "cab-vote-audit-failed-attempt",
+      });
+      expect(JSON.parse(audit.oldValues!)).toMatchObject({ decision: "pending", comments: null });
+      expect(JSON.parse(audit.newValues!)).toMatchObject({
+        changeId,
+        approverId: voterId,
+        approverLabel: "CAB Voter",
+        decision: "approved",
+        comments: "Saved with its audit record",
+        decidedAt: savedApproval.decidedAt!.toISOString(),
+      });
+    } finally {
+      await appPool.query("DROP TRIGGER IF EXISTS reject_cab_vote_audit ON audit_logs");
+      await appPool.query("DROP FUNCTION IF EXISTS reject_cab_vote_audit()");
+      await db.delete(auditLogs).where(eq(auditLogs.recordId, approvalId));
+      await db.delete(changes).where(eq(changes.id, changeId));
+      await db.delete(users).where(eq(users.id, voterId));
+      permissionSpy.mockRestore();
+    }
+  });
+
   it("allows only one concurrent CAB assignment across separate app instances", async () => {
     const managerIds = [randomUUID(), randomUUID()];
     const approverId = randomUUID();
