@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Pool } from "pg";
+import { insertServiceContractSchema, updateServiceContractSchema } from "@shared/schema";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 import {
   applyStartupMigrations,
@@ -199,6 +200,57 @@ describe("on-prem startup migrations", () => {
     expect(() => assertAdditiveMigration(migration, "20261211_users_optional_email.sql")).not.toThrow();
     expect(migration).toMatch(/btrim\(email\)\s*=\s*''/i);
     expect(migration).toMatch(/ALTER COLUMN email DROP NOT NULL/i);
+  });
+
+  it("adds optional service contract license fields without changing existing records", async () => {
+    const filename = "20270115_service_contract_license_fields.sql";
+    const migration = await readFile(`migrations/onprem/${filename}`, "utf8");
+    expect(() => assertAdditiveMigration(migration, filename)).not.toThrow();
+    for (const field of [
+      "ADD COLUMN IF NOT EXISTS contract_type text",
+      "ADD COLUMN IF NOT EXISTS vendor_name text",
+      "ADD COLUMN IF NOT EXISTS seat_quantity integer",
+      "ADD COLUMN IF NOT EXISTS annual_value numeric(15, 2)",
+      "ADD COLUMN IF NOT EXISTS application_id varchar",
+    ]) {
+      expect(migration.toLowerCase()).toContain(field.toLowerCase());
+    }
+    expect(migration).toMatch(/CREATE INDEX IF NOT EXISTS service_contracts_application_idx/i);
+    expect(migration).not.toMatch(/^\s*(?:DROP|DELETE\s+FROM|TRUNCATE)\b/im);
+
+    const legacyContract = {
+      contractNumber: "SC-LEGACY-001",
+      contractName: "Existing support",
+      startDate: "2026-01-01",
+      endDate: "2026-12-31",
+      contractType: null,
+      vendorName: null,
+      seatQuantity: null,
+      annualValue: null,
+      applicationId: null,
+    };
+    expect(insertServiceContractSchema.parse(legacyContract)).toMatchObject({
+      contractType: null,
+      vendorName: null,
+      seatQuantity: null,
+      annualValue: null,
+      applicationId: null,
+    });
+    expect(updateServiceContractSchema.parse({
+      contractType: "Software license",
+      vendorName: "Contoso Systems",
+      seatQuantity: 25,
+      annualValue: "1200.50",
+      applicationId: "application-id",
+    })).toMatchObject({
+      contractType: "Software license",
+      vendorName: "Contoso Systems",
+      seatQuantity: 25,
+      annualValue: "1200.50",
+      applicationId: "application-id",
+    });
+    expect(insertServiceContractSchema.safeParse({ ...legacyContract, seatQuantity: 0 }).success).toBe(false);
+    expect(insertServiceContractSchema.safeParse({ ...legacyContract, annualValue: "-1" }).success).toBe(false);
   });
 
   it("accepts the additive maintenance technician and vendor link migration", async () => {

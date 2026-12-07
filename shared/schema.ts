@@ -2238,6 +2238,11 @@ export const serviceContracts = pgTable("service_contracts", {
   projectId: varchar("project_id").references(() => projects.id, { onDelete: "set null" }),
   clientId: text("client_id"),
   slaPolicyId: varchar("sla_policy_id").references(() => slaPolicies.id, { onDelete: "set null" }),
+  contractType: text("contract_type"),
+  vendorName: text("vendor_name"),
+  seatQuantity: integer("seat_quantity"),
+  annualValue: decimal("annual_value", { precision: 15, scale: 2 }),
+  applicationId: varchar("application_id").references(() => cmdbApplications.id, { onDelete: "set null" }),
   startDate: date("start_date").notNull(),
   endDate: date("end_date").notNull(),
   renewalNoticeDays: integer("renewal_notice_days").notNull().default(60),
@@ -2248,6 +2253,7 @@ export const serviceContracts = pgTable("service_contracts", {
   uniqueIndex("service_contracts_contract_number_uq").on(sql`lower(btrim(${table.contractNumber}))`),
   index("service_contracts_project_idx").on(table.projectId),
   index("service_contracts_sla_policy_idx").on(table.slaPolicyId),
+  index("service_contracts_application_idx").on(table.applicationId),
   index("service_contracts_status_end_date_idx").on(table.status, table.endDate),
   check("service_contracts_dates_check", sql`${table.endDate} >= ${table.startDate}`),
   check("service_contracts_renewal_notice_check", sql`${table.renewalNoticeDays} BETWEEN 0 AND 3650`),
@@ -2271,6 +2277,10 @@ export const serviceContractsRelations = relations(serviceContracts, ({ one }) =
     fields: [serviceContracts.slaPolicyId],
     references: [slaPolicies.id],
   }),
+  application: one(cmdbApplications, {
+    fields: [serviceContracts.applicationId],
+    references: [cmdbApplications.id],
+  }),
 }));
 
 const serviceContractCalendarDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
@@ -2288,6 +2298,11 @@ const serviceContractInputFieldsSchema = createInsertSchema(serviceContracts).om
   projectId: z.string().nullable().optional(),
   clientId: z.string().nullable().optional(),
   slaPolicyId: z.string().nullable().optional(),
+  contractType: z.string().trim().max(120).nullable().optional(),
+  vendorName: z.string().trim().max(255).nullable().optional(),
+  seatQuantity: z.number().int().min(1).max(100_000_000).nullable().optional(),
+  annualValue: z.string().trim().regex(/^\d{1,13}(?:\.\d{1,2})?$/, "Annual value must be a non-negative amount with up to two decimal places").nullable().optional(),
+  applicationId: z.string().nullable().optional(),
   startDate: serviceContractCalendarDateSchema,
   endDate: serviceContractCalendarDateSchema,
   renewalNoticeDays: z.number().int().min(0).max(3650).default(60),

@@ -421,7 +421,7 @@ async function createServiceContract(req: any, res: any) {
     return res.status(201).json({ ...contract, status: getServiceContractStatus(contract) });
   } catch (error) {
     if (isDatabaseConstraintError(error, "23505")) return res.status(409).json({ message: "A service contract with this number already exists" });
-    if (isDatabaseConstraintError(error, "23503")) return res.status(400).json({ message: "The selected project or SLA policy does not exist" });
+    if (isDatabaseConstraintError(error, "23503")) return res.status(400).json({ message: "The selected project, SLA policy, or application does not exist" });
     console.error("Failed to create service contract:", error);
     return respondWithApiError(res, error, "Failed to create service contract");
   }
@@ -446,7 +446,7 @@ async function updateServiceContract(id: number, req: any, res: any) {
     return res.json({ ...updated, status: getServiceContractStatus(updated) });
   } catch (error) {
     if (isDatabaseConstraintError(error, "23505")) return res.status(409).json({ message: "A service contract with this number already exists" });
-    if (isDatabaseConstraintError(error, "23503")) return res.status(400).json({ message: "The selected project or SLA policy does not exist" });
+    if (isDatabaseConstraintError(error, "23503")) return res.status(400).json({ message: "The selected project, SLA policy, or application does not exist" });
     console.error("Failed to update service contract:", error);
     return respondWithApiError(res, error, "Failed to update service contract");
   }
@@ -4855,7 +4855,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/cmdb/application-options", requireAuth, requireModule("cmdb"), requirePermission("asset_update"), async (_req, res) => {
+  app.get("/api/cmdb/application-options", requireAuth, requireModule("cmdb"), requireAnyPermission("asset_view", "asset_update", "system_admin"), async (_req, res) => {
     try {
       const rows = await db.select({
         id: cmdbApplications.id,

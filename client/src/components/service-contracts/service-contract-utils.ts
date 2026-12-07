@@ -1,4 +1,5 @@
 import { formatDateDisplay, toDateInputValue } from "@/lib/date-utils";
+import type { ServiceContract } from "@shared/schema";
 
 export type ProjectOption = { id: string; title?: string; name?: string };
 export type SlaPolicy = {
@@ -45,4 +46,54 @@ export function deriveContractStatus(endDate: string, noticeDays: number, startD
   if (startDate && startDate > toDateInputValue(new Date())) return "active";
   if (remaining <= noticeDays) return "near_expiration";
   return "active";
+}
+
+export type ServiceContractCsvLabels = {
+  contractNumber: string;
+  contractName: string;
+  contractType: string;
+  vendor: string;
+  seatQuantity: string;
+  annualValue: string;
+  application: string;
+  project: string;
+  slaPolicy: string;
+  startDate: string;
+  endDate: string;
+  renewalNoticeDays: string;
+  status: string;
+  clientId: string;
+  notes: string;
+};
+
+export function buildServiceContractCsv(
+  contracts: ServiceContract[],
+  labels: ServiceContractCsvLabels,
+  lookups: {
+    projectById: ReadonlyMap<string, string>;
+    policyById: ReadonlyMap<string, string>;
+    applicationById: ReadonlyMap<string, string>;
+  },
+  statusLabel: (status: string) => string = contractStatusLabel,
+) {
+  const headers = Object.values(labels);
+  const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+  const rows = contracts.map(contract => [
+    contract.contractNumber,
+    contract.contractName,
+    contract.contractType,
+    contract.vendorName,
+    contract.seatQuantity,
+    contract.annualValue,
+    contract.applicationId ? lookups.applicationById.get(contract.applicationId) ?? contract.applicationId : "",
+    contract.projectId ? lookups.projectById.get(contract.projectId) ?? contract.projectId : "",
+    contract.slaPolicyId ? lookups.policyById.get(contract.slaPolicyId) ?? contract.slaPolicyId : "",
+    contract.startDate,
+    contract.endDate,
+    contract.renewalNoticeDays,
+    statusLabel(contract.status),
+    contract.clientId,
+    contract.notes,
+  ]);
+  return `\uFEFF${[headers, ...rows].map(row => row.map(escape).join(",")).join("\r\n")}`;
 }
