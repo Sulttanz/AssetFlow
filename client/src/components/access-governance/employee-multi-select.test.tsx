@@ -42,12 +42,11 @@ describe("EmployeeMultiSelect", () => {
       />,
     );
 
-    await user.click(screen.getByRole("combobox", { name: "Choose employees" }));
-    const search = screen.getByRole("combobox", { name: "Search employees" });
+    const search = screen.getByRole("textbox", { name: "Search employees" });
     await user.type(search, "maha@example.test");
-    expect(screen.getByRole("option", { name: /Maha Test/ })).toBeTruthy();
-    expect(screen.queryByRole("option", { name: /Employee1 Test/ })).toBeNull();
-    await user.keyboard("{ArrowDown}{Enter}");
+    const mahaCheckbox = screen.getByRole("checkbox", { name: /Maha Test/ }) as HTMLInputElement;
+    expect(screen.queryByRole("checkbox", { name: /Employee1 Test/ })).toBeNull();
+    await user.click(mahaCheckbox);
     expect(onChange).toHaveBeenCalledWith(["employee-100"]);
 
     rerender(
@@ -79,13 +78,12 @@ describe("EmployeeMultiSelect", () => {
     );
 
     expect(screen.getByText("25/25")).toBeTruthy();
-    await user.click(screen.getByRole("combobox", { name: "Choose employees" }));
-    expect(screen.getAllByRole("option")).toHaveLength(50);
+    expect(screen.getAllByRole("checkbox")).toHaveLength(50);
     expect(screen.getByText("Showing the first 50 matches. Keep typing to narrow the list.")).toBeTruthy();
 
-    await user.type(screen.getByRole("combobox", { name: "Search employees" }), "EMP-0026");
-    expect(screen.getByRole("option", { name: /Employee26 Test/ }).getAttribute("data-disabled")).toBe("true");
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.type(screen.getByRole("textbox", { name: "Search employees" }), "EMP-0026");
+    expect((screen.getByRole("checkbox", { name: /Employee26 Test/ }) as HTMLInputElement).disabled).toBe(true);
+    await user.click(screen.getByRole("checkbox", { name: /Employee26 Test/ }));
     expect(onChange).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Component, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ACCESS_ENTITLEMENT_TIER_LABELS, ACCESS_ENTITLEMENT_TIERS, type AccessEntitlementTier } from "@shared/access-governance-workflow";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -23,7 +23,7 @@ type Employee = {
   lastName: string;
   email?: string | null;
   department?: string | null;
-  status: string;
+  status?: string | null;
 };
 
 export type AccessCatalogItem = {
@@ -45,6 +45,46 @@ type SodConflict = {
   ruleScope: "global" | "same_target";
   ruleDescription: string;
 };
+
+export class RequestWizardErrorBoundary extends Component<
+  { children: ReactNode; onClose: () => void; t: (key: string) => string },
+  { error: Error | null; componentStack: string }
+> {
+  state = { error: null as Error | null, componentStack: "" };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    this.setState({ error, componentStack: info.componentStack ?? "" });
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <section role="alert" className="space-y-3 rounded-md border border-destructive/50 bg-destructive/5 p-4 text-sm">
+          <h2 className="font-semibold text-destructive">{this.props.t("The access request form encountered an error.")}</h2>
+          <p className="break-words">{this.state.error.message}</p>
+          {this.state.componentStack && (
+            <details>
+              <summary className="cursor-pointer">{this.props.t("Component details")}</summary>
+              <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-xs">{this.state.componentStack}</pre>
+            </details>
+          )}
+          <Button type="button" variant="outline" onClick={this.props.onClose}>{this.props.t("Close")}</Button>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function isValidDateInput(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
 
 export function AccessRequestWizard({
   open,
@@ -80,19 +120,23 @@ export function AccessRequestWizard({
     enabled: open,
   });
   const activeEmployees = useMemo(() => (Array.isArray(employees) ? employees : []).filter(employee =>
-    String(employee.status ?? "").trim().toLowerCase() === "active",
+    Boolean(employee && String(employee.status ?? "").trim().toLowerCase() === "active"),
   ), [employees]);
   const normalizedEmployeeIds = Array.from(new Set(
     (Array.isArray(employeeIds) ? employeeIds : [])
       .map(employeeId => String(employeeId ?? "").trim())
       .filter(Boolean),
   ));
-  const selectedCatalog = catalog.find(item => item.key === catalogKey);
-  const pickerOptions = useMemo<PickerOption[]>(() => catalog.map(item => ({
+  const safeCatalog = Array.isArray(catalog) ? catalog.filter(item =>
+    item && typeof item.key === "string" && typeof item.id === "string" &&
+    typeof item.label === "string" && (item.source === "application" || item.source === "server"),
+  ) : [];
+  const selectedCatalog = safeCatalog.find(item => item.key === catalogKey);
+  const pickerOptions = useMemo<PickerOption[]>(() => safeCatalog.map(item => ({
     value: item.key,
     label: item.label,
     description: item.criticalSystem ? t("Critical system") : item.source === "server" ? t("Infrastructure server") : t("CMDB application"),
-  })), [catalog, t]);
+  })), [safeCatalog, t]);
 
   useEffect(() => {
     if (!open) return;
@@ -118,7 +162,23 @@ export function AccessRequestWizard({
           catalogItemId: selectedCatalog.id,
         } : {}),
       });
-      return response.json();
+      const payload: unknown = await response.json();
+      if (!payload || typeof payload !== "object" || !Array.isArray((payload as { conflicts?: unknown }).conflicts)) {
+        throw new Error(t("The access conflict check returned an invalid response."));
+      }
+      const safeConflicts = (payload as { conflicts: unknown[] }).conflicts
+        .filter((conflict): conflict is Record<string, unknown> => Boolean(conflict && typeof conflict === "object"))
+        .map(conflict => ({
+          employeeId: String(conflict.employeeId ?? ""),
+          employeeName: String(conflict.employeeName ?? t("Unknown employee")),
+          existingSystemName: String(conflict.existingSystemName ?? t("Unknown system")),
+          existingTier: String(conflict.existingTier ?? ""),
+          requestedTier: String(conflict.requestedTier ?? privilegeTier),
+          ruleScope: conflict.ruleScope === "same_target" ? "same_target" as const : "global" as const,
+          ruleDescription: String(conflict.ruleDescription ?? ""),
+        }))
+        .filter(conflict => conflict.employeeId.length > 0);
+      return { conflicts: safeConflicts };
     },
     enabled: open && normalizedEmployeeIds.length > 0,
     retry: false,
@@ -140,7 +200,11 @@ export function AccessRequestWizard({
         ticketReference: ticketReference.trim() || null,
         sodOverrideReason: sodOverrideReason.trim() || null,
       });
-      return response.json();
+      const payload: unknown = await response.json();
+      if (!payload || typeof payload !== "object" || !Array.isArray((payload as { records?: unknown }).records)) {
+        throw new Error(t("The access request returned an invalid response."));
+      }
+      return payload as { records: unknown[]; approvalRequired?: boolean };
     },
     onSuccess: async (result: { records: unknown[]; approvalRequired?: boolean }) => {
       await queryClient.invalidateQueries({ queryKey: ["/api/access-governance"] });
@@ -162,7 +226,8 @@ export function AccessRequestWizard({
     }),
   });
 
-  const validDates = grantType === "permanent" || (!!endDate && endDate >= startDate);
+  const validDates = isValidDateInput(startDate) &&
+    (grantType === "permanent" || (isValidDateInput(endDate) && endDate >= startDate));
   const needsOverride = conflicts.length > 0;
   const canSubmit = normalizedEmployeeIds.length > 0 &&
     !!selectedCatalog &&
@@ -170,11 +235,18 @@ export function AccessRequestWizard({
     validDates &&
     (!needsOverride || sodOverrideReason.trim().length >= 5) &&
     !sodCheck.isFetching &&
+    !sodCheck.isError &&
+    (normalizedEmployeeIds.length === 0 || Boolean(sodCheck.data)) &&
     !requestMutation.isPending;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto" dir={language === "ar" ? "rtl" : "ltr"}>
+        <RequestWizardErrorBoundary
+          key={open ? "request-open" : "request-closed"}
+          t={t}
+          onClose={() => onOpenChange(false)}
+        >
         <DialogHeader>
           <DialogTitle>{t("Request employee access")}</DialogTitle>
           <DialogDescription>{t("Submit access requests. IT fulfillment evidence is required before a grant becomes active.")}</DialogDescription>
@@ -206,10 +278,10 @@ export function AccessRequestWizard({
               options={pickerOptions}
               placeholder={catalogLoading ? t("Loading approved targets…") : t("Select an application or server")}
               searchPlaceholder={t("Search CMDB applications and servers…")}
-              disabled={catalogLoading || catalog.length === 0}
+              disabled={catalogLoading || safeCatalog.length === 0}
             />
             {selectedCatalog?.criticalSystem && <Badge variant="destructive">{t("Critical system")}</Badge>}
-            {!catalogLoading && catalog.length === 0 &&
+            {!catalogLoading && safeCatalog.length === 0 &&
               <p className="text-sm text-muted-foreground">{t("No active CMDB applications or infrastructure servers are available.")}</p>}
           </section>
 
@@ -303,6 +375,7 @@ export function AccessRequestWizard({
               : approvalPolicy?.requireAccessApproval === false ? t("Submit request") : t("Submit for approval")}
           </Button>
         </DialogFooter>
+        </RequestWizardErrorBoundary>
       </DialogContent>
     </Dialog>
   );

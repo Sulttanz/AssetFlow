@@ -360,12 +360,20 @@ it("selects multiple employees in the request modal and keeps IDs safe for SoD c
     },
   ];
   const sodCheckRequests: Array<{ employeeIds: unknown[] }> = [];
+  let submittedRequest: Record<string, unknown> | null = null;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.startsWith("/api/access-governance/sod-check")) {
       sodCheckRequests.push(JSON.parse(String(init?.body)));
       return new Response(JSON.stringify({ conflicts: [] }), {
         status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (url === "/api/access-governance/requests") {
+      submittedRequest = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ records: [], approvalRequired: true }), {
+        status: 201,
         headers: { "Content-Type": "application/json" },
       });
     }
@@ -402,12 +410,9 @@ it("selects multiple employees in the request modal and keeps IDs safe for SoD c
   await user.click(await screen.findByRole("button", { name: "Request access" }));
   expect(await screen.findByRole("dialog", { name: "Request employee access" })).toBeTruthy();
 
-  await user.click(screen.getByRole("combobox", { name: "Choose employees" }));
-  const aminaOption = await screen.findByRole("option", { name: /Amina Khan/ });
-  fireEvent.pointerDown(aminaOption, { pointerId: 1, pointerType: "touch", isPrimary: true });
-  fireEvent.pointerUp(aminaOption, { pointerId: 1, pointerType: "touch", isPrimary: true });
-  fireEvent.click(aminaOption);
-  await user.click(await screen.findByRole("option", { name: /Omar Saleh/ }));
+  const aminaCheckbox = await screen.findByRole("checkbox", { name: /Amina Khan/ });
+  await user.click(aminaCheckbox);
+  await user.click(await screen.findByRole("checkbox", { name: /Omar Saleh/ }));
 
   const chipList = screen.getByRole("list", { name: "Selected employees" });
   expect(within(chipList).getByText("Amina Khan")).toBeTruthy();
@@ -416,5 +421,15 @@ it("selects multiple employees in the request modal and keeps IDs safe for SoD c
   await waitFor(() => {
     expect(sodCheckRequests.at(-1)?.employeeIds).toEqual(["101", "employee-2"]);
   });
+  await user.click(screen.getByRole("combobox", { name: "Select a CMDB application or infrastructure server" }));
+  await user.click(await screen.findByRole("option", { name: /Finance ERP/ }));
+  await user.type(screen.getByLabelText("Business justification"), "Finance team access for monthly reporting.");
+  const submitButton = screen.getByRole("button", { name: "Submit for approval" });
+  await waitFor(() => expect((submitButton as HTMLButtonElement).disabled).toBe(false));
+  await user.click(submitButton);
+  await waitFor(() => expect(submittedRequest).toMatchObject({
+    employeeIds: ["101", "employee-2"],
+    catalogItemId: "app-1",
+  }));
   client.clear();
 });

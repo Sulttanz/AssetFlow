@@ -1,16 +1,7 @@
 import { useMemo, useState } from "react";
-import { Check, ChevronDown, X } from "lucide-react";
+import { X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Input } from "@/components/ui/input";
 
 export type EmployeeChoice = {
   id: string | number | null | undefined;
@@ -22,6 +13,7 @@ export type EmployeeChoice = {
   email?: string | null;
   department?: string | null;
   departmentDetails?: { name?: string | null } | null;
+  status?: string | null;
 };
 
 type NormalizedEmployeeChoice = Omit<EmployeeChoice, "id"> & { id: string };
@@ -75,7 +67,6 @@ export function EmployeeMultiSelect({
   direction?: "ltr" | "rtl";
   t: (key: string) => string;
 }) {
-  const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const normalizedEmployees = useMemo<NormalizedEmployeeChoice[]>(() => (Array.isArray(employees) ? employees : [])
     .filter(employee => Boolean(employee && normalizeEmployeeId(employee.id)))
@@ -112,75 +103,62 @@ export function EmployeeMultiSelect({
   return (
     <div className="space-y-2" dir={direction}>
       <div className="flex items-center gap-2">
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="outline"
-              role="combobox"
-              aria-label={t("Choose employees")}
-              aria-expanded={open}
-              disabled={disabled || loading || normalizedEmployees.length === 0}
-              className="min-w-0 flex-1 justify-between font-normal"
-            >
-              <span className="truncate">{t("Add employees")}</span>
-              <ChevronDown className="ms-2 h-4 w-4 shrink-0 opacity-50" aria-hidden="true" />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="start" className="w-[var(--radix-popover-trigger-width)] min-w-0 p-0" dir={direction}>
-            <Command shouldFilter={false} dir={direction} label={t("Search employees")}>
-              <CommandInput
-                value={search}
-                onValueChange={setSearch}
-                placeholder={t("Search by name, employee code, email, or department…")}
-                aria-label={t("Search employees")}
-              />
-              <CommandList>
-                <CommandEmpty>
-                  {loading ? t("Loading employees…") : t("No employees match this search.")}
-                </CommandEmpty>
-                <CommandGroup>
-                  {visibleEmployees.map(employee => {
-                    const selected = normalizedSelectedIds.includes(employee.id);
-                    const fullName = getEmployeeName(employee);
-                    const employeeDetails = [
-                      normalizeEmployeeText(employee.employeeCode ?? employee.employeeId),
-                      normalizeEmployeeText(employee.email),
-                      normalizeEmployeeText(employee.departmentDetails?.name ?? employee.department),
-                    ].filter(Boolean).join(" · ");
-                    return (
-                      <CommandItem
-                        key={employee.id}
-                        value={employee.id}
-                        // Resolve selection from the rendered row itself. This
-                        // avoids relying on cmdk's transformed value on mobile
-                        // touch paths while retaining keyboard selection.
-                        onSelect={() => toggleEmployee(employee.id)}
-                        disabled={!selected && normalizedSelectedIds.length >= MAX_SELECTED_EMPLOYEES}
-                      >
-                        <Check className={`h-4 w-4 ${selected ? "opacity-100" : "opacity-0"}`} aria-hidden="true" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate">{fullName}</span>
-                          <span className="block truncate text-xs text-muted-foreground">
-                            {employeeDetails}
-                          </span>
-                        </span>
-                      </CommandItem>
-                    );
-                  })}
-                </CommandGroup>
-                {matchingEmployees.length > MAX_VISIBLE_MATCHES && (
-                  <p className="px-3 py-2 text-xs text-muted-foreground">
-                    {t("Showing the first 50 matches. Keep typing to narrow the list.")}
-                  </p>
-                )}
-              </CommandList>
-            </Command>
-          </PopoverContent>
-        </Popover>
+        <Input
+          value={search}
+          onChange={event => setSearch(event.target.value)}
+          placeholder={t("Search by name, employee code, email, or department…")}
+          aria-label={t("Search employees")}
+          disabled={disabled || loading}
+          className="min-w-0 flex-1"
+        />
         <Badge variant="secondary" aria-label={t("Selected employee count")}>
-          {selectedIds.length}/25
+          {normalizedSelectedIds.length}/25
         </Badge>
+      </div>
+      <div className="max-h-56 overflow-y-auto rounded-md border" dir={direction}>
+        {loading ? (
+          <p className="p-3 text-sm text-muted-foreground">{t("Loading employees…")}</p>
+        ) : visibleEmployees.length === 0 ? (
+          <p className="p-3 text-sm text-muted-foreground">{t("No employees match this search.")}</p>
+        ) : (
+          <ul aria-label={t("Matching employees")} className="divide-y">
+            {visibleEmployees.map(employee => {
+              const selected = normalizedSelectedIds.includes(employee.id);
+              const fullName = getEmployeeName(employee);
+              const employeeDetails = [
+                normalizeEmployeeText(employee.employeeCode ?? employee.employeeId),
+                normalizeEmployeeText(employee.email),
+                normalizeEmployeeText(employee.departmentDetails?.name ?? employee.department),
+              ].filter(Boolean).join(" · ");
+              const overLimit = !selected && normalizedSelectedIds.length >= MAX_SELECTED_EMPLOYEES;
+              return (
+                <li key={employee.id}>
+                  <label className={`flex min-h-12 cursor-pointer items-center gap-3 px-3 py-2 ${overLimit ? "cursor-not-allowed opacity-50" : "hover:bg-muted/60"}`}>
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      disabled={disabled || overLimit}
+                      onChange={() => toggleEmployee(employee.id)}
+                      aria-label={`${fullName}${employeeDetails ? `, ${employeeDetails}` : ""}`}
+                      className="h-4 w-4 shrink-0 accent-primary"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm">{fullName}</span>
+                      {employeeDetails && (
+                        <span className="block truncate text-xs text-muted-foreground">{employeeDetails}</span>
+                      )}
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {matchingEmployees.length > MAX_VISIBLE_MATCHES && (
+          <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+            {t("Showing the first 50 matches. Keep typing to narrow the list.")}
+          </p>
+        )}
       </div>
       {selectedEmployees.length > 0 && (
         <ul className="flex flex-wrap gap-2" aria-label={t("Selected employees")}>
