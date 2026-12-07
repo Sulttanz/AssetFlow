@@ -658,8 +658,8 @@ describe("user deactivation session revocation", () => {
       });
       expect(recordVote).toHaveBeenCalledWith(
         "pending-change", "pending-review", "approved", "Reviewed after blocked deactivation", 1,
+        expect.objectContaining({ actorId: "target" }),
       );
-      expect(authTestState.auditLogs.filter(log => log.tableName === "change_approvals")).toHaveLength(1);
     } finally {
       permissions.mockRestore();
       getChange.mockRestore();

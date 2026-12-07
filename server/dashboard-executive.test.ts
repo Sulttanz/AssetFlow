@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   disabled: new Set<string>(),
   reads: [] as Array<{ table: unknown; fields: string[]; sql?: string; params?: unknown[] }>,
   pendingApprovals: [] as Array<Record<string, unknown>>,
+  employeeMetricRow: null as Record<string, unknown> | null,
   db: { select: vi.fn(), selectDistinct: vi.fn(), insert: vi.fn(), update: vi.fn(), delete: vi.fn() },
   pool: { query: vi.fn() },
   storage: {
@@ -44,7 +45,9 @@ describe("executive dashboard reporting controls", () => {
   beforeAll(async () => {
     state.storage.getPermissions.mockResolvedValue([]);
     state.storage.getRolesWithDetails.mockResolvedValue([]);
-    state.storage.getUserRoles.mockImplementation(async (id: string) => [{ name: id === "admin" ? "system_admin" : "end_user" }]);
+    state.storage.getUserRoles.mockImplementation(async (id: string) => [{
+      name: id === "admin" ? "system_admin" : id === "manager" ? "it_manager" : "end_user",
+    }]);
     state.storage.getUserPermissions.mockImplementation(async (id: string) => id === "admin" ? ["system_admin"] : []);
     state.storage.getModuleSetting.mockImplementation(async (moduleKey: string) => ({ moduleKey, enabled: !state.disabled.has(moduleKey) }));
     const app = express();
@@ -60,12 +63,14 @@ describe("executive dashboard reporting controls", () => {
     state.disabled.clear();
     state.reads = [];
     state.pendingApprovals = [];
+    state.employeeMetricRow = null;
     state.storage.getSystemSetting.mockResolvedValue(undefined);
     state.pool.query.mockReset().mockImplementation(async (query: string) => ({
       rows: query.includes('FROM "sessions"') ? [{ activeUsersNow: 4 }]
         : query.includes("FROM incident_rows") ? [{ slaWithin: 2, slaBreached: 1, open: 6, overdue: 2, dueSoon: 1, priorityP1: 3, priorityP2: 2, priorityOther: 1 }]
         : query.includes("FROM classified") ? [{ open: 7, pending: 4, inProgress: 3, completedInPeriod: 5, slaWithin: 3, slaEligible: 4 }]
         : query.includes("FROM change_approvals") ? [{ total: 3 }]
+        : query.includes("AS employee_total") && state.employeeMetricRow ? [state.employeeMetricRow]
         : [],
     }));
     state.storage.getAssets.mockReset().mockResolvedValue([
@@ -167,6 +172,37 @@ describe("executive dashboard reporting controls", () => {
     expect(body.reportingWindow.days).toBeNull();
     expect(body.reportingWindow.from).toBeNull();
     expect(state.pool.query.mock.calls.find(([query]) => String(query).includes("FROM incident_rows"))?.[1][2]).toBeNull();
+  });
+  it("returns employee-record workforce totals and masks them without employee access", async () => {
+    state.employeeMetricRow = {
+      employee_total: 4,
+      employee_active: 1,
+      pending_offboarding: 2,
+      completed_offboarding: 1,
+      offboarding_eligible: 3,
+    };
+
+    const adminResponse = await get("?days=30");
+    expect(adminResponse.status).toBe(200);
+    expect((await adminResponse.json()).domainMetrics.employees).toMatchObject({
+      total: 4,
+      active: 1,
+      pendingOffboarding: 2,
+      completedOffboarding: 1,
+      offboardingEligible: 3,
+      offboardingCompletionRate: 33.3,
+    });
+
+    const managerResponse = await get("?days=30", "manager");
+    expect(managerResponse.status).toBe(200);
+    expect((await managerResponse.json()).domainMetrics.employees).toEqual({
+      total: 0,
+      active: 0,
+      pendingOffboarding: 0,
+      completedOffboarding: 0,
+      offboardingEligible: 0,
+      offboardingCompletionRate: null,
+    });
   });
   it("rejects unauthenticated and non-leadership KPI requests before reading analytics", async () => {
     const anonymous = await fetch(`${base}/api/kpis`);

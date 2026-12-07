@@ -81,7 +81,13 @@ describe("dashboard operational command view", () => {
     expect(screen.getByText("4 / 8 in-service assets")).toBeTruthy();
     expect(screen.queryByText("Updated 4x")).toBeNull();
     expect(screen.queryByText("Identity exposure")).toBeNull();
-    expect(screen.queryByText("Active employees")).toBeNull();
+    const employees = screen.getByRole("link", { name: /Employees/ });
+    expect(within(employees).getByText("Total employees")).toBeTruthy();
+    expect(within(employees).getByText("Active employees")).toBeTruthy();
+    expect(within(employees).getByText("Offboarding employees")).toBeTruthy();
+    expect(within(employees).getByText("12")).toBeTruthy();
+    expect(within(employees).getByText("8")).toBeTruthy();
+    expect(within(employees).getByText("5")).toBeTruthy();
     expect(screen.getByText(/SAR/)).toBeTruthy();
   });
   it("keeps 7/30/90-day queries separate and background polling read-only", async () => {
@@ -162,6 +168,7 @@ describe("dashboard operational command view", () => {
     state.disabled.add("project_management");
     render(<Dashboard />);
     expect(screen.queryByRole("link", { name: /Users active now/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Employees" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Financial" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Project Management" })).toBeNull();
   });
@@ -186,6 +193,10 @@ describe("dashboard operational command view", () => {
     render(<LanguageProvider><Dashboard /></LanguageProvider>);
     expect(screen.getByRole("heading", { name: "تسعة مجالات تشغيلية" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "إدارة المشاريع" })).toBeTruthy();
+    const employees = screen.getByRole("link", { name: /الموظفون/ });
+    expect(within(employees).getByText("إجمالي الموظفين")).toBeTruthy();
+    expect(within(employees).getByText("الموظفون النشطون")).toBeTruthy();
+    expect(within(employees).getByText("الموظفون قيد إنهاء الخدمة")).toBeTruthy();
     expect(screen.getByRole("link", { name: "عرض الحوادث المتجاوزة للمهلة" }).getAttribute("href")).toBe("/incidents/tracker?queue=all&overdue=true");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.documentElement.dir).toBe("rtl");

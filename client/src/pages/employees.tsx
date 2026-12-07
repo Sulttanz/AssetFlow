@@ -49,7 +49,7 @@ function isEmployeeHistory(employee: EmployeeWithDetails) {
 function employeeStatusLabel(employee: EmployeeWithDetails) {
   const status = (employee.status ?? "").trim().toLowerCase();
   if (status === "active" && isEmployeeHistory(employee)) return "Offboarded";
-  if (status === "disabled") return "Disabled";
+  if (status === "disabled") return employee.offboardedDate ? "Offboarded" : "Disabled";
   if (status === "archived" || status === "deleted") return "Archived";
   if (status === "terminated" || status === "offboarded") return "Offboarded";
   if (status === "inactive") return "Inactive";

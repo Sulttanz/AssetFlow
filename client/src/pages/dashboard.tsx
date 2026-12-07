@@ -282,6 +282,9 @@ export default function Dashboard() {
                 { label: "In maintenance", value: number.format(domain.assets.inMaintenance), raw: domain.assets.inMaintenance },
               ])}
               {canWorkforce && domain && domainCell("Employees", "/employees", [
+                { label: "Total employees", value: number.format(domain.employees.total), raw: domain.employees.total },
+                { label: "Active employees", value: number.format(domain.employees.active), raw: domain.employees.active },
+                { label: "Offboarding employees", value: number.format(domain.employees.offboardingEligible), raw: domain.employees.offboardingEligible },
                 { label: "Pending offboarding clearances", value: number.format(domain.employees.pendingOffboarding), raw: domain.employees.pendingOffboarding },
                 { label: "Offboarding completion", value: domain.employees.offboardingCompletionRate == null ? "—" : `${domain.employees.offboardingCompletionRate}%`, raw: domain.employees.offboardingCompletionRate, detail: `${number.format(domain.employees.completedOffboarding)} / ${number.format(domain.employees.offboardingEligible)} ${t("eligible records")}` },
               ])}

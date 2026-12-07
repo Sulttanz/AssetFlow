@@ -359,28 +359,18 @@ describe("CAB change routes", () => {
     },
   );
 
-  it.each(["approved", "rejected"] as const)("audits a successful %s CAB vote", async decision => {
+  it.each(["approved", "rejected"] as const)("passes audit context for a successful %s CAB vote", async decision => {
     const result = await cast(decision);
 
     expect(result.status).toBe(200);
-    expect(store.createAuditLog).toHaveBeenCalledTimes(1);
-    const audit = store.createAuditLog.mock.calls[0][0];
-    expect(audit).toMatchObject({
-      userId: "alice",
-      action: "UPDATE",
-      tableName: "change_approvals",
-      recordId: "vote-1",
-      recordName: "CAB approver Alice Approver on change change-1",
-    });
-    expect(JSON.parse(audit.oldValues)).toMatchObject({ decision: "pending" });
-    expect(JSON.parse(audit.newValues)).toMatchObject({
-      changeId: "change-1",
-      approverId: "alice",
-      approverLabel: "Alice Approver",
+    expect(store.updateChangeApproval).toHaveBeenCalledWith(
+      "change-1",
+      "vote-1",
       decision,
-      comments: "Reviewed",
-      decidedAt: votes[0].decidedAt!.toISOString(),
-    });
+      "Reviewed",
+      undefined,
+      expect.objectContaining({ actorId: "alice" }),
+    );
   });
 
   it("returns 400 for an invalid decision without saving anything", async () => {

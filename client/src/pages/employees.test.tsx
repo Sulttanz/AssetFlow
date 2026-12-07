@@ -170,10 +170,12 @@ describe("Employees page import action", () => {
       { id: "archived", employeeId: "EMP-X", firstName: "Archived", lastName: "Person", position: "Analyst", status: "archived", offboardedDate: "2026-05-02" },
       { id: "legacy", employeeId: "EMP-I", firstName: "Legacy", lastName: "Inactive", position: "Analyst", status: "inactive" },
       { id: "dated", employeeId: "EMP-O", firstName: "Date", lastName: "Only", position: "Analyst", status: "active", offboardedDate: "2026-05-03" },
+      { id: "offboarding", employeeId: "EMP-OB", firstName: "Current", lastName: "Offboarding", position: "Analyst", status: "offboarding" },
     ];
 
     render(<Employees />);
     expect(screen.getByTestId("employee-row-active")).not.toBeNull();
+    expect(screen.getByTestId("employee-name-active").textContent).toContain("Active Person");
     expect(screen.queryByTestId("employee-row-disabled")).toBeNull();
     const activeTab = screen.getByRole("tab", { name: /Active Employees/ });
     activeTab.focus();
@@ -183,6 +185,10 @@ describe("Employees page import action", () => {
     expect(screen.getByTestId("employee-row-archived")).not.toBeNull();
     expect(screen.getByTestId("employee-row-legacy")).not.toBeNull();
     expect(screen.getByTestId("employee-row-dated")).not.toBeNull();
+    expect(screen.getByTestId("employee-name-disabled").textContent).toContain("Disabled Person");
+    expect(screen.getByTestId("employee-row-offboarding").textContent).toContain("Current Offboarding");
+    expect(screen.getByTestId("employee-row-offboarding").textContent).toContain("Offboarding");
+    expect(screen.getByTestId("employee-row-disabled").textContent).toContain("Offboarded");
     expect(screen.getByText("Archived")).not.toBeNull();
     expect(screen.getByText("Since 03-05-2026")).not.toBeNull();
   });
