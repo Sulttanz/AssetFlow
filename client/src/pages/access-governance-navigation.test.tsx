@@ -63,6 +63,28 @@ it("restores governance filters and list requests through Back and Forward witho
   client.clear();
 });
 
+it("switches directly between Access Matrix and Access Review", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const body = url.includes("/api/access-governance") && !url.includes("/catalog") && !url.includes("/sod-rules") && !url.includes("/revocation-checklist")
+      ? { records: [], total: 0, page: 1, pageSize: 20, expirySummary: { expiring: 0, expired: 0, pendingApproval: 0, pendingProvisioning: 0, reviewDue: 0 } }
+      : [];
+    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  const client = new QueryClient({ defaultOptions: {
+    queries: { retry: false, gcTime: 0, staleTime: Infinity, queryFn: async () => [] },
+  } });
+  render(<QueryClientProvider client={client}><AccessGovernance /></QueryClientProvider>);
+
+  await userEvent.click(await screen.findByRole("button", { name: "Access Review" }));
+  expect(new URLSearchParams(window.location.search).get("view")).toBe("reviews");
+  expect(await screen.findByText("Current access review")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Access matrix" }));
+  expect(new URLSearchParams(window.location.search).has("view")).toBe(false);
+  expect(await screen.findByText("Access matrix and active grants")).toBeTruthy();
+  client.clear();
+});
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();

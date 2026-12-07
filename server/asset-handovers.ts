@@ -1,12 +1,13 @@
 import { respondWithApiError } from "./api-error-handler";
 import type { Express, Request } from "express";
-import { and, asc, desc, eq, ilike, isNull, notExists, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, notExists, or, sql } from "drizzle-orm";
 import {
   assetHandovers,
   assignments,
   assets,
   auditLogs,
   dropdownOptions,
+  employeeOffboardingCases,
   employeeOffboardingClearances,
   employees,
   insertAssetHandoverSchema,
@@ -156,7 +157,7 @@ export function registerAssetHandoverRoutes(app: Express) {
             .from(assetHandovers)
             .innerJoin(assignments, eq(assignments.id, assetHandovers.assignmentId))
             .where(and(
-              eq(assetHandovers.type, "Issue / Assignment"),
+              inArray(assetHandovers.type, ["Issue / Assignment", "Replacement / Swap"]),
               eq(assetHandovers.employeeId, parsed.data.employeeId),
               eq(assetHandovers.assetId, parsed.data.assetId),
               isNull(assignments.returnedDate),
@@ -204,6 +205,7 @@ export function registerAssetHandoverRoutes(app: Express) {
           handoverNumber: assetHandovers.handoverNumber,
           type: assetHandovers.type,
           employeeId: assetHandovers.employeeId,
+          offboardingCaseId: assetHandovers.offboardingCaseId,
           employeeNumber: employees.employeeId,
           employeeName: sql<string>`concat_ws(' ', ${employees.firstName}, ${employees.lastName})`,
           employeeEmail: employees.email,
@@ -253,6 +255,7 @@ export function registerAssetHandoverRoutes(app: Express) {
         handoverNumber: assetHandovers.handoverNumber,
         type: assetHandovers.type,
         employeeId: assetHandovers.employeeId,
+        offboardingCaseId: assetHandovers.offboardingCaseId,
         employeeNumber: employees.employeeId,
         employeeName: sql<string>`concat_ws(' ', ${employees.firstName}, ${employees.lastName})`,
         employeeEmail: employees.email,
@@ -300,7 +303,7 @@ export function registerAssetHandoverRoutes(app: Express) {
     }
   });
 
-  app.post("/api/asset-handovers", requireAuth, requireAnyPermission("assignment_create", "assignment_return", "system_admin"), async (req, res) => {
+  app.post("/api/asset-handovers", requireAuth, requireAnyPermission("assignment_create", "assignment_return", "offboarding_approve", "system_admin"), async (req, res) => {
     try {
       const parsed = insertAssetHandoverSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ message: "Invalid handover data", errors: parsed.error.issues });
@@ -313,11 +316,36 @@ export function registerAssetHandoverRoutes(app: Express) {
 
       const actorId = String((req.user as any)?.id ?? "");
       if (!actorId) return res.status(401).json({ message: "Authentication required" });
+      const actorPermissions = await (await import("./storage")).storage.getUserPermissions(actorId);
+      const canCreateAnyHandover = ["assignment_create", "assignment_return", "system_admin"]
+        .some(permission => actorPermissions.includes(permission));
+      const canReturnDuringOffboarding = ["offboarding_approve", "system_admin"]
+        .some(permission => actorPermissions.includes(permission));
+      if (!canCreateAnyHandover && (
+        !canReturnDuringOffboarding ||
+        input.type !== "Return / Offboarding" ||
+        !input.offboardingCaseId
+      )) {
+        return res.status(403).json({ message: "Offboarding permissions may only create returns linked to an active offboarding case" });
+      }
+      if (input.offboardingCaseId && input.type !== "Return / Offboarding") {
+        return res.status(400).json({ message: "An offboarding case can only be linked to a return receipt" });
+      }
       const created = await db.transaction(async tx => {
         const [asset] = await tx.select().from(assets).where(eq(assets.id, input.assetId)).for("update");
         if (!asset) throw Object.assign(new Error("Asset not found"), { status: 404 });
         const [employee] = await tx.select().from(employees).where(eq(employees.id, input.employeeId)).for("update");
         if (!employee) throw Object.assign(new Error("Employee not found"), { status: 404 });
+        if (input.offboardingCaseId) {
+          const [offboardingCase] = await tx.select().from(employeeOffboardingCases).where(and(
+            eq(employeeOffboardingCases.id, input.offboardingCaseId),
+            eq(employeeOffboardingCases.employeeId, employee.id),
+            eq(employeeOffboardingCases.status, "in_progress"),
+          )).for("update").limit(1);
+          if (!offboardingCase) {
+            throw Object.assign(new Error("The linked offboarding case is not active for this employee"), { status: 409 });
+          }
+        }
         const [conditionOption] = await tx.select({ value: dropdownOptions.value }).from(dropdownOptions).where(and(
           sql`lower(btrim(${dropdownOptions.category})) = 'asset_condition'`,
           sql`lower(btrim(${dropdownOptions.value})) = ${input.condition.toLowerCase()}`,
@@ -356,7 +384,7 @@ export function registerAssetHandoverRoutes(app: Express) {
           const [issuedReceipt] = await tx.select({ includedAccessories: assetHandovers.includedAccessories })
             .from(assetHandovers)
             .where(and(
-              eq(assetHandovers.type, "Issue / Assignment"),
+              inArray(assetHandovers.type, ["Issue / Assignment", "Replacement / Swap"]),
               eq(assetHandovers.employeeId, employee.id),
               eq(assetHandovers.assetId, asset.id),
               eq(assetHandovers.assignmentId, activeAssignment!.id),
@@ -418,8 +446,10 @@ export function registerAssetHandoverRoutes(app: Express) {
           handoverDate: input.handoverDate,
           condition: input.condition,
           includedAccessories: accessories,
+          offboardingCaseId: input.offboardingCaseId ?? null,
           notes: [
             input.notes?.trim(),
+            input.offboardingCaseId ? `Returned through offboarding case ${input.offboardingCaseId}.` : null,
             missingAccessories.length
               ? `Missing issued accessories not returned: ${missingAccessories.join(", ")}`
               : null,
@@ -431,7 +461,16 @@ export function registerAssetHandoverRoutes(app: Express) {
           "CREATE",
           handover.id,
           handoverNumber,
-          { type: handover.type, employeeId: employee.id, assetId: asset.id, handoverDate: handover.handoverDate, condition: handover.condition },
+          {
+            type: handover.type,
+            employeeId: employee.id,
+            assetId: asset.id,
+            assignmentId,
+            handoverDate: handover.handoverDate,
+            condition: handover.condition,
+            includedAccessories: accessories,
+            offboardingCaseId: handover.offboardingCaseId,
+          },
         ));
 
         if (!isIssue && employee.status === "disabled" && employee.offboardedDate) {
@@ -461,7 +500,15 @@ export function registerAssetHandoverRoutes(app: Express) {
             }
           }
         }
-        return { id: handover.id, handoverNumber: handover.handoverNumber, type: handover.type, employeeId: handover.employeeId, assetId: handover.assetId, assignmentId: handover.assignmentId };
+        return {
+          id: handover.id,
+          handoverNumber: handover.handoverNumber,
+          type: handover.type,
+          employeeId: handover.employeeId,
+          assetId: handover.assetId,
+          assignmentId: handover.assignmentId,
+          offboardingCaseId: handover.offboardingCaseId,
+        };
       });
       res.status(201).json(created);
     } catch (error) {
@@ -482,6 +529,7 @@ export function registerAssetHandoverRoutes(app: Express) {
         type: assetHandovers.type,
         handoverDate: assetHandovers.handoverDate,
         employeeId: assetHandovers.employeeId,
+        offboardingCaseId: assetHandovers.offboardingCaseId,
         employeeNumber: employees.employeeId,
         employeeName: sql<string>`concat_ws(' ', ${employees.firstName}, ${employees.lastName})`,
         employeeEmail: employees.email,

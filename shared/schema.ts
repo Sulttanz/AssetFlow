@@ -649,6 +649,7 @@ export const assetHandovers = pgTable("asset_handovers", {
   assetId: varchar("asset_id").notNull().references(() => assets.id, { onDelete: "restrict" }),
   assignmentId: varchar("assignment_id").notNull().references(() => assignments.id, { onDelete: "restrict" }),
   issuedByUserId: varchar("issued_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  offboardingCaseId: varchar("offboarding_case_id").references(() => employeeOffboardingCases.id, { onDelete: "restrict" }),
   handoverDate: date("handover_date").notNull(),
   condition: text("condition").notNull(),
   includedAccessories: jsonb("included_accessories").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
@@ -2587,6 +2588,7 @@ export const insertAssetHandoverSchema = createInsertSchema(assetHandovers).omit
   handoverDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   condition: z.enum(["New", "Excellent", "Fair", "Needs Repair"]),
   includedAccessories: z.array(z.string().trim().min(1).max(100)).max(30).default([]),
+  offboardingCaseId: z.string().uuid().nullable().optional(),
 });
 export type InsertAssetHandover = z.infer<typeof insertAssetHandoverSchema>;
 export type AssetHandover = typeof assetHandovers.$inferSelect;

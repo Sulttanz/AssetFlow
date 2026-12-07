@@ -42,7 +42,8 @@ const auth: RequestHandler = async (req, res, next) => {
   if (allowed.includes("system_admin") && roles.some(role => getStandardRoleKey(role.name) === "system_admin")) {
     permissions.push("system_admin");
   }
-  req.user = { id, username: id, permissions } as any;
+  const role = req.get("x-test-role");
+  req.user = { id, username: id, permissions, ...(role ? { role } : {}) } as any;
   req.isAuthenticated = (() => true) as any;
   next();
 };
@@ -96,12 +97,20 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   let applicationId: string;
   let serverId: string;
 
-  const request = async (actorId: string, path: string, method = "GET", body?: unknown, allowedPermissions = permissions) => {
+  const request = async (
+    actorId: string,
+    path: string,
+    method = "GET",
+    body?: unknown,
+    allowedPermissions = permissions,
+    actorRole?: string,
+  ) => {
     const response = await fetch(`${baseUrl}${path}`, {
       method,
       headers: {
         "x-test-user": actorId,
         "x-test-permissions": allowedPermissions,
+        ...(actorRole ? { "x-test-role": actorRole } : {}),
         "content-type": "application/json",
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -487,7 +496,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     expect(ownerlessApplication.response.status, JSON.stringify(ownerlessApplication.data)).toBe(200);
     const adminCertified = await request(adminId, `/api/access-governance/${rightId}/certify`, "POST", {
       reason: "Administrator reviewed this ownerless grant.",
-    }, "system_admin");
+    }, "access_governance_view", "admin");
     expect(adminCertified.response.status, JSON.stringify(adminCertified.data)).toBe(200);
     const reviewView = await request(auditorId, "/api/access-governance?reviewView=true");
     expect(reviewView.data.records.every((record: any) => record.status === "active")).toBe(true);

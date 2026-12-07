@@ -105,7 +105,7 @@ beforeEach(() => {
   mock.state.authenticated = true;
   mock.state.user = { id: "user-1", email: "alex@example.test" };
   mock.db.transaction.mockClear();
-  vi.mocked(storage.getUserPermissions).mockReset().mockResolvedValue([]);
+  vi.mocked(storage.getUserPermissions).mockReset().mockResolvedValue(["assignment_create", "assignment_return"]);
 });
 
 const request = (path: string, method = "GET", body?: unknown) => fetch(`${base}${path}`, {
@@ -158,6 +158,10 @@ describe("asset handover contracts and access policy", () => {
     expect(verificationMigration).toContain("verified_by_user_id");
     expect(verificationMigration).toContain("on_behalf_of_employee_id");
     expect(verificationMigration).toContain("verification_note");
+    const offboardingLinkMigration = await readFile("migrations/onprem/20270118_offboarding_handover_link.sql", "utf8");
+    expect(() => assertAdditiveMigration(offboardingLinkMigration, "20270118_offboarding_handover_link.sql")).not.toThrow();
+    expect(offboardingLinkMigration).toContain("ADD COLUMN IF NOT EXISTS offboarding_case_id");
+    expect(offboardingLinkMigration).toContain("ON DELETE RESTRICT");
   });
 });
 
@@ -212,6 +216,50 @@ describe("custody receipt lifecycle API", () => {
       handoverDate: "2026-10-22",
     });
     expect(response.status).toBe(201);
+    expect(mock.state.updates.find(row => row.table === "assignments")?.values.returnedDate).toBe("2026-10-22");
+    expect(mock.state.updates.find(row => row.table === "assets")?.values).toMatchObject({
+      status: "available",
+      assetOwner: null,
+      assetCondition: "Fair",
+    });
+  });
+
+  it("creates an offboarding-linked return receipt with the accessories actually returned", async () => {
+    const caseId = "33333333-3333-4333-8333-333333333333";
+    const activeAssignment = {
+      id: "assignment-1", assetId, employeeId, assignedDate: "2026-10-01", returnedDate: null,
+    };
+    vi.mocked(storage.getUserPermissions).mockResolvedValue(["offboarding_approve"]);
+    mock.state.selects.push(
+      [{ ...asset, status: "assigned" }],
+      [{ ...employee, status: "offboarding" }],
+      [{ id: caseId, employeeId, status: "in_progress" }],
+      [{ value: "Fair" }],
+      [{ value: "Return / Offboarding" }],
+      [activeAssignment],
+      [{ includedAccessories: ["Power adapter", "Mouse"] }],
+      [],
+    );
+
+    const response = await request("/api/asset-handovers", "POST", {
+      ...handoverInput,
+      type: "Return / Offboarding",
+      condition: "Fair",
+      handoverDate: "2026-10-22",
+      includedAccessories: ["Power adapter"],
+      offboardingCaseId: caseId,
+    });
+    expect(response.status).toBe(201);
+    const savedReceipt = mock.state.inserts.find(row => row.table === "asset_handovers")?.values;
+    expect(savedReceipt).toMatchObject({
+      type: "Return / Offboarding",
+      employeeId,
+      assetId,
+      assignmentId: activeAssignment.id,
+      offboardingCaseId: caseId,
+      includedAccessories: ["Power adapter"],
+      notes: expect.stringContaining("Missing issued accessories not returned: Mouse"),
+    });
     expect(mock.state.updates.find(row => row.table === "assignments")?.values.returnedDate).toBe("2026-10-22");
     expect(mock.state.updates.find(row => row.table === "assets")?.values).toMatchObject({
       status: "available",
@@ -277,6 +325,7 @@ describe("custody receipt lifecycle API", () => {
 
   it("denies another employee's receipt while allowing authorized asset staff", async () => {
     mock.state.user = { id: "other-user", email: "other@example.test", employeeId: "another-employee" };
+    vi.mocked(storage.getUserPermissions).mockResolvedValue([]);
     mock.state.selects.push([{ id: "handover-id", employeeId, employeeEmail: "alex@example.test" }]);
     let response = await request("/api/asset-handovers/handover-id");
     expect(response.status).toBe(403);

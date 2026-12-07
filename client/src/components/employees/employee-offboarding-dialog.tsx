@@ -11,20 +11,25 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AlertTriangle, CheckCircle2, ExternalLink, RefreshCw } from "lucide-react";
 import type { EmployeeWithDetails } from "@shared/schema";
 
+type AssetCondition = "New" | "Excellent" | "Fair" | "Needs Repair";
 type OffboardingReview = {
   employeeId: string;
   status: string;
   canComplete: boolean;
+  offboardingCase: { id: string } | null;
+  conditions: Array<{ value: AssetCondition; label: string }>;
   checklist: Array<{
     itemKey: string;
     status: "pending" | "verified";
     note: string | null;
     resourceCount: number | null;
   }>;
-  hardwareAssets: Array<{ assignmentId: string; assetId: string; assetName: string; assetTag: string; assignedDate: string }>;
+  hardwareAssets: Array<{ assignmentId: string; assetId: string; assetName: string; assetTag: string; assignedDate: string; includedAccessories: string[] }>;
   softwareSeats: Array<{ allocationId: string; assetId: string; assetName: string; assetTag: string }>;
   accessRights: Array<{ id: string; applicationName: string; privilegeLevel: string; accountUsername: string | null }>;
   linkedAccounts: Array<{ id: string; username: string; email: string; isActive: boolean | null }>;
@@ -58,10 +63,13 @@ export default function EmployeeOffboardingDialog({
   const { t } = useLanguage();
   const { user } = useAuth();
   const canRevokeAccess = !!user?.permissions?.includes("access_request_revoke") || !!user?.permissions?.includes("system_admin");
+  const canReturnHardware = !!user?.permissions?.some(permission => ["assignment_return", "offboarding_approve", "system_admin"].includes(permission));
   const [offboardedDate, setOffboardedDate] = useState(todayInputDate());
   const [offboardedReason, setOffboardedReason] = useState("");
   const [checklistNotes, setChecklistNotes] = useState<Record<string, string>>({});
   const [accessRevocationReasons, setAccessRevocationReasons] = useState<Record<string, string>>({});
+  const [returnConditions, setReturnConditions] = useState<Record<string, AssetCondition>>({});
+  const [returnAccessories, setReturnAccessories] = useState<Record<string, string[]>>({});
   const reviewUrl = employee ? `/api/employees/${employee.id}/offboarding-review` : "";
   const { data: review, isLoading, isFetching, refetch } = useQuery<OffboardingReview>({
     queryKey: [reviewUrl],
@@ -94,6 +102,8 @@ export default function EmployeeOffboardingDialog({
       setOffboardedReason("");
       setChecklistNotes({});
       setAccessRevocationReasons({});
+      setReturnConditions({});
+      setReturnAccessories({});
       startOffboarding.mutate(employee.id);
     }
   // The endpoint is idempotent: reopening the dialog resumes the same pending case.
@@ -101,8 +111,23 @@ export default function EmployeeOffboardingDialog({
   }, [open, employee?.id]);
 
   const returnAsset = useMutation({
-    mutationFn: (assignmentId: string) => apiRequest("POST", `/api/assignments/${assignmentId}/return`),
-    onSuccess: refreshReview,
+    mutationFn: ({ assetId, condition, accessories }: { assetId: string; condition: AssetCondition; accessories: string[] }) =>
+      apiRequest("POST", "/api/asset-handovers", {
+        type: "Return / Offboarding",
+        employeeId: employee!.id,
+        assetId,
+        handoverDate: todayInputDate(),
+        condition,
+        includedAccessories: accessories,
+        offboardingCaseId: review?.offboardingCase?.id,
+        notes: t("Recorded from the employee offboarding clearance checklist."),
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["/api/asset-handovers"] });
+      await queryClient.invalidateQueries({ queryKey: ["/api/assignments"] });
+      await queryClient.invalidateQueries({ queryKey: ["/api/assets"] });
+      await refreshReview();
+    },
     onError: (error: Error) => toast({ title: t("Could not return asset"), description: error.message, variant: "destructive" }),
   });
 
@@ -191,17 +216,74 @@ export default function EmployeeOffboardingDialog({
                   <section className="space-y-2">
                     <h3 className="text-sm font-semibold">{t("Assigned hardware")}</h3>
                     <div className="divide-y rounded-md border">
-                      {review.hardwareAssets.map(item => (
-                        <div key={item.assignmentId} className="flex flex-wrap items-center justify-between gap-3 p-3">
-                          <div>
-                            <p className="font-medium">{item.assetName} <span className="text-muted-foreground">· {item.assetTag}</span></p>
-                            <p className="text-xs text-muted-foreground">{t("Assigned")} {formatDateDisplay(item.assignedDate)}</p>
+                      {review.hardwareAssets.map(item => {
+                        const selectedAccessories = returnAccessories[item.assignmentId] ?? item.includedAccessories;
+                        const condition = returnConditions[item.assignmentId] ?? "";
+                        return (
+                          <div key={item.assignmentId} className="space-y-3 p-3">
+                            <div>
+                              <p className="font-medium">{item.assetName} <span className="text-muted-foreground">· {item.assetTag}</span></p>
+                              <p className="text-xs text-muted-foreground">{t("Assigned")} {formatDateDisplay(item.assignedDate)}</p>
+                            </div>
+                            <div className="space-y-2">
+                              <p className="text-xs font-medium text-muted-foreground">{t("Included accessories")}</p>
+                              {item.includedAccessories.length > 0 ? (
+                                <div className="flex flex-wrap gap-x-4 gap-y-2">
+                                  {item.includedAccessories.map(accessory => (
+                                    <label key={accessory} className="flex items-center gap-2 text-sm">
+                                      <Checkbox
+                                        checked={selectedAccessories.includes(accessory)}
+                                        onCheckedChange={checked => setReturnAccessories(current => ({
+                                          ...current,
+                                          [item.assignmentId]: checked
+                                            ? Array.from(new Set([...selectedAccessories, accessory]))
+                                            : selectedAccessories.filter(value => value !== accessory),
+                                        }))}
+                                        aria-label={`${t("Accessory returned")} ${accessory}`}
+                                        disabled={busy}
+                                      />
+                                      {accessory}
+                                    </label>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="text-sm text-muted-foreground">{t("No accessories were recorded on the latest custody receipt.")}</p>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-end gap-3">
+                              <div className="min-w-[190px] flex-1 space-y-1.5">
+                                <Label htmlFor={`offboarding-return-condition-${item.assignmentId}`}>{t("Condition on return")}</Label>
+                                <Select value={condition} onValueChange={value => setReturnConditions(current => ({
+                                  ...current,
+                                  [item.assignmentId]: value as AssetCondition,
+                                }))}>
+                                  <SelectTrigger id={`offboarding-return-condition-${item.assignmentId}`} aria-label={`${t("Condition on return")} ${item.assetName}`}>
+                                    <SelectValue placeholder={t("Select return condition")} />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {review.conditions.map(option => (
+                                      <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => returnAsset.mutate({
+                                  assetId: item.assetId,
+                                  condition: condition as AssetCondition,
+                                  accessories: selectedAccessories,
+                                })}
+                                disabled={busy || !canReturnHardware || !condition || !review.offboardingCase?.id}
+                              >
+                                {returnAsset.isPending ? t("Recording return…") : t("Mark returned")}
+                              </Button>
+                            </div>
+                            {!canReturnHardware && <p className="text-xs text-muted-foreground">{t("A user with asset-return or offboarding-approval permission must record this return.")}</p>}
                           </div>
-                          <Button size="sm" variant="outline" onClick={() => returnAsset.mutate(item.assignmentId)} disabled={busy}>
-                            {t("Mark returned")}
-                          </Button>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </section>
                 )}

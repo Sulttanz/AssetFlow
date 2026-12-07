@@ -551,6 +551,7 @@ export default function AccessGovernance() {
           <div className="flex flex-wrap gap-2 print:hidden">
             {view === "matrix" && canRequest && <Button onClick={() => setWizardOpen(true)}>{t("Request access")}</Button>}
             {view === "matrix" && canManageRules && <Button variant="outline" onClick={() => setSodRuleDialogOpen(true)}>{t("Manage SoD rules")}</Button>}
+            {view === "matrix" && <Button variant="outline" onClick={() => setView("reviews")}>{t("Access Review")}</Button>}
             {view === "reviews" && <Button variant="outline" onClick={() => setView("matrix")}>{t("Access matrix")}</Button>}
             {hasActiveFilters && <Button variant="outline" onClick={resetFilters}>{t("Reset filters")}</Button>}
             <Button variant="outline" onClick={exportCsv} disabled={isLoading || total === 0}><Download className="me-2 h-4 w-4" />{t("Export CSV")}</Button>

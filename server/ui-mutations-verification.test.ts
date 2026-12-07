@@ -32,6 +32,8 @@ describe.runIf(enabled)("UI mutation HTTP and persistence verification", () => {
   const employeeIds: string[] = [];
   const bulkDeleteBookingIds: string[] = [];
   const bulkDeleteAssetIds: string[] = [];
+  const offboardingAssignmentIds: string[] = [];
+  const offboardingHandoverIds: string[] = [];
   const results: { method: string; path: string; status: number; expectedStatus: number }[] = [];
 
   async function request(method: string, path: string, input?: unknown, expectedStatus = 200) {
@@ -82,6 +84,12 @@ describe.runIf(enabled)("UI mutation HTTP and persistence verification", () => {
       if (contractId) await db.delete(s.serviceContracts).where(eq(s.serviceContracts.id, contractId));
       if (projectId) await db.delete(s.projects).where(eq(s.projects.id, projectId));
       if (assignmentGroupId) await db.delete(s.assignmentGroups).where(eq(s.assignmentGroups.id, assignmentGroupId));
+      if (offboardingHandoverIds.length) {
+        await db.delete(s.assetHandovers).where(inArray(s.assetHandovers.id, offboardingHandoverIds));
+      }
+      if (offboardingAssignmentIds.length) {
+        await db.delete(s.assignments).where(inArray(s.assignments.id, offboardingAssignmentIds));
+      }
       for (const id of bulkDeleteBookingIds) await db.delete(s.assetBookings).where(eq(s.assetBookings.id, id));
       for (const id of bulkDeleteAssetIds) await db.delete(s.assets).where(eq(s.assets.id, id));
       if (employeeIds.length) {
@@ -287,6 +295,91 @@ describe.runIf(enabled)("UI mutation HTTP and persistence verification", () => {
     const cases = await db.select({ status: s.employeeOffboardingCases.status })
       .from(s.employeeOffboardingCases).where(eq(s.employeeOffboardingCases.employeeId, employee.id));
     expect(cases.map(item => item.status)).toEqual(expect.arrayContaining(["completed", "force_archived"]));
+  });
+
+  it("shows offboarding accessories and records an offboarding-linked return receipt", async () => {
+    const employee = await request("POST", "/api/employees", {
+      firstName: "Custody",
+      lastName: "Return",
+      position: "Engineer",
+      employeeId: `${suffix}-custody-return`,
+      email: `custody-return-${suffix}@example.test`,
+    }, 201);
+    employeeIds.push(employee.id);
+    const [asset] = await db.insert(s.assets).values({
+      name: `Offboarding custody asset ${suffix}`,
+      assetTag: `OFFBOARD-${suffix}`,
+      type: "laptop",
+      status: "assigned",
+    }).returning({ id: s.assets.id });
+    bulkDeleteAssetIds.push(asset.id);
+    const [assignment] = await db.insert(s.assignments).values({
+      assetId: asset.id,
+      employeeId: employee.id,
+      assignedDate: "2026-12-01",
+      notes: "Issued during equipment setup",
+    }).returning({ id: s.assignments.id });
+    offboardingAssignmentIds.push(assignment.id);
+    const initialHandoverNumber = `HO-2026-${String(parseInt(suffix.replace(/-/g, "").slice(0, 7), 16)).padStart(8, "0")}`;
+    const [issueReceipt] = await db.insert(s.assetHandovers).values({
+      handoverNumber: initialHandoverNumber,
+      type: "Issue / Assignment",
+      employeeId: employee.id,
+      assetId: asset.id,
+      assignmentId: assignment.id,
+      issuedByUserId: actorId,
+      handoverDate: "2026-12-01",
+      condition: "Excellent",
+      includedAccessories: ["Charger", "Mouse", "Laptop bag"],
+    }).returning({ id: s.assetHandovers.id });
+    offboardingHandoverIds.push(issueReceipt.id);
+
+    const started = await request("POST", `/api/employees/${employee.id}/offboarding/start`);
+    expect(started.hardwareAssets).toEqual([expect.objectContaining({
+      assignmentId: assignment.id,
+      includedAccessories: ["Charger", "Mouse", "Laptop bag"],
+    })]);
+    expect(started.conditions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ value: "Fair" }),
+      expect.objectContaining({ value: "Needs Repair" }),
+    ]));
+
+    const createdReturn = await request("POST", "/api/asset-handovers", {
+      type: "Return / Offboarding",
+      employeeId: employee.id,
+      assetId: asset.id,
+      handoverDate: "2026-12-07",
+      condition: "Fair",
+      includedAccessories: ["Charger", "Laptop bag"],
+      offboardingCaseId: started.offboardingCase.id,
+      notes: "Return recorded from the offboarding checklist.",
+    }, 201);
+    offboardingHandoverIds.push(createdReturn.id);
+    expect(createdReturn).toMatchObject({
+      type: "Return / Offboarding",
+      employeeId: employee.id,
+      assetId: asset.id,
+      assignmentId: assignment.id,
+      offboardingCaseId: started.offboardingCase.id,
+    });
+    const [returnReceipt] = await db.select().from(s.assetHandovers).where(eq(s.assetHandovers.id, createdReturn.id));
+    expect(returnReceipt).toMatchObject({
+      type: "Return / Offboarding",
+      employeeId: employee.id,
+      assetId: asset.id,
+      assignmentId: assignment.id,
+      offboardingCaseId: started.offboardingCase.id,
+      includedAccessories: ["Charger", "Laptop bag"],
+    });
+    expect(returnReceipt.notes).toContain("offboarding case");
+    expect(returnReceipt.notes).toContain("Missing issued accessories not returned: Mouse");
+    const [returnedAssignment] = await db.select().from(s.assignments).where(eq(s.assignments.id, assignment.id));
+    expect(returnedAssignment.returnedDate).toBe("2026-12-07");
+    const [returnedAsset] = await db.select().from(s.assets).where(eq(s.assets.id, asset.id));
+    expect(returnedAsset).toMatchObject({ status: "available", assetCondition: "Fair" });
+    const receipts = await request("GET", `/api/asset-handovers?search=${encodeURIComponent(`OFFBOARD-${suffix}`)}`);
+    expect(receipts.some((receipt: any) => receipt.id === createdReturn.id && receipt.type === "Return / Offboarding" &&
+      receipt.offboardingCaseId === started.offboardingCase.id)).toBe(true);
   });
 
   it("persists missing-data asset fields through the partial update endpoint", async () => {

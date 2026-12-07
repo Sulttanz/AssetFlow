@@ -5972,7 +5972,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   const getEmployeeOffboardingReview = async (executor: any, employee: any) => {
-    const [hardwareAssets, softwareSeats, accessRights, linkedAccounts, cases] = await Promise.all([
+    const [hardwareAssets, softwareSeats, accessRights, linkedAccounts, cases, conditions] = await Promise.all([
       executor.select({
         assignmentId: assignments.id,
         assetId: assets.id,
@@ -6000,7 +6000,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
           : eq(users.employeeId, employee.id)),
       executor.select().from(employeeOffboardingCases).where(eq(employeeOffboardingCases.employeeId, employee.id))
         .orderBy(desc(employeeOffboardingCases.startedAt)).limit(1),
+      executor.select({ value: dropdownOptions.value, label: dropdownOptions.label })
+        .from(dropdownOptions)
+        .where(and(
+          sql`lower(btrim(${dropdownOptions.category})) = 'asset_condition'`,
+          eq(dropdownOptions.isActive, true),
+        ))
+        .orderBy(asc(dropdownOptions.displayOrder), asc(dropdownOptions.label)),
     ]);
+    const assignmentIds = hardwareAssets.map((item: any) => item.assignmentId);
+    const accessoryReceipts = assignmentIds.length
+      ? await executor.select({
+        assignmentId: assetHandovers.assignmentId,
+        includedAccessories: assetHandovers.includedAccessories,
+      }).from(assetHandovers).where(and(
+        inArray(assetHandovers.assignmentId, assignmentIds),
+        inArray(assetHandovers.type, ["Issue / Assignment", "Replacement / Swap"]),
+      )).orderBy(desc(assetHandovers.createdAt))
+      : [];
+    const accessoriesByAssignment = new Map<string, string[]>();
+    for (const receipt of accessoryReceipts) {
+      if (!accessoriesByAssignment.has(receipt.assignmentId)) {
+        accessoriesByAssignment.set(receipt.assignmentId, receipt.includedAccessories ?? []);
+      }
+    }
+    const hardwareAssetsWithAccessories = hardwareAssets.map((item: any) => ({
+      ...item,
+      includedAccessories: accessoriesByAssignment.get(item.assignmentId) ?? [],
+    }));
     const offboardingCase = cases[0] ?? null;
     const savedItems = offboardingCase
       ? await executor.select().from(employeeOffboardingChecklistItems)
@@ -6050,7 +6077,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       status: employee.status ?? "active",
       offboardingCase,
       checklist,
-      hardwareAssets,
+      hardwareAssets: hardwareAssetsWithAccessories,
+      conditions,
       softwareSeats,
       accessRights,
       linkedAccounts,
@@ -7338,8 +7366,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (actor?.employeeId && actor.employeeId === current.employeeId) {
           throw Object.assign(new Error("Employees cannot certify their own access grants"), { status: 409 });
         }
+        const actorRoleNames = [
+          ...(Array.isArray(actor?.roles)
+            ? actor.roles.map((role: any) => typeof role === "string" ? role : role?.name)
+            : []),
+          ...(typeof actor?.role === "string" ? [actor.role] : []),
+        ].filter((role: unknown): role is string => typeof role === "string" && Boolean(role.trim()));
+        const hasAdministratorRole = actorRoleNames.some(role => getStandardRoleKey(role) === "system_admin");
         const hasCertifierPermission = Array.isArray(actor?.permissions) &&
-          (actor.permissions.includes("access_review_certify") || actor.permissions.includes("system_admin"));
+          actor.permissions.includes("access_review_certify") ||
+          (Array.isArray(actor?.permissions) && actor.permissions.includes("system_admin")) ||
+          hasAdministratorRole;
         const target = (await getAccessSystemCatalog(tx)).find(item =>
           item.source === current.catalogSource && item.id === current.catalogItemId,
         );
@@ -7350,12 +7387,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const certifiedAt = new Date();
         const reviewCadence = target?.reviewCadence ?? DEFAULT_ACCESS_REVIEW_CADENCE;
         const nextReviewAt = nextAccessReviewDate(reviewCadence, certifiedAt);
-        const actorRoleNames = Array.isArray(actor?.roles)
-          ? actor.roles.map((role: any) => typeof role === "string" ? role : role?.name)
-            .filter((role: unknown): role is string => typeof role === "string" && Boolean(role.trim()))
-          : [];
-        const certifierRole = actorRoleNames.length
-          ? actorRoleNames.join(", ")
+        const actorRoleLabels = Array.from(new Set(actorRoleNames.map(getRoleDisplayName)));
+        const certifierRole = actorRoleLabels.length
+          ? actorRoleLabels.join(", ")
           : Array.isArray(actor?.permissions) && actor.permissions.includes("system_admin")
             ? "System Administrator"
             : hasCertifierPermission ? "Access Reviewer" : "System Owner";
