@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { exportToExcel, exportToPDF } from "@/lib/report-utils";
+import { createReportExportLink, exportToExcel, exportToPDF } from "@/lib/report-utils";
 import { formatDateTime } from "@/lib/date-utils";
 
 type OperationalRecord = { type: "incident" | "service_request"; label: string; href: string };
@@ -106,24 +106,36 @@ export default function ComplianceControlCoverageReport() {
     };
   }, [filteredControls]);
 
-  const exportRows = useMemo(() => filteredControls.map(control => ({
-    framework: control.framework,
-    controlId: control.controlId,
-    controlTitle: control.controlTitle,
-    status: statusLabel[control.status],
-    mappingCount: control.mappingCount,
-    completedEvidenceCount: control.completedEvidenceCount,
-    openReviewCount: control.openReviewCount,
-    evidenceCompleteness: `${control.evidenceCompleteness}%`,
-    evidenceReferences: control.evidence.length
-      ? control.evidence.map(item =>
-        `${item.articleId} · ${item.title} · v${item.version} · ${item.status.replaceAll("_", " ")}`,
-      ).join("\n")
-      : "None mapped",
-    linkedOperationalRecords: control.evidence.flatMap(item =>
-      item.operationalRecords.map(record => `${record.type === "incident" ? "Incident" : "Service request"}: ${record.label}`),
-    ).join("\n") || "None linked",
-  })), [filteredControls]);
+  const exportRows = useMemo(() => filteredControls.flatMap(control => {
+    const operationalRecords = control.evidence.flatMap(item => item.operationalRecords);
+    const rowCount = Math.max(control.evidence.length, operationalRecords.length, 1);
+    return Array.from({ length: rowCount }, (_, index) => {
+      const evidence = control.evidence[index];
+      const record = operationalRecords[index];
+      return {
+        framework: control.framework,
+        controlId: control.controlId,
+        controlTitle: control.controlTitle,
+        status: statusLabel[control.status],
+        mappingCount: control.mappingCount,
+        completedEvidenceCount: control.completedEvidenceCount,
+        openReviewCount: control.openReviewCount,
+        evidenceCompleteness: `${control.evidenceCompleteness}%`,
+        evidenceReferences: evidence
+          ? createReportExportLink(
+            `${evidence.articleId} · ${evidence.title} · v${evidence.version} · ${evidence.status.replaceAll("_", " ")}`,
+            evidence.href,
+          )
+          : control.evidence.length === 0 ? "None mapped" : "",
+        linkedOperationalRecords: record
+          ? createReportExportLink(
+            `${record.type === "incident" ? "Incident" : "Service request"}: ${record.label}`,
+            record.href,
+          )
+          : operationalRecords.length === 0 ? "None linked" : "",
+      };
+    });
+  }), [filteredControls]);
 
   const exportFilters = useMemo(() => [
     { label: "Framework", value: framework === "all" ? "All frameworks" : framework },
