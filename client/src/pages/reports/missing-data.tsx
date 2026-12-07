@@ -10,7 +10,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import AssetForm from "@/components/assets/asset-form";
-import { queryClient } from "@/lib/queryClient";
 import type { Asset } from "@shared/schema";
 
 interface MissingDataItem {
@@ -45,7 +44,6 @@ export default function MissingDataReport() {
 
   const handleUpdateSuccess = () => {
     setEditingAssetId(null);
-    queryClient.invalidateQueries({ queryKey: ['/api/reports/missing-data'] });
   };
 
   const filteredItems = useMemo(() => {

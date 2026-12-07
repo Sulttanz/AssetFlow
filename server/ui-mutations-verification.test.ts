@@ -61,7 +61,7 @@ describe.runIf(enabled)("UI mutation HTTP and persistence verification", () => {
       email: `${username}@example.test`, firstName: "Mutation", lastName: "Verifier", isActive: true,
     });
     await db.insert(s.roles).values({ id: roleId, name: `Mutation Verification ${suffix}` });
-    for (const name of ["system_admin", "employee_create", "employee_update", "employee_delete", "role_view", "role_create", "role_update", "role_delete"]) {
+    for (const name of ["system_admin", "asset_update", "employee_create", "employee_update", "employee_delete", "role_view", "role_create", "role_update", "role_delete"]) {
       await db.insert(s.permissions).values({ name, description: name }).onConflictDoNothing();
       const [permission] = await db.select().from(s.permissions).where(eq(s.permissions.name, name));
       await db.insert(s.rolePermissions).values({ roleId, permissionId: permission.id });
@@ -216,6 +216,63 @@ describe.runIf(enabled)("UI mutation HTTP and persistence verification", () => {
     expect(await db.select({ employeeId: s.users.employeeId }).from(s.users).where(eq(s.users.id, actorId)))
       .toEqual([{ employeeId: freeEmployee.id }]);
   });
+
+  it("persists missing-data asset fields through the partial update endpoint", async () => {
+    const [asset] = await db.insert(s.assets).values({
+      name: `Missing data verification ${suffix}`,
+      assetTag: `UI-ASSET-${suffix}`,
+      type: "laptop",
+      category: "Legacy value — Infrastructure",
+    }).returning({ id: s.assets.id });
+    bulkDeleteAssetIds.push(asset.id);
+
+    const updated = await request("PATCH", `/api/assets/${asset.id}`, {
+      manufacturer: "Example Maker",
+      model: "Model X",
+      processor: "CPU 8-core",
+      ram: "32 GB",
+      storage: "1 TB SSD",
+      acquisitionDate: "2024-04-15",
+      backupStatus: "yes",
+    });
+    expect(updated).toMatchObject({
+      category: "Legacy value — Infrastructure",
+      manufacturer: "Example Maker",
+      model: "Model X",
+      processor: "CPU 8-core",
+      ram: "32 GB",
+      storage: "1 TB SSD",
+      acquisitionDate: "2024-04-15",
+      backupStatus: "yes",
+    });
+
+    const [persisted] = await db.select({
+      category: s.assets.category,
+      manufacturer: s.assets.manufacturer,
+      model: s.assets.model,
+      processor: s.assets.processor,
+      ram: s.assets.ram,
+      storage: s.assets.storage,
+      acquisitionDate: s.assets.acquisitionDate,
+      backupStatus: s.assets.backupStatus,
+    }).from(s.assets).where(eq(s.assets.id, asset.id));
+    expect(persisted).toMatchObject({
+      category: "Legacy value — Infrastructure",
+      manufacturer: "Example Maker",
+      model: "Model X",
+      processor: "CPU 8-core",
+      ram: "32 GB",
+      storage: "1 TB SSD",
+      acquisitionDate: "2024-04-15",
+      backupStatus: "yes",
+    });
+
+    const invalid = await request("PATCH", `/api/assets/${asset.id}`, { manufacturer: 123 }, 400);
+    expect(invalid.message).toMatch(/invalid/i);
+    expect(invalid.errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: ["manufacturer"] }),
+    ]));
+  }, 60_000);
 
   it("normalizes legacy blank emails idempotently without changing real addresses", async () => {
     const input = { firstName: "Legacy", lastName: "Email", position: "Engineer" };

@@ -1,7 +1,7 @@
 import { formatDateDisplay as appFormatDate } from "@/lib/date-utils";
 import { normalizeLookupKey } from "@shared/dropdown-utils";
-import { useEffect, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useEffect, useRef, useState } from "react";
+import { useForm, type FieldErrors, type FieldPath } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,10 @@ import AssetExpiryBadges from "./asset-expiry-badges";
 import SoftwareSeatAllocations from "./software-seat-allocations";
 
 const formSchema = insertAssetSchema.extend({
-  category: z.string().optional(),
+  name: z.string().trim().min(1, "Asset name is required"),
+  type: z.string().refine(value => value.trim().length > 0, "Asset type is required"),
+  category: z.string().nullable().optional(),
+  acquisitionDate: z.string().optional(),
   condition: z.string().optional(),
   assetCondition: z.string().optional(),
   // Basic fields
@@ -191,6 +194,8 @@ interface AssetFormProps {
 export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps) {
   const { toast } = useToast();
   const isEdit = !!asset;
+  const formElementRef = useRef<HTMLFormElement>(null);
+  const [activeTab, setActiveTab] = useState("basic");
   const [statusOverridden, setStatusOverridden] = useState(false);
   const [overrideDialogOpen, setOverrideDialogOpen] = useState(false);
   const [overridePassword, setOverridePassword] = useState("");
@@ -380,6 +385,7 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
       serialNumber: asset?.serialNumber ?? "",
       status: asset?.status || "available",
       purchaseDate: asset?.purchaseDate ?? "",
+      acquisitionDate: asset?.acquisitionDate ?? "",
       warrantyExpiry: asset?.warrantyExpiry ?? "",
       purchasePrice: asset?.purchasePrice ?? "",
       vendor: asset?.vendor ?? "",
@@ -460,6 +466,9 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
   );
   const legacyCategory = selectedCategoryValue && !assetCategories.some(category => category.value === selectedCategoryValue)
     ? selectedCategoryValue : "";
+  const legacyCategoryLabel = legacyCategory
+    ? legacyCategory.startsWith("Legacy value — ") ? legacyCategory : `Legacy value — ${legacyCategory}`
+    : "";
   const selectedCondition = form.watch("assetCondition") || form.watch("condition") || "";
 
   useEffect(() => {
@@ -510,7 +519,7 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
 
   const updateMutation = useMutation({
     mutationFn: async (data: AssetSubmitData) => {
-      const response = await apiRequest("PUT", `/api/assets/${asset!.id}`, data);
+      const response = await apiRequest("PATCH", `/api/assets/${asset!.id}`, data);
       return response.json();
     },
     onSuccess: async () => {
@@ -519,6 +528,7 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
         queryClient.invalidateQueries({ queryKey: ["/api/assets"], refetchType: 'all' }),
         queryClient.invalidateQueries({ queryKey: ["/api/dashboard/stats"], refetchType: 'all' }),
         queryClient.invalidateQueries({ queryKey: ["/api/assignments"], refetchType: 'all' }),
+        queryClient.invalidateQueries({ queryKey: ["/api/reports/missing-data"], refetchType: 'all' }),
       ]);
       toast({
         title: "Success",
@@ -542,6 +552,12 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
         type: "manual",
         message: "Asset ID is required in manual mode",
       });
+      setActiveTab("basic");
+      window.setTimeout(() => {
+        const assetTagInput = formElementRef.current?.querySelector<HTMLElement>('[name="assetTag"]');
+        assetTagInput?.scrollIntoView({ behavior: "smooth", block: "center" });
+        assetTagInput?.focus({ preventScroll: true });
+      }, 0);
       toast({
         title: "Validation Error",
         description: "Asset ID is required when manual mode is enabled",
@@ -588,7 +604,11 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
       status: data.status || undefined,
       vendor: data.vendor || undefined,
       primaryVendorId: (data as any).primaryVendorId || undefined,
+      manufacturer: data.manufacturer || undefined,
       model: data.model || undefined,
+      processor: data.processor || undefined,
+      ram: data.ram || undefined,
+      storage: data.storage || undefined,
       specifications: data.specifications || undefined,
       
       // Security Classification
@@ -625,6 +645,7 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
       
       // Date fields
       purchaseDate: processDateField(data.purchaseDate),
+      acquisitionDate: processDateField(data.acquisitionDate),
       warrantyExpiry: processDateField(data.warrantyExpiry),
       lastAuditDate: processDateField(data.lastAuditDate),
       nextAuditDate: processDateField(data.nextAuditDate),
@@ -666,12 +687,58 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
     }
   };
 
+  const onInvalidSubmit = (errors: FieldErrors<FormData>) => {
+    const firstField = Object.keys(errors)[0] as FieldPath<FormData> | undefined;
+    if (!firstField) return;
+
+    const fieldError = errors[firstField];
+    const message = fieldError?.message;
+    const fieldLabel = String(firstField).replace(/[A-Z]/g, letter => ` ${letter.toLowerCase()}`);
+    toast({
+      title: "Please correct the highlighted field",
+      description: `${fieldLabel}: ${typeof message === "string" ? message : "Check this value and try again."}`,
+      variant: "destructive",
+    });
+
+    const validationTabByField: Record<string, string> = {
+      informationClassification: "security",
+      dataSensitivityLevel: "security",
+      dataTypes: "security",
+      assetOwner: "ownership",
+      assetCustodian: "ownership",
+      complianceStatus: "compliance",
+      securityControlsImplemented: "compliance",
+      riskAssessmentScore: "compliance",
+      accessControlMethod: "compliance",
+      physicalSecurityLevel: "compliance",
+      vendor: "financial",
+      invoiceNumber: "financial",
+      maintenanceCosts: "financial",
+      purchaseDate: "financial",
+      acquisitionDate: "financial",
+      purchasePrice: "financial",
+      warrantyExpiry: "financial",
+      licenseExpiryDate: "financial",
+      lifecycleStatus: "lifecycle",
+      plannedDisposalDate: "lifecycle",
+      lastAuditDate: "lifecycle",
+      nextAuditDate: "lifecycle",
+    };
+    setActiveTab(validationTabByField[String(firstField)] ?? "basic");
+    window.setTimeout(() => {
+      const fieldElement = Array.from(formElementRef.current?.querySelectorAll<HTMLElement>("[name]") ?? [])
+        .find(element => element.getAttribute("name") === String(firstField));
+      fieldElement?.scrollIntoView({ behavior: "smooth", block: "center" });
+      fieldElement?.focus({ preventScroll: true });
+    }, 0);
+  };
+
   const isLoading = createMutation.isPending || updateMutation.isPending;
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6" data-testid="asset-form">
-        <Tabs defaultValue="basic" className="w-full">
+      <form ref={formElementRef} noValidate onSubmit={form.handleSubmit(onSubmit, onInvalidSubmit)} className="space-y-6" data-testid="asset-form">
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <TabsList className={`sticky top-0 z-20 grid w-full bg-background ${isEdit ? 'grid-cols-2 sm:grid-cols-4 xl:grid-cols-8' : 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-6'}`}>
             <TabsTrigger value="basic">Basic Info</TabsTrigger>
             <TabsTrigger value="security">Security</TabsTrigger>
@@ -753,7 +820,7 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
                           </FormControl>
                           <SelectContent>
                             {assetCategories.map(category => <SelectItem key={category.id} value={category.value}>{category.label}</SelectItem>)}
-                            {legacyCategory && <SelectItem value={legacyCategory}>Legacy value — {legacyCategory}</SelectItem>}
+                            {legacyCategory && <SelectItem value={legacyCategory}>{legacyCategoryLabel}</SelectItem>}
                           </SelectContent>
                         </Select>
                         <FormMessage />
@@ -1437,6 +1504,20 @@ export default function AssetForm({ asset, onSuccess, onCancel }: AssetFormProps
                     )}
                   />
                 </div>
+
+                <FormField
+                  control={form.control}
+                  name="acquisitionDate"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Manufacture / Acquisition Date</FormLabel>
+                      <FormControl>
+                        <DateInput {...field} data-testid="input-acquisition-date" />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
                 <div className="grid grid-cols-2 gap-4">
                   <FormField

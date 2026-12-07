@@ -4524,7 +4524,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.put("/api/assets/:id", requireAuth, requirePermission('asset_update'), async (req, res) => {
+  const updateAssetHandler: RequestHandler = async (req, res) => {
     try {
       const validatedData = insertAssetSchema.partial().parse(req.body);
       
@@ -4570,7 +4570,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       console.error("Asset update error:", error);
       respondWithApiError(res, error, "Failed to update asset");
     }
-  });
+  };
+  app.put("/api/assets/:id", requireAuth, requirePermission('asset_update'), updateAssetHandler);
+  app.patch("/api/assets/:id", requireAuth, requirePermission('asset_update'), updateAssetHandler);
 
   app.delete("/api/assets/:id", requireAuth, requirePermission('asset_delete'), async (req, res) => {
     try {
