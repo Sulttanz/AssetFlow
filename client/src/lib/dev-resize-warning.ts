@@ -13,6 +13,7 @@ export function installDevResizeWarningHandler(target: Window): () => void {
     // displays a blocking "(unknown runtime error)" instead. Keep the actual
     // diagnostic, without obscuring the application with that misleading modal.
     console.warn(event.message);
+    event.preventDefault();
     event.stopImmediatePropagation();
   };
   target.addEventListener("error", handle, true);

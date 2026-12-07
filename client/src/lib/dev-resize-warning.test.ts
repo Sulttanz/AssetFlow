@@ -9,26 +9,32 @@ describe("development ResizeObserver diagnostic", () => {
     const overlay = vi.fn();
     window.addEventListener("error", overlay);
     try {
-      window.dispatchEvent(new ErrorEvent("error", {
+      const deliveryWarning = new ErrorEvent("error", {
+        cancelable: true,
         message: "ResizeObserver loop completed with undelivered notifications.",
-      }));
-      window.dispatchEvent(new ErrorEvent("error", {
+      });
+      const limitWarning = new ErrorEvent("error", {
+        cancelable: true,
         message: "ResizeObserver loop limit exceeded",
-      }));
+      });
+      window.dispatchEvent(deliveryWarning);
+      window.dispatchEvent(limitWarning);
       expect(warn).toHaveBeenCalledTimes(2);
       expect(overlay).not.toHaveBeenCalled();
+      expect(deliveryWarning.defaultPrevented).toBe(true);
+      expect(limitWarning.defaultPrevented).toBe(true);
 
       const genuine = new ErrorEvent("error", {
         cancelable: true,
         message: "ResizeObserver loop limit exceeded",
         error: new Error("Genuine application error"),
       });
-      genuine.preventDefault();
       window.dispatchEvent(genuine);
       const unknown = new ErrorEvent("error", { cancelable: true, message: "Another error without an Error object" });
-      unknown.preventDefault();
       window.dispatchEvent(unknown);
       expect(overlay).toHaveBeenCalledTimes(2);
+      expect(genuine.defaultPrevented).toBe(false);
+      expect(unknown.defaultPrevented).toBe(false);
 
       remove();
       window.dispatchEvent(new ErrorEvent("error", { message: "ResizeObserver loop limit exceeded" }));
