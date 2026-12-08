@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@700;800&display=swap');
 @import "tailwindcss";
 @import "tw-animate-css";
 @plugin "@tailwindcss/typography";
@@ -38,6 +38,7 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
   --font-sans: Inter, system-ui, sans-serif;
+  --font-display: "Manrope", "DM Sans", sans-serif;
   --font-serif: Georgia, serif;
   --font-mono: Menlo, monospace;
   --radius-sm: calc(var(--radius) - 4px);
@@ -46,75 +47,75 @@
 }
 
 :root {
-  --background: hsl(210 40% 98%);
+  --background: hsl(210 29% 95%);
   --foreground: hsl(222 47% 11%);
   --card: hsl(0 0% 100%);
   --card-foreground: hsl(222 47% 11%);
   --popover: hsl(0 0% 100%);
   --popover-foreground: hsl(222 47% 11%);
-  --primary: hsl(221 83% 53%);
+  --primary: hsl(243 75% 59%);
   --primary-foreground: hsl(0 0% 100%);
-  --secondary: hsl(214 32% 95%);
-  --secondary-foreground: hsl(222 47% 18%);
-  --muted: hsl(210 40% 96%);
-  --muted-foreground: hsl(215 16% 43%);
-  --accent: hsl(214 100% 97%);
-  --accent-foreground: hsl(221 83% 40%);
+  --secondary: hsl(210 29% 95%);
+  --secondary-foreground: hsl(215 25% 27%);
+  --muted: hsl(210 29% 95%);
+  --muted-foreground: hsl(215 16% 47%);
+  --accent: hsl(226 100% 94%);
+  --accent-foreground: hsl(243 75% 59%);
   --destructive: hsl(0 72% 51%);
   --destructive-foreground: hsl(0 0% 100%);
-  --border: hsl(214 32% 91%);
-  --input: hsl(214 32% 87%);
-  --ring: hsl(221 83% 53%);
+  --border: hsl(214 29% 89%);
+  --input: hsl(214 29% 84%);
+  --ring: hsl(243 75% 59%);
   --chart-1: hsl(221 83% 53%);
   --chart-2: hsl(152 61% 40%);
   --chart-3: hsl(38 92% 50%);
   --chart-4: hsl(199 74% 48%);
   --chart-5: hsl(350 75% 55%);
-  --sidebar: hsl(0 0% 100%);
+  --sidebar: hsl(210 33% 96%);
   --sidebar-foreground: hsl(222 47% 11%);
-  --sidebar-primary: hsl(221 83% 53%);
+  --sidebar-primary: hsl(243 75% 59%);
   --sidebar-primary-foreground: hsl(0 0% 100%);
-  --sidebar-accent: hsl(214 100% 97%);
-  --sidebar-accent-foreground: hsl(221 83% 40%);
-  --sidebar-border: hsl(214 32% 91%);
-  --sidebar-ring: hsl(221 83% 53%);
+  --sidebar-accent: hsl(226 100% 94%);
+  --sidebar-accent-foreground: hsl(243 75% 59%);
+  --sidebar-border: hsl(214 32% 83%);
+  --sidebar-ring: hsl(243 75% 59%);
   --radius: 12px;
 }
 
 [data-theme="daylight"] {
   color-scheme: light;
-  --background: hsl(210 40% 98%);
+  --background: hsl(210 29% 95%);
   --foreground: hsl(222 47% 11%);
   --card: hsl(0 0% 100%);
   --card-foreground: hsl(222 47% 11%);
   --popover: hsl(0 0% 100%);
   --popover-foreground: hsl(222 47% 11%);
-  --primary: hsl(221 83% 53%);
+  --primary: hsl(243 75% 59%);
   --primary-foreground: hsl(0 0% 100%);
-  --secondary: hsl(214 32% 95%);
-  --secondary-foreground: hsl(222 47% 18%);
-  --muted: hsl(210 40% 96%);
-  --muted-foreground: hsl(215 16% 43%);
-  --accent: hsl(214 100% 97%);
-  --accent-foreground: hsl(221 83% 40%);
+  --secondary: hsl(210 29% 95%);
+  --secondary-foreground: hsl(215 25% 27%);
+  --muted: hsl(210 29% 95%);
+  --muted-foreground: hsl(215 16% 47%);
+  --accent: hsl(226 100% 94%);
+  --accent-foreground: hsl(243 75% 59%);
   --destructive: hsl(0 72% 51%);
   --destructive-foreground: hsl(0 0% 100%);
-  --border: hsl(214 32% 91%);
-  --input: hsl(214 32% 87%);
-  --ring: hsl(221 83% 53%);
+  --border: hsl(214 29% 89%);
+  --input: hsl(214 29% 84%);
+  --ring: hsl(243 75% 59%);
   --chart-1: hsl(221 83% 53%);
   --chart-2: hsl(152 61% 40%);
   --chart-3: hsl(38 92% 50%);
   --chart-4: hsl(199 74% 48%);
   --chart-5: hsl(350 75% 55%);
-  --sidebar: hsl(0 0% 100%);
+  --sidebar: hsl(210 33% 96%);
   --sidebar-foreground: hsl(222 47% 11%);
-  --sidebar-primary: hsl(221 83% 53%);
+  --sidebar-primary: hsl(243 75% 59%);
   --sidebar-primary-foreground: hsl(0 0% 100%);
-  --sidebar-accent: hsl(214 100% 97%);
-  --sidebar-accent-foreground: hsl(221 83% 40%);
-  --sidebar-border: hsl(214 32% 91%);
-  --sidebar-ring: hsl(221 83% 53%);
+  --sidebar-accent: hsl(226 100% 94%);
+  --sidebar-accent-foreground: hsl(243 75% 59%);
+  --sidebar-border: hsl(214 32% 83%);
+  --sidebar-ring: hsl(243 75% 59%);
 }
 
 [data-theme="hybrid-navy"] {
@@ -420,6 +421,130 @@ html[dir="rtl"] .border-l-2 { border-left-width: 0; border-right-width: 2px; }
 .sidebar-active {
   background-color: color-mix(in srgb, var(--primary) 8%, transparent);
   border-inline-start: 2px solid var(--primary);
+}
+
+:where(.executive-dashboard, .kpi-dashboard, [data-testid="sidebar"], #mobile-navigation) {
+  font-family: "DM Sans", Inter, system-ui, sans-serif;
+}
+:where(.executive-dashboard, .kpi-dashboard, [data-testid="sidebar"], #mobile-navigation) :is(h1, h2, h3, [data-testid="page-title"]) {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+:where(.executive-dashboard, .kpi-dashboard) :is(.font-mono, .tabular-nums) {
+  font-variant-numeric: tabular-nums;
+}
+
+/* AssetFlow Balanced Daylight refinements. Explicitly scoped so saved
+   Hybrid Navy and Midnight appearances remain unchanged. */
+[data-theme="daylight"] {
+  --assetflow-canvas: #EEF2F6;
+  --assetflow-rail: #F1F5F9;
+  --assetflow-card: #FFFFFF;
+  --assetflow-rail-border: #CBD5E1;
+  --assetflow-card-border: #DCE3EC;
+  --assetflow-text: #0F172A;
+  --assetflow-secondary: #334155;
+  --assetflow-muted: #64748B;
+  --assetflow-accent: #4F46E5;
+  --assetflow-selected: #E0E7FF;
+}
+
+[data-theme="daylight"] body,
+[data-theme="daylight"] .app-workspace { background: var(--assetflow-canvas); }
+[data-theme="daylight"] [data-testid="sidebar"],
+[data-theme="daylight"] #mobile-navigation,
+[data-theme="daylight"] .mobile-navigation-header {
+  background: var(--assetflow-rail);
+  border-color: var(--assetflow-rail-border);
+  color: var(--assetflow-text);
+}
+[data-theme="daylight"] .executive-dashboard .metric-card,
+[data-theme="daylight"] .executive-dashboard [data-testid="dashboard-live-pulse"] > *,
+[data-theme="daylight"] .executive-dashboard [data-dashboard-card],
+[data-theme="daylight"] .executive-dashboard-header-panel {
+  border-color: var(--assetflow-card-border);
+  background-color: var(--assetflow-card);
+}
+[data-theme="daylight"] .sidebar-nav-link:hover,
+[data-theme="daylight"] .sidebar-section-toggle:hover { background: #E8EDF5; }
+[data-theme="daylight"] .sidebar-nav-link[aria-current="page"] {
+  color: var(--assetflow-accent);
+  background: var(--assetflow-selected);
+}
+[data-theme="daylight"] :is(.executive-dashboard, [data-testid="kpi-filter-bar"]) {
+  font-variant-numeric: tabular-nums;
+}
+[data-theme="daylight"] .dashboard-domain-card,
+[data-theme="daylight"] .kpi-metric-card {
+  border-block-start: 3px solid var(--domain-accent, var(--primary));
+}
+.font-display { font-family: var(--font-display); }
+[data-theme="daylight"] .dashboard-domain-card[data-domain="assets"], [data-theme="daylight"] .kpi-region[data-domain="assets"] { --domain-accent: #059669; --domain-tint: #ECFDF5; --domain-ink: #047857; }
+[data-theme="daylight"] .dashboard-domain-card[data-domain="operations"], [data-theme="daylight"] .kpi-region[data-domain="operations"] { --domain-accent: #059669; --domain-tint: #ECFDF5; --domain-ink: #047857; }
+[data-theme="daylight"] .dashboard-domain-card[data-domain="people"], [data-theme="daylight"] .kpi-region[data-domain="people"] { --domain-accent: #0284C7; --domain-tint: #F0F9FF; --domain-ink: #0369A1; }
+[data-theme="daylight"] .dashboard-domain-card[data-domain="itsm"], [data-theme="daylight"] .kpi-region[data-domain="itsm"] { --domain-accent: #4F46E5; --domain-tint: #EEF2FF; --domain-ink: #4338CA; }
+[data-theme="daylight"] .dashboard-domain-card[data-domain="projects"], [data-theme="daylight"] .kpi-region[data-domain="projects"] { --domain-accent: #7C3AED; --domain-tint: #F5F3FF; --domain-ink: #6D28D9; }
+[data-theme="daylight"] .dashboard-domain-card[data-domain="infrastructure"], [data-theme="daylight"] .kpi-region[data-domain="infrastructure"] { --domain-accent: #0284C7; --domain-tint: #F0F9FF; --domain-ink: #0369A1; }
+[data-theme="daylight"] .dashboard-domain-card[data-domain="vendors"],
+[data-theme="daylight"] .dashboard-domain-card[data-domain="financial"],
+[data-theme="daylight"] .dashboard-domain-card[data-domain="risk"],
+[data-theme="daylight"] .kpi-region[data-domain="vendors"],
+[data-theme="daylight"] .kpi-region[data-domain="financial"],
+[data-theme="daylight"] .kpi-region[data-domain="risk"] {
+  --domain-accent: #64748B; --domain-tint: #F1F5F9; --domain-ink: #475569;
+}
+[data-theme="daylight"] [aria-label="Service Request KPIs"] { --domain-accent: #4F46E5; --domain-tint: #EEF2FF; --domain-ink: #4338CA; }
+[data-theme="daylight"] .domain-icon-badge {
+  color: var(--domain-ink, var(--primary));
+  background: var(--domain-tint, var(--accent));
+}
+[data-theme="daylight"] .kpi-region { border-block-start: 3px solid var(--domain-accent, var(--primary)); }
+[data-theme="daylight"] .kpi-region .kpi-section-heading {
+  color: var(--domain-ink, var(--primary));
+  background: color-mix(in srgb, var(--domain-tint, var(--accent)) 74%, white);
+}
+.kpi-metric-card { border-color: var(--border); }
+[data-theme="daylight"] .executive-dashboard .dashboard-domain-card,
+[data-theme="daylight"] .kpi-region,
+[data-theme="daylight"] .kpi-metric-card { border-color: #DCE3EC; }
+.executive-dashboard :is([data-testid="dashboard-live-pulse"] .font-mono, .dashboard-domain-card dd.font-mono),
+.kpi-dashboard [aria-label="Service Request KPIs"] .font-mono {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+[data-theme="daylight"] .executive-dashboard [aria-label="Service Request KPIs"] {
+  border-block-start: 3px solid var(--domain-accent);
+}
+.assetflow-status {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  border: 1px solid;
+  border-radius: 999px;
+  padding: .125rem .5rem;
+  font-size: .6875rem;
+  font-weight: 700;
+  line-height: 1.25rem;
+}
+.assetflow-status[data-status="healthy"] { color: #047857; background: #ECFDF5; border-color: #A7F3D0; }
+.assetflow-status[data-status="warning"] { color: #B45309; background: #FFFBEB; border-color: #FDE68A; }
+.assetflow-status[data-status="critical"] { color: #B91C1C; background: #FEF2F2; border-color: #FECACA; }
+.assetflow-status[data-status="info"] { color: #4F46E5; background: #EEF2FF; border-color: #C7D2FE; }
+
+.sidebar-section-toggle:focus-visible,
+.sidebar-nav-link:focus-visible {
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: 2px;
+}
+.sidebar-nav-link[aria-current="page"] {
+  border-inline-start: 3px solid var(--sidebar-primary);
+  font-weight: 700;
+}
+.sidebar-nav-link { min-height: 42px; }
+.sidebar-catalog-group { margin-inline-start: 1rem; border-inline-start: 1px solid var(--sidebar-border); padding-inline-start: .5rem; }
+html[dir="rtl"] #mobile-navigation > button:last-child {
+  inset-inline-end: 1rem;
+  inset-inline-start: auto;
 }
 
 @media (max-width: 767px) {

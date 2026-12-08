@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { AlertTriangle, ChevronRight, CircleHelp, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertTriangle, ChevronRight, CircleHelp, RefreshCw, ShieldAlert, Boxes, Users, Server, Building2, DollarSign, Ticket, Wrench, FolderKanban, Shield, ClipboardList } from "lucide-react";
 import { Link } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
 import { useModules } from "@/hooks/use-modules";
@@ -207,13 +207,34 @@ export default function Dashboard() {
     try { return new Intl.NumberFormat(language === "ar" ? "ar-SA" : "en-US", { style: "currency", currency, maximumFractionDigits: 0 }).format(value); }
     catch { return new Intl.NumberFormat(language === "ar" ? "ar-SA" : "en-US", { maximumFractionDigits: 0 }).format(value); }
   };
-  const CardLink = ({ href, children, className = "" }: { href?: string; children: ReactNode; className?: string }) =>
-    href ? <Link href={href} className={`block rounded-xl border border-border bg-card p-3 text-start shadow-sm transition hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}>{children}</Link>
-      : <div className={`rounded-xl border border-border bg-card p-3 text-start shadow-sm ${className}`}>{children}</div>;
+  const CardLink = ({ href, children, className = "", domain }: { href?: string; children: ReactNode; className?: string; domain?: string }) =>
+    href ? <Link href={href} data-domain={domain} className={`dashboard-domain-card block rounded-xl border border-border bg-card p-3 text-start shadow-sm transition hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}>{children}</Link>
+      : <div data-domain={domain} className={`dashboard-domain-card rounded-xl border border-border bg-card p-3 text-start shadow-sm ${className}`}>{children}</div>;
   const domainCell = (title: string, href: string | undefined, lines: Array<{ label: string; value: string; raw: number | null; detail?: string }>, className = "") => {
     const visible = lines.filter(line => !hideZeroRows || line.raw === null || line.raw !== 0);
-    return <CardLink key={title} href={href} className={className}>
-      <div className="mb-2 flex items-center justify-between gap-2"><h3 className="font-semibold text-foreground">{t(title)}</h3>{href && <span className="inline-flex items-center text-[11px] font-medium text-primary">{t("View")}<ChevronRight className="ms-1 h-3.5 w-3.5 shrink-0 rtl:rotate-180" /></span>}</div>
+    const cardDomain = title === "Assets" ? "assets"
+      : title === "Employees" ? "people"
+      : title === "CMDB & Infrastructure" ? "infrastructure"
+      : title === "ITSM" ? "itsm"
+      : title === "Project Management" ? "projects"
+      : title === "Risk Management & Compliance" ? "risk"
+      : title.toLowerCase().replaceAll(" ", "-");
+    const DomainIcon = title === "Assets" ? Boxes
+      : title === "Employees" ? Users
+      : title === "CMDB & Infrastructure" ? Server
+      : title === "Vendors" ? Building2
+      : title === "Financial" ? DollarSign
+      : title === "ITSM" ? Ticket
+      : title === "Operations" ? Wrench
+      : title === "Project Management" ? FolderKanban
+      : Shield;
+    return <CardLink key={title} href={href} domain={cardDomain} className={className}>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="flex min-w-0 items-center gap-2 font-semibold text-foreground">
+          <span className="domain-icon-badge inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"><DomainIcon className="h-4 w-4" aria-hidden="true" /></span>
+          {t(title)}
+        </h3>{href && <span className="inline-flex items-center text-[11px] font-medium text-primary">{t("View")}<ChevronRight className="ms-1 h-3.5 w-3.5 shrink-0 rtl:rotate-180" /></span>}
+      </div>
       {visible.length ? <dl className="space-y-2">{visible.map(line => <div key={line.label} className="flex items-start justify-between gap-3 border-t border-border/70 pt-2 first:border-0 first:pt-0">
         <div className="min-w-0"><dt className="text-xs text-muted-foreground">{t(line.label)}</dt>{line.detail && <dd className="mt-0.5 break-words text-[11px] text-muted-foreground">{line.detail}</dd>}</div>
         <dd className="shrink-0 font-mono text-sm font-semibold text-foreground">{line.value}</dd>
@@ -236,7 +257,11 @@ export default function Dashboard() {
           <Button type="button" size="sm" variant="outline" className="h-9 gap-2" onClick={() => void refetch()} disabled={isFetching} aria-label={t("Refresh dashboard now")}>
             <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} aria-hidden="true" />{t("Refresh")}
           </Button>
-          <span title={t("Live · refreshes every 15 seconds")} className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground"><span className={`h-2 w-2 rounded-full ${isError ? "bg-amber-500" : "bg-emerald-500"}`} />{t("Live · 15s")}{dataUpdatedAt > 0 && <time dateTime={new Date(dataUpdatedAt).toISOString()}>{new Date(dataUpdatedAt).toLocaleTimeString(language === "ar" ? "ar-SA" : "en-US", {hour:"2-digit",minute:"2-digit"})}</time>}</span>
+          <span role="status" aria-live="polite" title={t("Live · refreshes every 15 seconds")} data-status={isError ? "warning" : "info"} className="assetflow-status whitespace-nowrap">
+            <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${isError ? "bg-amber-600" : "bg-indigo-600"}`} />
+            {t(isError ? "Refresh issue" : "Live · 15s")}
+            {dataUpdatedAt > 0 && <time dateTime={new Date(dataUpdatedAt).toISOString()}>{new Date(dataUpdatedAt).toLocaleTimeString(language === "ar" ? "ar-SA" : "en-US", {hour:"2-digit",minute:"2-digit"})}</time>}
+          </span>
         </div>
       </Header>
       {isLoading && !data ? <LoadingDashboard /> : !data ? (
@@ -254,19 +279,19 @@ export default function Dashboard() {
             <Button type="button" size="sm" variant="outline" className="h-9" onClick={() => void refetch()}>{t("Retry now")}</Button>
           </div>}
           <section className="grid grid-cols-2 gap-2 sm:grid-cols-2 xl:grid-cols-3" aria-label={t("Operational snapshot")} data-testid="dashboard-live-pulse">
-            {canUsers && <Link href="/users?activeNow=true" className="min-w-0 rounded-xl border border-border bg-card p-3 text-start shadow-sm transition hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-              <p className="text-xs font-semibold text-muted-foreground">{t("Users active now")}</p><p className="mt-1 font-mono text-2xl font-semibold">{number.format(safeNumber(data.presence?.activeUsersNow))}</p><p className="mt-1 text-[11px] text-muted-foreground">{t(data.presence?.available === false ? "Session count temporarily unavailable." : "Unique signed-in users with an unexpired session; separate from Active employees.")}</p>
+            {canUsers && <Link href="/users?activeNow=true" data-domain="people" className="dashboard-domain-card min-w-0 rounded-xl border border-border bg-card p-3 text-start shadow-sm transition hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <p className="flex items-center gap-2 text-xs font-semibold text-muted-foreground"><span className="domain-icon-badge inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"><Users className="h-4 w-4" aria-hidden="true" /></span>{t("Users active now")}</p><p className="mt-1 font-mono text-2xl font-semibold">{number.format(safeNumber(data.presence?.activeUsersNow))}</p><p className="mt-1 text-[11px] text-muted-foreground">{t(data.presence?.available === false ? "Session count temporarily unavailable." : "Unique signed-in users with an unexpired session; separate from Active employees.")}</p>
             </Link>}
-            {canTickets && <div className="min-w-0 rounded-xl border border-border bg-card p-3 text-start shadow-sm">
+            {canTickets && <div data-domain="itsm" className="dashboard-domain-card min-w-0 rounded-xl border border-border bg-card p-3 text-start shadow-sm">
               <Link href="/incidents/tracker?queue=all&open=true" className="block w-full text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                <p className="text-xs font-semibold text-muted-foreground">{t("Open incidents")}</p><p className="mt-1 font-mono text-2xl font-semibold">{number.format(Object.values(data.serviceDesk?.openIncidentsByPriority ?? {}).reduce((sum, value) => sum + safeNumber(value), 0))}</p>
+                <p className="flex items-center gap-2 text-xs font-semibold text-muted-foreground"><span className="domain-icon-badge inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"><Ticket className="h-4 w-4" aria-hidden="true" /></span>{t("Open incidents")}</p><p className="mt-1 font-mono text-2xl font-semibold">{number.format(Object.values(data.serviceDesk?.openIncidentsByPriority ?? {}).reduce((sum, value) => sum + safeNumber(value), 0))}</p>
                 <p className="mt-1 text-[11px] text-muted-foreground">{number.format(safeNumber(data.serviceDesk?.slaBreachedCount))} {t("SLA breached")} · {number.format(safeNumber(data.serviceDesk?.slaDueSoonCount))} {t("due soon")}</p>
               </Link>
               {!!safeNumber(data.serviceDesk?.slaBreachedCount) && <Link href="/incidents/tracker?queue=all&overdue=true" className="mt-2 inline-block text-xs font-semibold text-primary underline underline-offset-2">{t("View breached incidents")}</Link>}
             </div>}
-            {canTickets && <div className="min-w-0 rounded-xl border border-border bg-card p-3 text-start shadow-sm">
+            {canTickets && <div data-domain="itsm" className="dashboard-domain-card min-w-0 rounded-xl border border-border bg-card p-3 text-start shadow-sm">
               <Link href="/service-requests/tracker?queue=all&open=true" className="block w-full text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                <p className="text-xs font-semibold text-muted-foreground">{t("Open service requests")}</p><p className="mt-1 font-mono text-2xl font-semibold">{number.format(safeNumber(data.serviceRequests?.open))}</p>
+                <p className="flex items-center gap-2 text-xs font-semibold text-muted-foreground"><span className="domain-icon-badge inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"><ClipboardList className="h-4 w-4" aria-hidden="true" /></span>{t("Open service requests")}</p><p className="mt-1 font-mono text-2xl font-semibold">{number.format(safeNumber(data.serviceRequests?.open))}</p>
                 <p className="mt-1 break-words text-[11px] text-muted-foreground">{number.format(safeNumber(data.serviceRequests?.byStatus?.submitted))} {t("submitted")} · {number.format(safeNumber(data.serviceRequests?.byStatus?.approved))} {t("approved")} · {number.format(safeNumber(data.serviceRequests?.inProgress))} {t("in progress")} · {number.format(safeNumber(data.serviceRequests?.overdue))} {t("overdue")}</p>
               </Link>
               {!!safeNumber(data.serviceRequests?.overdue) && <Link href="/service-requests/tracker?queue=all&overdue=true" className="mt-2 inline-block text-xs font-semibold text-primary underline underline-offset-2">{t("View overdue requests")}</Link>}
@@ -345,7 +370,7 @@ export default function Dashboard() {
                         <span className="flex flex-wrap items-center gap-1.5">
                           <Badge variant="secondary" className="h-5">{t(recordType)}</Badge>
                           <span className="break-words text-sm font-semibold">{translateActionText(attentionDisplayTitle(item), t)}</span>
-                          <Badge variant="outline" className={`h-5 px-1.5 text-[9px] uppercase ${priorityBadge(item.priority)}`}>{t(item.priority)}</Badge>
+                          <Badge variant="outline" data-status={priorityStatus(item.priority)} className={`assetflow-status h-5 px-1.5 text-[9px] uppercase ${priorityBadge(item.priority)}`}>{t(item.priority)}</Badge>
                         </span>
                         <span className="mt-1 block break-words text-xs text-muted-foreground">{translateActionText(item.description, t)}</span>
                       </span>
@@ -381,6 +406,12 @@ function priorityBadge(priority: string) {
   if (priority.toUpperCase() === "P1" || priority.toLowerCase() === "critical") return "border-rose-200 bg-rose-50 text-rose-700";
   if (priority.toUpperCase() === "P2" || priority.toLowerCase() === "high") return "border-amber-200 bg-amber-50 text-amber-800";
   return "border-blue-200 bg-blue-50 text-blue-700";
+}
+
+function priorityStatus(priority: string): "critical" | "warning" | "info" {
+  if (priority.toUpperCase() === "P1" || priority.toLowerCase() === "critical") return "critical";
+  if (priority.toUpperCase() === "P2" || priority.toLowerCase() === "high") return "warning";
+  return "info";
 }
 
 function isHighPriority(priority: string) {

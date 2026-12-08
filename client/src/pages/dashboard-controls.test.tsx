@@ -67,6 +67,7 @@ describe("dashboard operational command view", () => {
   it("renders one live pulse and nine non-duplicated domain summaries with honest denominators", () => {
     render(<Dashboard />);
     expect(screen.getByTestId("dashboard-header").dataset.compact).toBe("true");
+    expect(screen.getByText("Live · 15s").closest("[data-status]")?.getAttribute("data-status")).toBe("info");
     const pulse = screen.getByRole("region", { name: "Operational snapshot" });
     expect(within(pulse).getAllByText("Users active now")).toHaveLength(1);
     expect(within(pulse).queryByText("Workforce")).toBeNull();
@@ -78,6 +79,7 @@ describe("dashboard operational command view", () => {
     for (const title of ["Assets", "Employees", "CMDB & Infrastructure", "Vendors", "Financial", "ITSM", "Operations", "Project Management", "Risk Management & Compliance"]) {
       expect(screen.getAllByRole("heading", { name: title })).toHaveLength(1);
     }
+    expect(screen.getByRole("link", { name: /Assets/ }).className).toContain("dashboard-domain-card");
     expect(screen.getByText("4 / 8 in-service assets")).toBeTruthy();
     expect(screen.queryByText("Updated 4x")).toBeNull();
     expect(screen.queryByText("Identity exposure")).toBeNull();
@@ -129,6 +131,8 @@ describe("dashboard operational command view", () => {
     render(<Dashboard />);
     const attention = screen.getByText("Attention queue").closest("section")!;
     const hrefByText = (pattern: RegExp) => within(attention).getByRole("link", { name: pattern }).getAttribute("href");
+    const criticalServer = within(within(attention).getByRole("link", { name: /SERVER-1/ }));
+    expect(criticalServer.getByText("critical").closest("[data-status]")?.getAttribute("data-status")).toBe("critical");
     expect(hrefByText(/INC-1 · Printer/)).toBe("/incidents/tracker?queue=all&overdue=true&search=INC-1");
     expect(hrefByText(/REQ-1 · Account setup/)).toBe("/service-requests/tracker?queue=all&overdue=true&search=REQ-1");
     expect(hrefByText(/Pending offboarding: Alex Rivera/)).toBe("/employees?view=disabled&search=Alex+Rivera");

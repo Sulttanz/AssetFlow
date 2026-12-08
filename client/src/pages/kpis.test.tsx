@@ -65,6 +65,9 @@ describe("KPI Dashboard metric scope and controls", () => {
   it("shows real service-request metrics independently from incidents with valid tracker links", () => {
     render(<KpiDashboard />);
     expect(screen.getByText("Incident KPIs")).toBeTruthy();
+    const incidentRegion = screen.getByRole("region", { name: "Incident KPIs" });
+    expect(incidentRegion.getAttribute("data-domain")).toBe("itsm");
+    expect(incidentRegion.querySelector(".kpi-metric-card")).toBeTruthy();
     const requests = screen.getByRole("region", { name: "Service Request KPIs" });
     expect(within(requests).getByText("8")).toBeTruthy();
     expect(within(requests).getByText("7")).toBeTruthy();

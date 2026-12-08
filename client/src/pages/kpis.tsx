@@ -207,9 +207,14 @@ function KpiCard({
     ? `${t(target.configured ? "Configured target" : "Suggested default")}: ${targetDefinition.direction === "higher" ? "≥" : "≤"}${target.good}${targetDefinition.unit === "percent" ? "%" : ` ${t("days")}`}; ${t(targetDefinition.direction === "higher" ? "warning below" : "warning above")} ${target.warn}${targetDefinition.unit === "percent" ? "%" : ` ${t("days")}`}.`
     : null;
   return (
-    <div className="group flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3 transition-[border-color,box-shadow] duration-150 hover:border-primary/35 hover:shadow-sm focus-within:border-primary/50">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-medium text-muted-foreground">{t(label)}</p>
+    <div className="kpi-metric-card group flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3 transition-[border-color,box-shadow] duration-150 hover:border-primary/35 hover:shadow-sm focus-within:border-primary/50">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className={`domain-icon-badge flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${accent}`}>
+            <Icon className="h-4 w-4" aria-hidden="true" />
+          </span>
+          <p className="text-xs font-medium text-muted-foreground">{t(label)}</p>
+        </div>
         <div className="flex shrink-0 items-center gap-2">
           <TooltipProvider delayDuration={100}>
             <Tooltip><TooltipTrigger asChild>
@@ -222,15 +227,12 @@ function KpiCard({
               {targetText && <span className="block">{targetText}</span>}
             </TooltipContent></Tooltip>
           </TooltipProvider>
-          <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${accent}`}>
-            <Icon className="w-4 h-4" />
-          </div>
         </div>
       </div>
       {loading ? (
         <Skeleton className="h-8 w-20" />
       ) : (
-        <p className={`text-2xl font-bold leading-none ${valueClass || "text-foreground"}`}>
+        <p className={`font-display tabular-nums text-2xl font-bold leading-none ${valueClass || "text-foreground"}`}>
           {value === null ? "—" : value}
         </p>
       )}
@@ -247,7 +249,7 @@ function SectionHeader({ icon: Icon, title, color, href }: {
   const canOpen = isPersonaPageAllowed(user?.roles?.map(role => role.name) ?? [],
     user?.permissions ?? [], href, user?.employeeId, user?.assignedProjectIds ?? []);
   return (
-    <div className={`flex items-center justify-between gap-3 px-4 py-3 rounded-t-xl ${color}`}>
+    <div className={`kpi-section-heading flex items-center justify-between gap-3 px-4 py-3 rounded-t-xl ${color}`}>
       <div className="flex min-w-0 items-center gap-2">
         <Icon className="w-4 h-4" />
         <span className="font-semibold text-sm">{t(title)}</span>
@@ -300,7 +302,7 @@ export default function KpiDashboard() {
   if (!canViewKpis && user) return <PersonaDashboard user={user} />;
 
   return (
-    <div className="flex-1 overflow-y-auto bg-background">
+    <div className="kpi-dashboard flex-1 overflow-y-auto bg-background">
       <Header title={t("KPI Dashboard")} showAddButton={false} compactTitleActions>
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-start" data-testid="kpi-filter-bar">
           <span className="text-xs font-medium text-muted-foreground">{t("Timeframe")}</span>
@@ -351,7 +353,7 @@ export default function KpiDashboard() {
 
         {/* ── Tickets section ────────────────────────────────────────────── */}
         {itsmEnabled && showDomain("itsm") && (
-          <div role="region" aria-label={t("Incident KPIs")} className="rounded-xl border overflow-hidden">
+          <div role="region" aria-label={t("Incident KPIs")} data-domain="itsm" className="kpi-region rounded-xl border overflow-hidden">
              <SectionHeader icon={Ticket} title="Incident KPIs" color="bg-blue-50 text-blue-800 border-b" href="/incidents/tracker" />
             <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
               <KpiCard
@@ -449,7 +451,7 @@ export default function KpiDashboard() {
         </>}
 
         {/* ── Assets section ─────────────────────────────────────────────── */}
-          {assetEnabled && showDomain("assets") && <div role="region" aria-label={t("Asset KPIs")} className="rounded-xl border overflow-hidden">
+        {assetEnabled && showDomain("assets") && <div role="region" aria-label={t("Asset KPIs")} data-domain="assets" className="kpi-region rounded-xl border overflow-hidden">
           <SectionHeader icon={Server} title="Asset KPIs" color="bg-green-50 text-green-800 border-b" href="/assets" />
           <div className="p-3 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
             <KpiCard
@@ -543,7 +545,7 @@ export default function KpiDashboard() {
         </div>}
         {/* ── Problems section ────────────────────────────────────────────── */}
         {itsmEnabled && showDomain("itsm") && (
-          <div role="region" aria-label={t("Problem KPIs")} className="rounded-xl border overflow-hidden">
+          <div role="region" aria-label={t("Problem KPIs")} data-domain="itsm" className="kpi-region rounded-xl border overflow-hidden">
             <SectionHeader icon={AlertTriangle} title="Problem KPIs" color="bg-orange-50 text-orange-800 border-b" href="/problems" />
             <div className="p-3 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
               <KpiCard
@@ -604,7 +606,7 @@ export default function KpiDashboard() {
           </div>
         )}
 
-        {assetEnabled && showDomain("employees") && <section role="region" aria-label={t("Employee KPIs")} className="rounded-xl border overflow-hidden">
+        {assetEnabled && showDomain("employees") && <section role="region" aria-label={t("Employee KPIs")} data-domain="people" className="kpi-region rounded-xl border overflow-hidden">
           <SectionHeader icon={Activity} title="Employee KPIs" color="bg-cyan-50 text-cyan-900 border-b" href="/employees" />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
             <KpiCard icon={Activity} label="Active employees" value={kpi?.domainMetrics?.employees.active ?? null}
@@ -620,7 +622,7 @@ export default function KpiDashboard() {
           </div>
         </section>}
 
-        {cmdbEnabled && showDomain("cmdb") && <section role="region" aria-label={t("CMDB & Infrastructure KPIs")} className="rounded-xl border overflow-hidden">
+        {cmdbEnabled && showDomain("cmdb") && <section role="region" aria-label={t("CMDB & Infrastructure KPIs")} data-domain="people" className="kpi-region rounded-xl border overflow-hidden">
           <SectionHeader icon={Server} title="CMDB & Infrastructure KPIs" color="bg-indigo-50 text-indigo-900 border-b" href="/servers" />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
             <KpiCard icon={Activity} label="Server availability"
@@ -636,7 +638,7 @@ export default function KpiDashboard() {
           </div>
         </section>}
 
-        {assetEnabled && showDomain("vendors") && <section role="region" aria-label={t("Vendor KPIs")} className="rounded-xl border overflow-hidden">
+        {assetEnabled && showDomain("vendors") && <section role="region" aria-label={t("Vendor KPIs")} data-domain="vendors" className="kpi-region rounded-xl border overflow-hidden">
           <SectionHeader icon={BriefcaseBusiness} title="Vendor KPIs" color="bg-amber-50 text-amber-900 border-b" href="/vendors" />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
             <KpiCard icon={BriefcaseBusiness} label="Active vendors" value={kpi?.domainMetrics?.vendors.active ?? null}
@@ -651,7 +653,7 @@ export default function KpiDashboard() {
           </div>
         </section>}
 
-        {assetEnabled && showDomain("financial") && <section role="region" aria-label={t("Financial KPIs")} className="rounded-xl border overflow-hidden">
+        {assetEnabled && showDomain("financial") && <section role="region" aria-label={t("Financial KPIs")} data-domain="financial" className="kpi-region rounded-xl border overflow-hidden">
           <SectionHeader icon={Target} title="Financial KPIs" color="bg-emerald-50 text-emerald-900 border-b" href="/finance/budgets" />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
             <KpiCard icon={Target} label="Budget utilization"
@@ -666,7 +668,7 @@ export default function KpiDashboard() {
           </div>
         </section>}
 
-        {assetEnabled && showDomain("operations") && <section role="region" aria-label={t("Operations KPIs")} className="rounded-xl border overflow-hidden">
+        {assetEnabled && showDomain("operations") && <section role="region" aria-label={t("Operations KPIs")} data-domain="operations" className="kpi-region rounded-xl border overflow-hidden">
           <SectionHeader icon={Wrench} title="Operations KPIs" color="bg-orange-50 text-orange-900 border-b" href="/maintenance" />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
             <KpiCard icon={Wrench} label="Maintenance on-time rate"
@@ -682,7 +684,7 @@ export default function KpiDashboard() {
           </div>
         </section>}
 
-        {projectsEnabled && showDomain("projects") && <section role="region" aria-label={t("Project Management KPIs")} className="rounded-xl border overflow-hidden">
+        {projectsEnabled && showDomain("projects") && <section role="region" aria-label={t("Project Management KPIs")} data-domain="projects" className="kpi-region rounded-xl border overflow-hidden">
           <SectionHeader icon={PackageCheck} title="Project Management KPIs" color="bg-violet-50 text-violet-900 border-b" href="/projects" />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-4">
             <KpiCard icon={Activity} label="Active projects" value={kpi?.domainMetrics?.projects.active ?? null}
@@ -704,7 +706,7 @@ export default function KpiDashboard() {
           </div>
         </section>}
 
-        {riskEnabled && showDomain("risk") && <section role="region" aria-label={t("Risk Management & Compliance KPIs")} className="rounded-xl border overflow-hidden">
+        {riskEnabled && showDomain("risk") && <section role="region" aria-label={t("Risk Management & Compliance KPIs")} data-domain="risk" className="kpi-region rounded-xl border overflow-hidden">
           <SectionHeader icon={ShieldCheck} title="Risk Management & Compliance KPIs" color="bg-rose-50 text-rose-900 border-b" href="/risks" />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-4">
             <KpiCard icon={Activity} label="Open risks" value={kpi?.domainMetrics?.risk.open ?? null}
@@ -725,7 +727,7 @@ export default function KpiDashboard() {
 
         {/* ── Changes section ─────────────────────────────────────────────── */}
         {itsmEnabled && showDomain("itsm") && (
-          <div role="region" aria-label={t("Change KPIs")} className="rounded-xl border overflow-hidden">
+          <div role="region" aria-label={t("Change KPIs")} data-domain="itsm" className="kpi-region rounded-xl border overflow-hidden">
             <SectionHeader icon={GitMerge} title="Change KPIs" color="bg-purple-50 text-purple-800 border-b" href="/changes" />
             <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
               <KpiCard

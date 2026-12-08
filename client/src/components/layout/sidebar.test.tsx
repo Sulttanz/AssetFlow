@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { UserWithDetails } from "@shared/schema";
 import { isPersonaPageAllowed } from "@shared/personas";
 import Sidebar from "./sidebar";
+import { LanguageProvider } from "@/hooks/use-language";
 
 const state = vi.hoisted(() => ({ user: null as UserWithDetails | null, disabled: [] as string[] }));
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: state.user, logoutMutation: { mutate: vi.fn() } }) }));
@@ -44,10 +45,12 @@ describe("Enterprise sidebar navigation", () => {
   it("renders the exact section order, expands Overview and keeps collapse levels independent", () => {
     state.user = { ...state.user!, employeeId: "employee-1" };
     render(<Sidebar />);
+    expect(Array.from(button("Overview").parentElement!.querySelectorAll("a")).map(link => link.textContent))
+      .toEqual(["Dashboard", "KPI Dashboard"]);
     expect(screen.getAllByTestId(/^section-toggle-/).map(element => element.textContent)).toEqual([
-      "Overview", "Employee Support", "My Assets", "Asset Management", "Identity & Access", "CMDB & Infrastructure",
-      "Organization", "Vendors Management", "Financial", "Project Management", "Operations", "IT Service Management", "Risk Management & Compliance",
-      "Analytics & Reports", "Tools", "Administration", "System",
+      "Overview", "Employee Support", "My Assets", "IT Service Management", "Identity & Access", "Asset Management",
+      "CMDB & Infrastructure", "Organization", "Vendors Management", "Financial", "Project Management",
+      "Risk Management & Compliance", "Analytics & Reports", "Tools", "Administration", "System",
     ]);
     expect(button("Overview").getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("link", { name: "Dashboard" }).getAttribute("aria-current")).toBe("page");
@@ -58,6 +61,42 @@ describe("Enterprise sidebar navigation", () => {
     fireEvent.click(button("Analytics & Reports"));
     fireEvent.click(button("Analytics & Reports"));
     expect(button("Toggle report categories").getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("keeps the required operational destinations in their ordered groups", () => {
+    render(<Sidebar />);
+    fireEvent.click(button("Employee Support"));
+    const supportGroup = button("Employee Support").parentElement!;
+    expect(Array.from(supportGroup.querySelectorAll("a")).map(link => link.textContent))
+      .toEqual(["Self-Service Portal", "Approval Queue"]);
+
+    fireEvent.click(button("IT Service Management"));
+    const itsmGroup = button("IT Service Management").parentElement!;
+    expect(Array.from(itsmGroup.querySelectorAll("a")).map(link => link.textContent)).toEqual([
+      "Incidents", "Incident Tracker", "Service Requests", "Request Tracker", "Problems", "Changes", "Change Tracker",
+    ]);
+    fireEvent.click(button("Catalogs"));
+    expect(Array.from(document.querySelectorAll("#catalogs-navigation a")).map(link => link.textContent))
+      .toEqual(["Service Catalog", "Incident Catalog"]);
+
+    fireEvent.click(button("Asset Management"));
+    const assetGroup = button("Asset Management").parentElement!;
+    expect(Array.from(assetGroup.querySelectorAll("a")).map(link => link.textContent)).toEqual([
+      "Assets", "Assignments", "Asset Handovers", "Consumables", "Service Contracts", "Asset Audits", "Maintenance", "Asset Disposal",
+    ]);
+  });
+
+  it("keeps catalog access for unscoped non-ITSM users without exposing ITSM work queues", () => {
+    state.user = user("unscoped_reviewer");
+    render(<Sidebar />);
+    fireEvent.click(button("Employee Support"));
+    expect(screen.queryByRole("link", { name: "Service Catalog" })).toBeNull();
+    fireEvent.click(button("IT Service Management"));
+    fireEvent.click(button("Catalogs"));
+    expect(screen.getByRole("link", { name: "Service Catalog" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Incidents" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Incident Tracker" })).toBeNull();
+    expect(document.querySelectorAll('nav a[href="/service-catalog"]')).toHaveLength(1);
   });
 
   it("offers a dedicated Access Review link and resets governance filters on the current-page link", () => {
@@ -84,6 +123,7 @@ describe("Enterprise sidebar navigation", () => {
       const categoryToggle = screen.queryByTestId(`report-category-toggle-${key}`);
       if (categoryToggle) fireEvent.click(categoryToggle);
     }
+    fireEvent.click(button("Catalogs"));
     const source = readFileSync(`${process.cwd()}/client/src/App.tsx`, "utf8");
     const registered = new Set(Array.from(source.matchAll(/<(?:ProtectedRoute|Route)\s+path="([^"]+)"/g), match => match[1]));
     const links = Array.from(document.querySelectorAll("nav a"));
@@ -101,7 +141,8 @@ describe("Enterprise sidebar navigation", () => {
       expect(links.some(link => link.getAttribute("href") === href), `missing navigation link: ${href}`).toBe(true);
     }
     const tools = button("Tools").parentElement!;
-    expect(Array.from(tools.querySelectorAll("a")).map(link => link.textContent)).toEqual(["Data Migration Center", "Settings"]);
+    expect(Array.from(tools.querySelectorAll("a")).map(link => link.textContent))
+      .toEqual(["Knowledge Base / System Manual", "Data Migration Center", "Settings"]);
   });
 
   it("keeps operational navigation while hiding administration from the Demo Viewer", () => {
@@ -139,6 +180,7 @@ describe("Enterprise sidebar navigation", () => {
     state.user = user("it_manager");
     render(<Sidebar />);
     fireEvent.click(button("IT Service Management"));
+    fireEvent.click(button("Catalogs"));
     expect(screen.getByRole("link", { name: "Incident Catalog" })).toBeTruthy();
     cleanup();
 
@@ -153,10 +195,13 @@ describe("Enterprise sidebar navigation", () => {
     render(<Sidebar />);
     expect(screen.queryByRole("link", { name: "Dashboard" })).toBeNull();
     expect(screen.queryByRole("button", { name: "My Assets" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "IT Service Management" })).toBeNull();
     fireEvent.click(button("Employee Support"));
     expect(screen.getByRole("link", { name: "Employee Self Service" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Service Catalog" })).toBeNull();
+    fireEvent.click(button("IT Service Management"));
+    fireEvent.click(button("Catalogs"));
     expect(screen.getByRole("link", { name: "Service Catalog" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Incident Catalog" })).toBeNull();
     expect(document.querySelectorAll('nav a[href="/service-catalog"]')).toHaveLength(1);
     expect(screen.queryByRole("link", { name: "Incident Tracker" })).toBeNull();
     cleanup();
@@ -169,9 +214,11 @@ describe("Enterprise sidebar navigation", () => {
 
     state.user = { ...user("end_user"), assignedProjectIds: ["project-1"] } as UserWithDetails;
     render(<Sidebar />);
-    expect(screen.queryByRole("button", { name: "IT Service Management" })).toBeNull();
     expect(screen.queryByRole("link", { name: "My Assigned Assets" })).toBeNull();
     fireEvent.click(button("Employee Support"));
+    expect(screen.queryByRole("link", { name: "Service Catalog" })).toBeNull();
+    fireEvent.click(button("IT Service Management"));
+    fireEvent.click(button("Catalogs"));
     expect(document.querySelectorAll('nav a[href="/service-catalog"]')).toHaveLength(1);
     cleanup();
 
@@ -197,8 +244,11 @@ describe("Enterprise sidebar navigation", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: viewportWidth });
     state.user = { ...user("end_user"), assignedProjectIds: ["project-1"] } as UserWithDetails;
     render(<Sidebar />);
-    expect(screen.queryByTestId("section-toggle-it-service-management")).toBeNull();
+    expect(screen.getByTestId("section-toggle-it-service-management")).toBeTruthy();
     fireEvent.click(button("Employee Support"));
+    expect(screen.queryByRole("link", { name: "Service Catalog" })).toBeNull();
+    fireEvent.click(button("IT Service Management"));
+    fireEvent.click(button("Catalogs"));
     expect(screen.getByRole("link", { name: "Service Catalog" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "My Assigned Assets" })).toBeNull();
     cleanup();
@@ -239,6 +289,69 @@ describe("Enterprise sidebar navigation", () => {
     expect(menuButton.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("keeps catalog links unique and the active approval query precise", () => {
+    path("/service-catalog?tab=approvals");
+    render(<Sidebar />);
+    expect(screen.getByRole("link", { name: "Approval Queue" }).getAttribute("aria-current")).toBe("page");
+    fireEvent.click(button("IT Service Management"));
+    expect(document.querySelectorAll('nav a[href="/service-catalog"]')).toHaveLength(1);
+    expect(Array.from(document.querySelectorAll('nav a[href="/service-catalog"]'))
+      .every(link => !link.hasAttribute("aria-current"))).toBe(true);
+
+    cleanup();
+    path("/dashboard");
+    render(<Sidebar />);
+    fireEvent.click(button("Employee Support"));
+    fireEvent.click(button("IT Service Management"));
+    fireEvent.click(button("Catalogs"));
+    expect(document.querySelectorAll('nav a[href="/service-catalog"]')).toHaveLength(1);
+    expect(document.querySelectorAll('nav a[href="/incident-catalog"]')).toHaveLength(1);
+    expect(Array.from(document.querySelectorAll("nav a")).map(link => link.getAttribute("href")).filter(Boolean))
+      .toContain("/dashboard");
+  });
+
+  it("tracks active catalog links across browser history changes", () => {
+    path("/dashboard");
+    render(<Sidebar />);
+    const visitHistoryEntry = (href: string) => {
+      window.history.pushState({}, "", href);
+      fireEvent.popState(window);
+    };
+
+    visitHistoryEntry("/service-catalog");
+    expect(screen.getByRole("link", { name: "Service Catalog" }).getAttribute("aria-current")).toBe("page");
+    visitHistoryEntry("/incident-catalog");
+    expect(screen.getByRole("link", { name: "Incident Catalog" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("link", { name: "Service Catalog" }).hasAttribute("aria-current")).toBe(false);
+    visitHistoryEntry("/service-catalog");
+    expect(screen.getByRole("link", { name: "Service Catalog" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("provides visible keyboard focus and mirrors the mobile drawer in RTL", () => {
+    render(<Sidebar />);
+    const overview = button("Overview");
+    overview.focus();
+    expect(document.activeElement).toBe(overview);
+    expect(overview.className).toContain("sidebar-section-toggle");
+    const css = readFileSync(`${process.cwd()}/client/src/index.css`, "utf8");
+    expect(css).toContain(".sidebar-section-toggle:focus-visible");
+    expect(css).toContain(".sidebar-nav-link:focus-visible");
+    cleanup();
+
+    localStorage.setItem("assetflow-language", "ar");
+    render(<LanguageProvider><Sidebar /></LanguageProvider>);
+    const menu = button("Open menu");
+    fireEvent.click(menu);
+    const drawer = document.getElementById("mobile-navigation");
+    expect(drawer?.className).toContain("right-0");
+    expect(drawer?.className).not.toContain("left-0");
+    expect(document.documentElement.dir).toBe("rtl");
+    fireEvent.click(drawer?.querySelector('[data-testid="section-toggle-it-service-management"]')!);
+    fireEvent.click(drawer?.querySelector('[data-testid="nav-catalogs-toggle"]')!);
+    expect(drawer?.querySelector('a[href="/service-catalog"]')?.textContent).toContain("كتالوج الخدمات");
+    localStorage.removeItem("assetflow-language");
+  });
+
   it("keeps compliance visible when Risk Management is disabled and Asset Management is enabled", () => {
     state.disabled = ["risk_management"];
     path("/reports/hardware-inventory");
@@ -256,6 +369,11 @@ describe("Enterprise sidebar navigation", () => {
     state.user = user("end_user", ["my_assets_view"]);
     render(<Sidebar />);
     expect(screen.queryByRole("link", { name: "Dashboard" })).toBeNull();
+    expect(screen.getByRole("button", { name: "IT Service Management" })).toBeTruthy();
+    fireEvent.click(button("IT Service Management"));
+    fireEvent.click(button("Catalogs"));
+    expect(screen.getByRole("link", { name: "Service Catalog" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Incident Tracker" })).toBeNull();
     expect(screen.queryByRole("button", { name: "System" })).toBeNull();
     expect(screen.queryByRole("button", { name: "CMDB & Infrastructure" })).toBeNull();
     expect(screen.queryByRole("link", { name: "KPI Dashboard" })).toBeNull();

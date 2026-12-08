@@ -45,6 +45,7 @@ import {
   Network,
   DatabaseBackup,
   FolderKanban,
+  FolderOpen,
   RotateCcw,
   Percent,
   Palette,
@@ -99,6 +100,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
   const isItsmStaff = canAccessItsmWorkbench(user);
   const [reportsExpanded, setReportsExpanded] = useState(location.startsWith('/reports'));
   const [expandedReportCategories, setExpandedReportCategories] = useState<Record<string, boolean>>({});
+  const [catalogsExpanded, setCatalogsExpanded] = useState(location.startsWith("/service-catalog") || location.startsWith("/incident-catalog"));
 
   const toggleSection = (title: string) => {
     setExpandedSections((prev) => ({ ...prev, [title]: !prev[title] }));
@@ -179,12 +181,13 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
     category.items.length > 0,
   );
 
+  const canSeeServiceCatalog = !personaScoped ||
+    personaRoles.some(role => ["end_user", "it_agent", "asset_manager", "it_manager", "cab_member"].includes(role));
   const sectionDefinitions = [
     {
       title: "Overview",
       items: [
         { name: "Dashboard", href: "/dashboard", icon: BarChart3, current: location === "/" || location === "/dashboard" },
-        { name: "Knowledge Base / System Manual", href: "/knowledge-base", icon: BookOpen, current: location === "/knowledge-base" },
         { name: "KPI Dashboard", href: "/kpis", icon: Gauge, current: location === "/kpis", visible: isSystemAdministrator(user) || personaRoles.includes("it_manager") },
       ]
     },
@@ -193,7 +196,6 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
       moduleKey: "itsm",
       items: [
         { name: personaRoles.includes("end_user") ? "Employee Self Service" : "Self-Service Portal", href: "/portal", icon: LifeBuoy, current: location === "/portal" },
-        { name: "Service Catalog", href: "/service-catalog", icon: ShoppingCart, current: location === "/service-catalog", visible: !personaScoped || personaRoles.some(role => ["end_user", "it_agent", "asset_manager", "it_manager", "cab_member"].includes(role)) },
         { name: "Approval Queue", href: "/service-catalog?tab=approvals", icon: ClipboardCheck, current: location.startsWith("/service-catalog") && location.includes("tab=approvals"), visible: Boolean(catalogAccess?.canApprove) },
       ]
     },
@@ -213,16 +215,27 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
       ],
     },
     {
-      title: "Asset Management",
-      moduleKey: "asset_management",
+      title: "IT Service Management",
+      moduleKey: "itsm",
       items: [
-        { name: "Assets", href: "/assets", icon: Laptop, current: location === "/assets" },
-        { name: "Service Contracts", href: "/service-contracts", icon: FileSignature, current: location === "/service-contracts", permission: ["asset_view", "asset_update", "system_admin"] },
-        { name: "Consumables", href: "/consumables", icon: Boxes, current: location === "/consumables" || location === "/inventory" },
-        { name: "Employees", href: "/employees", icon: Users, current: location === "/employees", permission: ["employee_update", "offboarding_approve", "system_admin"] },
-        { name: "Assignments", href: "/assignments", icon: LinkIcon, current: location === "/assignments" },
-        { name: "Asset Handovers", href: "/asset-handovers", icon: FileSignature, current: location === "/asset-handovers" || location.startsWith("/asset-handovers/"), permission: ["assignment_create", "assignment_return", "assignment_update", "asset_view", "system_admin"] },
-        { name: "Asset Disposal", href: "/asset-disposal", icon: Trash2, current: location === "/asset-disposal" },
+        { name: "Incidents", href: "/incidents", icon: Ticket, current: location === "/incidents", visible: isItsmStaff },
+        { name: "Incident Tracker", href: "/incidents/tracker", icon: AlertTriangle, current: location === "/incidents/tracker", visible: isItsmStaff },
+        { name: "Service Requests", href: "/service-requests", icon: ClipboardList, current: location === "/service-requests", visible: isItsmStaff },
+        { name: "Request Tracker", href: "/service-requests/tracker", icon: ClipboardCheck, current: location === "/service-requests/tracker", visible: isItsmStaff },
+        { name: "Problems", href: "/problems", icon: AlertTriangle, current: location === "/problems", visible: isItsmStaff },
+        { name: "Changes", href: "/changes", icon: GitMerge, current: location === "/changes", visible: isItsmStaff },
+        { name: "Change Tracker", href: "/changes/tracker", icon: GitBranch, current: location === "/changes/tracker", visible: isItsmStaff },
+        {
+          name: "Catalogs",
+          href: "/service-catalog",
+          icon: FolderOpen,
+          current: false,
+          catalogGroup: true,
+          catalogChildren: [
+            { name: "Service Catalog", href: "/service-catalog", icon: ShoppingCart, current: location === "/service-catalog", visible: canSeeServiceCatalog },
+            { name: "Incident Catalog", href: "/incident-catalog", icon: ShieldAlert, current: location === "/incident-catalog", visible: isSystemAdministrator(user) || personaRoles.includes("it_manager") || personaRoles.includes("it_agent") || roleNames.some(name => getStandardRoleKey(name) === "it_manager") },
+          ],
+        },
       ]
     },
     {
@@ -246,6 +259,20 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
       ],
     },
     {
+      title: "Asset Management",
+      moduleKey: "asset_management",
+      items: [
+        { name: "Assets", href: "/assets", icon: Laptop, current: location === "/assets" },
+        { name: "Assignments", href: "/assignments", icon: LinkIcon, current: location === "/assignments" },
+        { name: "Asset Handovers", href: "/asset-handovers", icon: FileSignature, current: location === "/asset-handovers" || location.startsWith("/asset-handovers/"), permission: ["assignment_create", "assignment_return", "assignment_update", "asset_view", "system_admin"] },
+        { name: "Consumables", href: "/consumables", icon: Boxes, current: location === "/consumables" || location === "/inventory" },
+        { name: "Service Contracts", href: "/service-contracts", icon: FileSignature, current: location === "/service-contracts", permission: ["asset_view", "asset_update", "system_admin"] },
+        { name: "Asset Audits", href: "/asset-audits", icon: ClipboardCheck, current: location === "/asset-audits" },
+        { name: "Maintenance", href: "/maintenance", icon: Wrench, current: location === "/maintenance" },
+        { name: "Asset Disposal", href: "/asset-disposal", icon: Trash2, current: location === "/asset-disposal" },
+      ]
+    },
+    {
       title: "CMDB & Infrastructure",
       moduleKey: "cmdb",
       items: [
@@ -259,6 +286,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
       title: "Organization",
       moduleKey: "asset_management",
       items: [
+        { name: "Employees", href: "/employees", icon: Users, current: location === "/employees", permission: ["employee_update", "offboarding_approve", "system_admin"] },
         { name: "Locations", href: "/locations", icon: MapPin, current: location === "/locations" },
         { name: "Departments", href: "/departments", icon: Building2, current: location === "/departments" },
       ]
@@ -292,28 +320,6 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
       ],
     },
     {
-      title: "Operations",
-      moduleKey: "asset_management",
-      items: [
-        { name: "Maintenance", href: "/maintenance", icon: Wrench, current: location === "/maintenance" },
-        { name: "Asset Audits", href: "/asset-audits", icon: ClipboardCheck, current: location === "/asset-audits" },
-      ]
-    },
-    {
-      title: "IT Service Management",
-      moduleKey: "itsm",
-      items: [
-        { name: "Incidents", href: "/incidents", icon: Ticket, current: location === "/incidents" },
-        { name: "Incident Catalog", href: "/incident-catalog", icon: ShieldAlert, current: location === "/incident-catalog", visible: isSystemAdministrator(user) || personaRoles.includes("it_manager") || personaRoles.includes("it_agent") || roleNames.some(name => getStandardRoleKey(name) === "it_manager") },
-        { name: "Incident Tracker", href: "/incidents/tracker", icon: AlertTriangle, current: location === "/incidents/tracker" },
-        { name: "Service Requests", href: "/service-requests", icon: ClipboardList, current: location === "/service-requests" },
-        { name: "Request Tracker", href: "/service-requests/tracker", icon: ClipboardCheck, current: location === "/service-requests/tracker" },
-        { name: "Problems", href: "/problems", icon: AlertTriangle, current: location === "/problems" },
-        { name: "Changes", href: "/changes", icon: GitMerge, current: location === "/changes" },
-        { name: "Change Tracker", href: "/changes/tracker", icon: GitBranch, current: location === "/changes/tracker" },
-      ]
-    },
-    {
       title: "Risk Management & Compliance",
       items: [
         { name: "Risk Register", href: "/risks", icon: ShieldAlert, current: location === "/risks", visible: isModuleEnabled("risk_management") },
@@ -337,6 +343,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
     {
       title: "Tools",
       items: [
+        { name: "Knowledge Base / System Manual", href: "/knowledge-base", icon: BookOpen, current: location === "/knowledge-base" },
         {
           name: "Data Migration Center",
           href: "/import",
@@ -378,11 +385,19 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
 
   const reportLeafHrefs = reportCategories.flatMap(category => category.items.map(item => item.href));
   const activeHref = activeNavigationHref(location, search, sectionDefinitions.flatMap(section =>
-    section.items.flatMap((item: any) => [item.href, ...(item.hasSubmenu ? reportLeafHrefs : item.submenu?.map((sub: any) => sub.href) ?? [])]),
+    section.items.flatMap((item: any) => [
+      item.href,
+      ...(item.hasSubmenu ? reportLeafHrefs : item.submenu?.map((sub: any) => sub.href) ?? []),
+      ...(item.catalogChildren?.map((child: any) => child.href) ?? []),
+    ]),
   ));
   const navigationSections = sectionDefinitions.map(section => ({
     ...section,
     items: section.items.map((item: any) => {
+      const catalogChildren = item.catalogChildren?.map((child: any) => ({
+        ...child,
+        current: child.href === activeHref,
+      }));
       const submenu = item.submenu?.map((sub: any) => item.hasSubmenu
         ? {
           ...sub,
@@ -393,10 +408,11 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
       return {
         ...item,
         submenu,
-        current: item.href === activeHref || submenu?.some((sub: any) => sub.current),
+        catalogChildren,
+        current: item.href === activeHref || submenu?.some((sub: any) => sub.current) || catalogChildren?.some((child: any) => child.current),
       };
     }),
-  })).filter(section => !(personaRoles.includes("end_user") && section.title === "IT Service Management"));
+  }));
   const overviewExpandedByDefault = isSystemAdministrator(user) ||
     personaRoles.includes("it_manager") || roleNames.some(name => getStandardRoleKey(name) === "it_manager");
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => {
@@ -411,6 +427,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
   useEffect(() => {
     const activeSection = navigationSections.find(section => section.items.some((item: any) => item.current));
     if (activeSection) setExpandedSections(previous => previous[activeSection.title] ? previous : { ...previous, [activeSection.title]: true });
+    if (activeHref === "/service-catalog" || activeHref === "/incident-catalog") setCatalogsExpanded(true);
     if (activeHref?.startsWith("/reports/") && activeHref !== "/reports/hardware-inventory") setReportsExpanded(true);
     const activeReportCategory = reportCategories.find(category => category.items.some(item => item.href === activeHref));
     if (activeReportCategory) setExpandedReportCategories(previous => ({ ...previous, [activeReportCategory.key]: true }));
@@ -422,6 +439,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
     if (!hasPermission(item.permission) || item.visible === false) return false;
     if (item.moduleKey && !isModuleEnabled(item.moduleKey)) return false;
     if (item.name === "Approval Queue") return Boolean(catalogAccess?.canApprove);
+    if (item.catalogGroup) return item.catalogChildren?.some((child: any) => isItemAllowed(child)) ?? false;
     if (!personaScoped && !isDemoViewer(roleNames)) return true;
     if (item.hasSubmenu) {
       return isPersonaPageAllowed(roleNames, permissions, item.href, user?.employeeId, user?.assignedProjectIds ?? []) ||
@@ -429,12 +447,30 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
     }
     return isPersonaPageAllowed(roleNames, permissions, item.href, user?.employeeId, user?.assignedProjectIds ?? []);
   };
+  const sectionIcons: Record<string, typeof BarChart3> = {
+    Overview: BarChart3,
+    "Employee Support": LifeBuoy,
+    "My Assets": Laptop,
+    "IT Service Management": Ticket,
+    "Identity & Access": Shield,
+    "Asset Management": Laptop,
+    "CMDB & Infrastructure": Server,
+    Organization: Building2,
+    "Vendors Management": Building,
+    Financial: DollarSign,
+    "Project Management": FolderKanban,
+    "Risk Management & Compliance": ShieldAlert,
+    "Analytics & Reports": FileBarChart,
+    Tools: Wrench,
+    Administration: Users,
+    System: Settings,
+  };
 
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
       {/* Logo/Header */}
       <div className="border-b border-sidebar-border p-5 pe-10 md:pe-5">
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center gap-3">
            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary shadow-sm">
             <Network className="text-primary-foreground w-5 h-5" />
           </div>
@@ -450,31 +486,76 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
         {navigationSections
           .map(section => ({ ...section, items: section.items.filter(isItemAllowed) }))
           .filter((section) => section.items.length > 0)
-          .filter((section) => personaScoped || isItsmStaff || ["Overview", "Employee Support", "My Assets"].includes(section.title))
+          .filter((section) => personaScoped || isItsmStaff ||
+            ["Overview", "Employee Support", "My Assets"].includes(section.title) ||
+            (section.title === "IT Service Management" && canSeeServiceCatalog))
           .filter((section) => !section.moduleKey || isModuleEnabled(section.moduleKey))
           .map((section) => {
             const isSectionExpanded = expandedSections[section.title] ?? false;
+            const SectionIcon = sectionIcons[section.title] ?? FileText;
             return (
               <div key={section.title}>
                 <button
                   onClick={() => toggleSection(section.title)}
-                  className="group mb-1.5 flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-start"
+                  className="sidebar-section-toggle group mb-1.5 flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-start"
                   data-testid={`section-toggle-${section.title.toLowerCase().replace(/\s+/g, '-')}`}
                   aria-expanded={isSectionExpanded}
                 >
-                   <h3 className="min-w-0 flex-1 text-start text-xs font-semibold text-muted-foreground uppercase tracking-wider group-hover:text-foreground">
-                    {t(section.title)}
+                   <h3 className="flex min-w-0 flex-1 items-center gap-2 text-start text-xs font-semibold text-muted-foreground uppercase tracking-wider group-hover:text-foreground">
+                    <SectionIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{t(section.title)}</span>
                   </h3>
                   {isSectionExpanded ? (
                      <ChevronDown className="w-3.5 h-3.5 shrink-0 text-muted-foreground group-hover:text-foreground" />
                   ) : (
-                     <ChevronRight className="w-3.5 h-3.5 shrink-0 text-muted-foreground group-hover:text-foreground" />
+                     <ChevronRight className="w-3.5 h-3.5 shrink-0 text-muted-foreground group-hover:text-foreground rtl:rotate-180" />
                   )}
                 </button>
                 {isSectionExpanded && (
                   <div className="space-y-0.5">
                     {section.items.map((item: any) => {
                       const Icon = item.icon;
+
+                      if (item.catalogGroup) {
+                        const children = (item.catalogChildren ?? []).filter(isItemAllowed);
+                        const expanded = catalogsExpanded || item.current;
+                        return (
+                          <div key={item.name} className="pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setCatalogsExpanded(value => !value)}
+                              className="sidebar-nav-link flex w-full items-center justify-between gap-2 rounded-lg border-s-2 border-transparent px-3 py-2.5 text-start text-sm font-medium text-sidebar-foreground/75 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+                              aria-expanded={expanded}
+                              aria-controls="catalogs-navigation"
+                              data-testid="nav-catalogs-toggle"
+                            >
+                              <span className="flex items-center gap-3"><Icon className="h-4 w-4 shrink-0" aria-hidden="true" />{t(item.name)}</span>
+                              {expanded ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />}
+                            </button>
+                            {expanded && <div id="catalogs-navigation" className="sidebar-catalog-group mt-0.5 space-y-0.5">
+                              {children.map((child: any) => {
+                                const ChildIcon = child.icon;
+                                return <Link
+                                  key={child.href}
+                                  href={child.href}
+                                  aria-current={child.current ? "page" : undefined}
+                                  onClick={onNavigate}
+                                  className={cn(
+                                    "sidebar-nav-link flex items-center gap-3 rounded-lg border-s-2 px-3 py-2 text-sm transition-colors",
+                                    child.current
+                                      ? "border-sidebar-primary bg-sidebar-primary/15 text-sidebar-primary"
+                                      : "border-transparent text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                                  )}
+                                  data-testid={`nav-${child.name.toLowerCase().replace(/\s+/g, '-')}`}
+                                >
+                                  <ChildIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                                  <span>{t(child.name)}</span>
+                                </Link>;
+                              })}
+                            </div>}
+                          </div>
+                        );
+                      }
 
                       if (item.hasSubmenu) {
                         const isExpanded = reportsExpanded;
@@ -486,7 +567,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
                                 aria-current={location === item.href ? "page" : undefined}
                                 onClick={onNavigate}
                                 className={cn(
-                                   "flex min-w-0 flex-1 items-center gap-3 rounded-lg border-s-2 px-3 py-[0.7rem] text-[0.9375rem] font-medium transition-colors",
+                                   "sidebar-nav-link flex min-w-0 flex-1 items-center gap-3 rounded-lg border-s-2 px-3 py-[0.7rem] text-[0.9375rem] font-medium transition-colors",
                                    item.current ? "border-sidebar-primary bg-sidebar-primary/15 text-sidebar-primary" : "border-transparent text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
                                 )}
                                 data-testid={`nav-${item.name.toLowerCase().replace(' ', '-')}`}
@@ -503,7 +584,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
                                 aria-expanded={isExpanded}
                                 aria-controls="reports-navigation-categories"
                               >
-                                {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                                {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4 rtl:rotate-180" />}
                               </button>
                             </div>
                             {isExpanded && item.submenu && (
@@ -522,7 +603,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
                                       data-testid={`report-category-toggle-${category.key}`}
                                     >
                                       <span>{t(category.name)}</span>
-                                      {expandedReportCategories[category.key] ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
+                                      {expandedReportCategories[category.key] ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 rtl:rotate-180" />}
                                     </button>
                                     {expandedReportCategories[category.key] ? (
                                        <div id={`report-navigation-${category.key}`} className="ms-2 space-y-0.5 border-s border-sidebar-border ps-2">
@@ -563,7 +644,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
                             onNavigate?.();
                           }}
                           className={cn(
-                              "flex items-center gap-3 rounded-lg border-s-2 px-3 py-[0.7rem] text-[0.9375rem] font-medium transition-colors",
+                              "sidebar-nav-link flex items-center gap-3 rounded-lg border-s-2 px-3 py-[0.7rem] text-[0.9375rem] font-medium transition-colors",
                             item.current
                                ? "border-sidebar-primary bg-sidebar-primary/15 text-sidebar-primary"
                                : "border-transparent text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
@@ -615,7 +696,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
                 className="min-h-11 cursor-pointer"
                 data-testid="my-profile-menu-item"
               >
-                <User className="mr-2 h-4 w-4" />
+                <User className="me-2 h-4 w-4" />
                 {t("My Profile")}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -657,7 +738,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
                 className="text-destructive focus:text-destructive cursor-pointer"
                 data-testid="signout-button"
               >
-                <LogOut className="mr-2 h-4 w-4" />
+                <LogOut className="me-2 h-4 w-4" />
                 {t("Sign Out")}
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -698,7 +779,7 @@ export default function Sidebar() {
 
       {/* ── Mobile drawer ── */}
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-         <SheetContent id="mobile-navigation" side={language === "ar" ? "right" : "left"} className="w-72 border-e p-0">
+         <SheetContent id="mobile-navigation" side={language === "ar" ? "right" : "left"} className="w-[276px] max-w-[calc(100vw-2rem)] border-e p-0">
           <SheetTitle className="sr-only">{t("Main navigation")}</SheetTitle>
           <SheetDescription className="sr-only">{t("Browse your authorized workspaces and reports. Select a destination to close this menu.")}</SheetDescription>
           <NavContent onNavigate={() => setMobileOpen(false)} />
@@ -706,7 +787,7 @@ export default function Sidebar() {
       </Sheet>
 
       {/* ── Desktop sidebar ── */}
-      <div className="hidden w-64 shrink-0 flex-col border-e border-sidebar-border bg-sidebar md:flex" data-testid="sidebar">
+      <div className="hidden w-[276px] shrink-0 flex-col border-e border-sidebar-border bg-sidebar md:flex" data-testid="sidebar">
         <NavContent />
       </div>
     </>
