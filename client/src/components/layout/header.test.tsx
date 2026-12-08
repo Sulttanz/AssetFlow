@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   invalidateAlerts: vi.fn(),
   navigate: vi.fn(),
   moduleEnabled: vi.fn(),
+  userId: "user-1" as string | null,
 }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: mocks.query }));
 vi.mock("@/lib/queryClient", () => ({
@@ -17,15 +18,61 @@ vi.mock("@/lib/queryClient", () => ({
 vi.mock("wouter", () => ({ useLocation: () => ["/dashboard", mocks.navigate] }));
 vi.mock("@/hooks/use-modules", () => ({ useModules: () => ({ isModuleEnabled: mocks.moduleEnabled }) }));
 vi.mock("@/hooks/use-language", () => ({ useLanguage: () => ({ t: (text: string) => text }) }));
+vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: mocks.userId ? { id: mocks.userId } : null }) }));
 
 beforeEach(() => {
+  localStorage.clear();
   mocks.query.mockReturnValue({ data: [] });
   mocks.apiRequest.mockReset().mockResolvedValue({});
   mocks.invalidateAlerts.mockReset();
   mocks.moduleEnabled.mockReturnValue(false);
   mocks.navigate.mockReset();
+  mocks.userId = "user-1";
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+describe("alert dismissal", () => {
+  const alerts = [
+    { type: "warranty", severity: "high", assetId: 1, title: "Warranty Expired: Laptop", message: "Laptop warranty expired" },
+    { type: "maintenance", severity: "medium", scheduleId: 2, title: "Maintenance Overdue", message: "Backup maintenance overdue" },
+  ];
+
+  it("dismisses one alert, persists it for its user, and provides a clear-all empty state", () => {
+    mocks.moduleEnabled.mockImplementation(key => key === "asset_management");
+    mocks.query.mockReturnValue({ data: alerts });
+    const renderHeader = () => render(<Header title="Dashboard" />);
+
+    const firstRender = renderHeader();
+    fireEvent.click(screen.getByRole("button", { name: "Notifications, 2 alerts" }));
+    expect(screen.getAllByRole("button", { name: "Dismiss alert" })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "Dismiss alert" })[0]);
+    expect(screen.queryByText("Laptop warranty expired")).toBeNull();
+    expect(screen.getByText("Backup maintenance overdue")).toBeTruthy();
+    firstRender.unmount();
+
+    renderHeader();
+    fireEvent.click(screen.getByRole("button", { name: "Notifications, 1 alerts" }));
+    expect(screen.queryByText("Laptop warranty expired")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear all alerts" }));
+    expect(screen.getByText("No alerts at this time")).toBeTruthy();
+  });
+
+  it("does not carry a user's dismissed alerts into another account", () => {
+    mocks.moduleEnabled.mockImplementation(key => key === "asset_management");
+    mocks.query.mockReturnValue({ data: [alerts[0]] });
+    const firstRender = render(<Header title="Dashboard" />);
+    fireEvent.click(screen.getByRole("button", { name: "Notifications, 1 alerts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss alert" }));
+    firstRender.unmount();
+
+    mocks.userId = "user-2";
+    render(<Header title="Dashboard" />);
+    expect(screen.getByRole("button", { name: "Notifications, 1 alerts" })).toBeTruthy();
+  });
+});
 
 describe("project risk reminders", () => {
   const reminder = {

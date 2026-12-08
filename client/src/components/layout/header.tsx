@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Search, Plus, Bell, Shield, Wrench, DollarSign, Monitor, AlertTriangle, UserCheck, FileSignature, CalendarDays } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Search, Plus, Bell, Shield, Wrench, DollarSign, Monitor, AlertTriangle, UserCheck, FileSignature, CalendarDays, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -13,11 +13,20 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useModules } from "@/hooks/use-modules";
 import { useLanguage } from "@/hooks/use-language";
+import { useAuth } from "@/hooks/use-auth";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import {
+  addDismissedAlerts,
+  getAlertDismissalKey,
+  readDismissedAlerts,
+  saveDismissedAlerts,
+  type DismissedAlertMap,
+} from "@/lib/alert-dismissals";
 
 interface Alert {
   type: "warranty" | "maintenance" | "budget" | "license" | "ticket" | "cab" | "service_contract" | "incident_sla" | "project_risk_review" | "project_risk_review_unassigned" | "change_blackout" | "account_security";
+  title?: string;
   message: string;
   severity: "critical" | "warning" | "info" | "high" | "medium" | "low";
   assetId?: number;
@@ -25,6 +34,11 @@ interface Alert {
   ticketId?: string;
   changeId?: string;
   notificationId?: string;
+  riskId?: string;
+  scheduleId?: number;
+  incidentId?: string;
+  contractId?: number;
+  projectId?: string;
   link?: string;
 }
 
@@ -96,8 +110,44 @@ export default function Header({
   const [pendingBlackoutReadIds, setPendingBlackoutReadIds] = useState<Set<string>>(new Set());
   const [, navigate] = useLocation();
   const { t } = useLanguage();
+  const { user } = useAuth();
   const { toast } = useToast();
   const { isModuleEnabled } = useModules();
+  const userId = user?.id ?? null;
+  const [dismissalState, setDismissalState] = useState<{
+    userId: string | null;
+    dismissed: DismissedAlertMap;
+  }>(() => ({
+    userId,
+    dismissed: userId ? readDismissedAlerts(userId) : {},
+  }));
+  const dismissedAlertKeys = dismissalState.userId === userId
+    ? dismissalState.dismissed
+    : userId
+      ? readDismissedAlerts(userId)
+      : dismissalState.dismissed;
+
+  useEffect(() => {
+    setDismissalState({
+      userId,
+      dismissed: userId ? readDismissedAlerts(userId) : {},
+    });
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId) return;
+    const key = `assetflow-alert-dismissals:v1:${encodeURIComponent(userId)}`;
+    const syncDismissals = (event: StorageEvent) => {
+      if (event.key !== key) return;
+      setDismissalState({
+        userId,
+        dismissed: readDismissedAlerts(userId),
+      });
+    };
+    window.addEventListener("storage", syncDismissals);
+    return () => window.removeEventListener("storage", syncDismissals);
+  }, [userId]);
+
   const assetEnabled = isModuleEnabled("asset_management");
   const itsmEnabled = isModuleEnabled("itsm");
   const projectsEnabled = isModuleEnabled("project_management");
@@ -129,10 +179,15 @@ export default function Header({
     if (alert.type === "project_risk_review" || alert.type === "project_risk_review_unassigned") return projectsEnabled;
     if (["ticket", "cab", "incident_sla", "change_blackout"].includes(alert.type)) return itsmEnabled;
     return assetEnabled;
-  });
+  }).filter(alert => !dismissedAlertKeys[getAlertDismissalKey(alert)]);
 
   const criticalCount = alerts.filter((a) => a.severity === "critical" || a.severity === "high").length;
   const badgeCount = alerts.length;
+  const dismissAlerts = (alertKeys: string[]) => {
+    const nextDismissed = addDismissedAlerts(dismissedAlertKeys, alertKeys);
+    if (userId) saveDismissedAlerts(userId, nextDismissed);
+    setDismissalState({ userId, dismissed: nextDismissed });
+  };
 
   const grouped: Record<string, Alert[]> = {};
   for (const alert of alerts) {
@@ -197,11 +252,25 @@ export default function Header({
             <PopoverContent align="end" className="w-96 p-0">
               <div className="flex items-center justify-between px-4 py-3 border-b">
                 <span className="font-semibold text-sm">{t("Notifications")}</span>
-                {badgeCount > 0 && (
-                  <Badge variant="secondary" className="text-xs">
-                    {badgeCount} {badgeCount === 1 ? t("alert") : t("alerts")}
-                  </Badge>
-                )}
+                <div className="flex items-center gap-2">
+                  {badgeCount > 0 && (
+                    <Badge variant="secondary" className="text-xs">
+                      {badgeCount} {badgeCount === 1 ? t("alert") : t("alerts")}
+                    </Badge>
+                  )}
+                  {badgeCount > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 px-2 text-xs"
+                      aria-label={t("Clear all alerts")}
+                      onClick={() => dismissAlerts(alerts.map(getAlertDismissalKey))}
+                    >
+                      {t("Clear all")}
+                    </Button>
+                  )}
+                </div>
               </div>
               {badgeCount === 0 ? (
                 <div className="px-4 py-8 text-center text-sm text-muted-foreground">
@@ -247,6 +316,16 @@ export default function Header({
                                 {t("Mark as read")}
                               </Button>
                             )}
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 shrink-0 text-muted-foreground"
+                              aria-label={t("Dismiss alert")}
+                              onClick={() => dismissAlerts([getAlertDismissalKey(alert)])}
+                            >
+                              <X className="h-4 w-4" />
+                            </Button>
                           </div>
                         ))}
                       </div>
