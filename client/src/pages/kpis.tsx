@@ -302,7 +302,7 @@ export default function KpiDashboard() {
   if (!canViewKpis && user) return <PersonaDashboard user={user} />;
 
   return (
-    <div className="kpi-dashboard flex-1 overflow-y-auto bg-background">
+    <div className="kpi-dashboard min-h-full bg-background">
       <Header title={t("KPI Dashboard")} showAddButton={false} compactTitleActions>
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-start" data-testid="kpi-filter-bar">
           <span className="text-xs font-medium text-muted-foreground">{t("Timeframe")}</span>

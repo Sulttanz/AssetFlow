@@ -547,7 +547,46 @@ html[dir="rtl"] #mobile-navigation > button:last-child {
   inset-inline-start: auto;
 }
 
+/* Protected workspace: lock the desktop viewport and let the rail and content
+   keep their own vertical positions. The mobile drawer remains a Sheet and the
+   document remains the natural scroll surface on small screens. */
+@media (min-width: 768px) {
+  .app-workspace {
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .app-workspace > [data-testid="sidebar"] {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .app-workspace > .app-content {
+    height: 100%;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+}
+
 @media (max-width: 767px) {
+  .app-workspace {
+    height: auto;
+    min-height: 100dvh;
+    overflow-x: clip;
+    overflow-y: visible;
+  }
+
+  .app-workspace > .app-content {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    overscroll-behavior-y: auto;
+  }
+
   [role="tablist"] {
     max-width: 100%;
     flex-wrap: wrap;

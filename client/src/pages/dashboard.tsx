@@ -246,7 +246,7 @@ export default function Dashboard() {
   if (!isExecutiveViewer && user) return <PersonaDashboard user={user} />;
 
   return (
-    <div className="executive-dashboard min-h-[100dvh] flex-1 overflow-y-auto bg-background">
+    <div className="executive-dashboard min-h-full bg-background">
       <Header title="Dashboard" description="" showAddButton={false} showSearch={false} compactTitleActions utilityBar>
         <div className="flex flex-wrap items-center gap-1.5 text-start">
           <span className="me-1 text-xs font-medium text-muted-foreground">{t("Timeframe")}</span>

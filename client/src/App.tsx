@@ -137,7 +137,7 @@ function Router() {
         {(params) => {
           // All other routes require authentication and use the main layout
           return (
-            <div className="app-workspace flex min-h-[100dvh] bg-background overflow-x-hidden">
+            <div className="app-workspace flex min-h-[100dvh] bg-background">
               <Sidebar />
               <div className="app-content min-w-0 flex-1 overflow-auto pt-14 md:pt-0" data-scroll-container>
                 <CabAlertStreamStatus />
