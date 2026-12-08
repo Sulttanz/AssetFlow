@@ -790,6 +790,10 @@ export npm_config_registry="$NPM_CONFIG_REGISTRY"
 runuser -u assetflow -- bash -c \
   'cd "$1" && NPM_CONFIG_REGISTRY="https://registry.npmjs.org/" npm run build:onprem' \
   _ "$APP_DIR"
+if [[ ! -s "$APP_DIR/dist/index.js" ]]; then
+  echo "The production server bundle is missing or empty at $APP_DIR/dist/index.js; refusing to start the service." >&2
+  exit 1
+fi
 
 # Make application code and dependencies read-only to the service account. Only
 # the explicit upload directories and its private home remain writable at runtime.
@@ -873,7 +877,8 @@ HEALTH_DEADLINE=$((SECONDS + 180))
 while (( SECONDS < HEALTH_DEADLINE )); do
   remaining=$((HEALTH_DEADLINE - SECONDS))
   poll_timeout=$((remaining < 5 ? remaining : 5))
-  if curl --fail --silent --connect-timeout 2 --max-time "$poll_timeout" "$HEALTH_URL" >/dev/null; then
+  if systemctl is-active --quiet assetflow.service &&
+    curl --fail --silent --connect-timeout 2 --max-time "$poll_timeout" "$HEALTH_URL" >/dev/null; then
     healthy=true
     break
   fi

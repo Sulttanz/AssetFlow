@@ -3,8 +3,8 @@
 This runbook upgrades a staged, built release on a Linux host. The application applies its
 allowlisted, additive SQL migrations during startup, before it accepts application traffic.
 The upgrade script takes a PostgreSQL backup, installs the release's locked build/runtime
-dependencies, restarts the selected process manager, and waits for the database-backed
-`GET /api/health` readiness check.
+dependencies, reloads systemd before restarting its selected unit, verifies the service is
+active, and waits for the database-backed `GET /api/health` readiness check.
 
 ## Fresh Ubuntu/Debian installation
 
@@ -44,16 +44,20 @@ Fresh installs create a new protected `.env`.
 The installer preserves existing users, passwords, database records, and local upload file
 contents. It excludes `/opt/assetflow/server/uploads` and the configured `UPLOAD_DIR` from
 recursive ownership/permission changes, and refuses upload paths inside `dist/` or
-`node_modules/`, which are rebuilt. It builds the app, configures and starts
-`assetflow.service` **once**, and waits for `/api/health`.
+`node_modules/`, which are rebuilt. It verifies a non-empty `dist/index.js`, configures and
+starts `assetflow.service` **once**, confirms that the service is active, and waits for
+`/api/health`.
 
 The installer runs `npm run build:onprem` as the unprivileged `assetflow` build user.
 That command uses `npm ci --include=dev` before `npm run build`, so Vite, esbuild,
 TypeScript tooling, and the `tsx` baseline generator remain available even when the
 calling environment exports `NODE_ENV=production` or omits development dependencies by
-default. These tools stay in `devDependencies`; the production security gate remains
-`npm audit --omit=dev --audit-level=high`, and systemd still runs with `NODE_ENV=production`.
-Application code remains read-only to the service account and `.env` stays root-only.
+default. These tools stay in `devDependencies`; the production build audit blocks
+unapproved high/critical runtime advisories. It has one exact, warning-only build exception
+for `GHSA-2756-j7rr-9464` (`unzipper <=0.12.3`) through the verified ExcelJS dependency
+chain. The warning means the vulnerability remains; the full dependency audit continues to
+report it. Systemd still runs with `NODE_ENV=production`. Application code remains read-only
+to the service account and `.env` stays root-only.
 
 The build generates `dist/onprem-bootstrap.sql` from the complete Drizzle schema. On the
 first startup, under the same advisory lock as the migration runner, the app checks the

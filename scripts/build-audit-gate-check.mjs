@@ -8,6 +8,10 @@ import { fileURLToPath } from "node:url";
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packageJson = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
 const replitConfig = await readFile(path.join(projectRoot, ".replit"), "utf8");
+const productionAuditScript = await readFile(
+  path.join(projectRoot, "scripts/audit-production-dependencies.mjs"),
+  "utf8",
+);
 const scheduledAudit = await readFile(
   path.join(projectRoot, ".github/workflows/dependency-security-audit.yml"),
   "utf8",
@@ -308,11 +312,17 @@ const fixtureDir = path.join(tempRoot, "fixture");
 const shimDir = path.join(tempRoot, "bin");
 const npmShim = path.join(shimDir, "npm");
 const auditLog = path.join(tempRoot, "audit-calls.jsonl");
+const auditReportFile = path.join(tempRoot, "audit-report.json");
 const buildMarker = path.join(fixtureDir, "build-ran");
 const productionBundleCheckMarker = path.join(fixtureDir, "production-bundle-check-ran");
 
 try {
   assert.ok(packageJson.scripts["audit:security"], "package.json must define the security audit");
+  assert.equal(
+    packageJson.scripts["audit:security"],
+    "node scripts/audit-production-dependencies.mjs",
+    "production build must use the explicit, deterministic advisory allowlist",
+  );
   assert.match(
     packageJson.scripts.build,
     /^npm run audit:security && /,
@@ -334,6 +344,7 @@ try {
     },
   }, null, 2));
   await writeFile(path.join(fixtureDir, ".npmrc"), "ignore-scripts=true\n");
+  await writeFile(path.join(fixtureDir, "scripts/audit-production-dependencies.mjs"), productionAuditScript);
   const buildMarkerShim = `#!/usr/bin/env node
 import { writeFileSync } from "node:fs";
 writeFileSync(process.env.BUILD_AUDIT_GATE_BUILD_MARKER, "build script ran");
@@ -351,11 +362,13 @@ writeFileSync(process.env.BUILD_AUDIT_GATE_BUNDLE_CHECK_MARKER, "bundle check ra
   }
   await writeFile(npmShim, `#!/usr/bin/env node
 const { appendFileSync } = require("node:fs");
+const { readFileSync } = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
 
 if (args[0] === "audit") {
   appendFileSync(process.env.BUILD_AUDIT_GATE_LOG, JSON.stringify(args) + "\\n");
+  process.stdout.write(readFileSync(process.env.BUILD_AUDIT_GATE_AUDIT_REPORT, "utf8"));
   process.exit(Number(process.env.BUILD_AUDIT_GATE_STATUS));
 }
 
@@ -371,10 +384,11 @@ process.exit(result.status ?? 1);
 `);
   await chmod(npmShim, 0o755);
 
-  async function runScenario(auditStatus, ignoreScriptsMode) {
+  async function runScenario(auditStatus, auditReport, ignoreScriptsMode) {
     await rm(buildMarker, { force: true });
     await rm(productionBundleCheckMarker, { force: true });
     await writeFile(auditLog, "");
+    await writeFile(auditReportFile, JSON.stringify(auditReport));
     await writeFile(
       path.join(fixtureDir, ".npmrc"),
       `ignore-scripts=${ignoreScriptsMode === "project" ? "true" : "false"}\n`,
@@ -386,6 +400,7 @@ process.exit(result.status ?? 1);
     Object.assign(env, {
       PATH: `${shimDir}${path.delimiter}${process.env.PATH ?? ""}`,
       BUILD_AUDIT_GATE_LOG: auditLog,
+      BUILD_AUDIT_GATE_AUDIT_REPORT: auditReportFile,
       BUILD_AUDIT_GATE_REAL_NPM: npmExecutable,
       BUILD_AUDIT_GATE_STATUS: String(auditStatus),
       BUILD_AUDIT_GATE_BUILD_MARKER: buildMarker,
@@ -411,7 +426,11 @@ process.exit(result.status ?? 1);
       .split("\n")
       .filter(Boolean)
       .map(line => JSON.parse(line));
-    assert.deepEqual(auditCalls, [["audit", "--omit=dev", "--audit-level=high"]], "build must audit production dependencies for high and critical vulnerabilities");
+    assert.deepEqual(
+      auditCalls,
+      [["audit", "--omit=dev", "--audit-level=high", "--json"]],
+      "build must inspect structured production audit results before deciding whether to proceed",
+    );
     return result;
   }
 
@@ -421,19 +440,47 @@ process.exit(result.status ?? 1);
       environment: "npm ignore-scripts environment setting",
       cli: "npm --ignore-scripts command-line option",
     }[ignoreScriptsMode];
-    const failedAudit = await runScenario(1, ignoreScriptsMode);
+    const failedAudit = await runScenario(1, {
+      vulnerabilities: {
+        another: { severity: "high", via: [{ source: 1, name: "another", severity: "high" }] },
+      },
+    }, ignoreScriptsMode);
     assert.notEqual(failedAudit.status, 0, `npm run build must fail when the security audit fails with the ${configuration}`);
     assert.equal(await readFile(buildMarker, "utf8").catch(() => null), null,
       `the build script must not run after a failed audit with the ${configuration}`);
     assert.equal(await readFile(productionBundleCheckMarker, "utf8").catch(() => null), null,
       `the production bundle check must not run after a failed audit with the ${configuration}`);
 
-    const successfulAudit = await runScenario(0, ignoreScriptsMode);
+    const successfulAudit = await runScenario(0, { vulnerabilities: {} }, ignoreScriptsMode);
     assert.equal(successfulAudit.status, 0, `npm run build must succeed when the security audit passes with the ${configuration}`);
     assert.equal(await readFile(buildMarker, "utf8"), "build script ran",
       `the build script must run after a successful audit with the ${configuration}`);
     assert.equal(await readFile(productionBundleCheckMarker, "utf8"), "bundle check ran",
       `the production bundle check must run after a successful build with the ${configuration}`);
+
+    const knownAdvisory = await runScenario(1, {
+      vulnerabilities: {
+        archiver: { severity: "moderate", via: ["archiver-utils"] },
+        exceljs: { severity: "high", via: ["archiver", "unzipper"] },
+        unzipper: {
+          severity: "high",
+          via: [{
+            source: 1252168,
+            name: "unzipper",
+            dependency: "unzipper",
+            url: "https://github.com/advisories/GHSA-2756-j7rr-9464",
+            severity: "high",
+            range: "<=0.12.3",
+          }],
+        },
+      },
+    }, ignoreScriptsMode);
+    assert.equal(knownAdvisory.status, 0,
+      `npm run build must proceed for the one exact allowlisted advisory with the ${configuration}`);
+    assert.equal(await readFile(buildMarker, "utf8"), "build script ran",
+      `the production build must run after the allowlisted advisory with the ${configuration}`);
+    assert.equal(await readFile(productionBundleCheckMarker, "utf8"), "bundle check ran",
+      `the production bundle check must run after the allowlisted advisory with the ${configuration}`);
   }
 
   await verifyGate("project");

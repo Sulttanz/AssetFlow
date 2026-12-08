@@ -13,7 +13,7 @@ for command_name in pg_dump npm curl date; do
   }
 done
 [[ -n "${DATABASE_URL:-}" ]] || { echo "DATABASE_URL must be configured in the service environment." >&2; exit 1; }
-[[ -f "$RELEASE_DIR/package.json" && -f "$RELEASE_DIR/dist/index.js" && -f "$RELEASE_DIR/dist/onprem-bootstrap.sql" && -d "$RELEASE_DIR/docs/system-manual" ]] || {
+[[ -f "$RELEASE_DIR/package.json" && -s "$RELEASE_DIR/dist/index.js" && -f "$RELEASE_DIR/dist/onprem-bootstrap.sql" && -d "$RELEASE_DIR/docs/system-manual" ]] || {
   echo "Run this script from a complete built release containing package.json, dist/index.js, dist/onprem-bootstrap.sql, and docs/system-manual/." >&2
   exit 1
 }
@@ -72,8 +72,10 @@ case "$SERVICE_MANAGER" in
     : "${SYSTEMD_SERVICE:?Set SYSTEMD_SERVICE to the installed systemd unit name}"
     command -v systemctl >/dev/null 2>&1 || { echo "systemctl not found." >&2; exit 1; }
     if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+      systemctl daemon-reload
       systemctl restart "$SYSTEMD_SERVICE"
     else
+      sudo systemctl daemon-reload
       sudo systemctl restart "$SYSTEMD_SERVICE"
     fi
     ;;
@@ -103,7 +105,16 @@ HEALTH_DEADLINE=$((SECONDS + 60))
 while (( SECONDS < HEALTH_DEADLINE )); do
   remaining=$((HEALTH_DEADLINE - SECONDS))
   poll_timeout=$((remaining < 5 ? remaining : 5))
-  if curl --fail --silent --show-error --connect-timeout 2 --max-time "$poll_timeout" "$HEALTH_URL" >/dev/null 2>&1; then
+  service_active=true
+  if [[ "$SERVICE_MANAGER" == "systemd" ]]; then
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+      systemctl is-active --quiet "$SYSTEMD_SERVICE" || service_active=false
+    else
+      sudo systemctl is-active --quiet "$SYSTEMD_SERVICE" || service_active=false
+    fi
+  fi
+  if [[ "$service_active" == true ]] &&
+    curl --fail --silent --show-error --connect-timeout 2 --max-time "$poll_timeout" "$HEALTH_URL" >/dev/null 2>&1; then
     echo "Upgrade completed; health endpoint is responding: $HEALTH_URL"
     exit 0
   fi

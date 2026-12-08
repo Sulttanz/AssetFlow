@@ -16,7 +16,8 @@ describe("on-prem deployment safeguards", () => {
   it("includes build tools even under production install defaults without weakening the runtime audit", async () => {
     const { scripts } = JSON.parse(await readFile("package.json", "utf8"));
     const installer = await readFile("scripts/onprem-install.sh", "utf8");
-    expect(scripts["audit:security"]).toBe("npm audit --omit=dev --audit-level=high");
+    const upgrade = await readFile("scripts/onprem-upgrade.sh", "utf8");
+    expect(scripts["audit:security"]).toBe("node scripts/audit-production-dependencies.mjs");
     expect(installer).toContain('npm run build:onprem');
     expect(installer).toContain('runuser -u assetflow -- bash -c');
     expect(scripts["build:onprem"]).toContain("npm ci --include=dev");
@@ -119,6 +120,13 @@ describe("on-prem deployment safeguards", () => {
     expect(installer).toContain("systemctl start assetflow.service");
     expect(installer).not.toContain("systemctl restart assetflow.service");
     expect(installer).not.toContain("systemctl enable --now assetflow.service");
+    const buildOutputCheck = installer.indexOf('if [[ ! -s "$APP_DIR/dist/index.js" ]]');
+    expect(buildOutputCheck).toBeGreaterThan(installer.indexOf("npm run build:onprem"));
+    expect(buildOutputCheck).toBeLessThan(installer.indexOf("systemctl start assetflow.service"));
+    expect(installer).toContain("systemctl is-active --quiet assetflow.service");
+    expect(upgrade).toContain("systemctl daemon-reload");
+    expect(upgrade).toContain('systemctl is-active --quiet "$SYSTEMD_SERVICE"');
+    expect(upgrade).toContain('curl --fail --silent --show-error --connect-timeout 2 --max-time "$poll_timeout" "$HEALTH_URL"');
     for (const script of [installer, upgrade]) {
       expect(script).toContain("--connect-timeout 2 --max-time");
       expect(script).toContain("SECONDS < HEALTH_DEADLINE");
