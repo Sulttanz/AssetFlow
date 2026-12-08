@@ -19,7 +19,8 @@ describe("on-prem deployment safeguards", () => {
     const upgrade = await readFile("scripts/onprem-upgrade.sh", "utf8");
     expect(scripts["audit:security"]).toBe("node scripts/audit-production-dependencies.mjs");
     expect(installer).toContain('npm run build:onprem');
-    expect(installer).toContain('runuser -u assetflow -- bash -c');
+    expect(installer).toContain("run_as_assetflow env");
+    expect(installer).toContain("align_assetflow_npm");
     expect(scripts["build:onprem"]).toContain("npm ci --include=dev");
     // Exercise the actual build-phase command with a fake npm function rather
     // than installing packages or touching the host's system configuration.
@@ -134,7 +135,9 @@ describe("on-prem deployment safeguards", () => {
     expect(upgrade).toContain("/var/backups/assetflow");
     expect(upgrade).toContain("mktemp -d");
     expect(upgrade).toContain("set -o noclobber");
-    expect(upgrade).toContain('dist/onprem-bootstrap.sql');
+    expect(upgrade).toContain("npm run build:onprem");
+    expect(upgrade).toContain('dist/index.js" ]]');
+    expect(upgrade).toContain('cp -a -- "$env_file" "$backup_run/config/.env"');
   });
 
   it("preserves configured UPLOAD_DIR values and adds only the durable default when absent", () => {
@@ -144,8 +147,10 @@ describe("on-prem deployment safeguards", () => {
     const installer = readFileSync("scripts/onprem-install.sh", "utf8");
     expect(installer).toContain('APP_UPLOAD_DIR="${APP_UPLOAD_DIR:-${UPLOAD_DIR:-/var/lib/assetflow/uploads}}"');
     expect(installer).toContain('install -d -o assetflow -g assetflow -m 0750');
-    expect(installer).not.toContain('chown -R assetflow:assetflow "$APP_DIR/server/uploads"');
-    expect(installer).toContain('-path "$APP_UPLOAD_DIR" -prune');
+    expect(installer).toContain('ensure_assetflow_app_ownership "$APP_DIR" "$ENV_FILE" "$APP_UPLOAD_DIR"');
+    const runtime = readFileSync("scripts/onprem-runtime.sh", "utf8");
+    expect(runtime).toContain('find "$upload_real" -type d -exec chmod 0750');
+    expect(runtime).toContain('find "$upload_real" -type f -exec chmod 0640');
   });
 
   it("keeps host-native TLS optional and constrains the generated proxy and private key", async () => {
@@ -187,16 +192,20 @@ describe("on-prem deployment safeguards", () => {
     expect(installer).toContain('UPDATE_EXISTING_ENV=true');
     expect(installer).toContain('assert_local_database_url "$existing_database_url"');
     expect(installer).not.toContain("ALTER ROLE ${APP_DB_USER} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD");
-    expect(installer).toContain('-path "$APP_DIR/server/uploads" -prune');
+    expect(installer).toContain('ensure_assetflow_app_ownership "$APP_DIR" "$ENV_FILE" "$APP_UPLOAD_DIR"');
+    expect(installer).toContain('chmod 0600 "$ENV_FILE"');
     expect(installer).not.toContain('chown -R assetflow:assetflow "$APP_DIR/server/uploads"');
     expect(installer).toContain('ALLOW_TLS_REPLACEMENT="$ALLOW_TLS_REPLACEMENT"');
     expect(installer).toContain('ALLOW_TLS_CONFIG_UPDATE="$ALLOW_TLS_CONFIG_UPDATE"');
   });
 
-  it("does not prune build dependencies from a staged on-prem upgrade", async () => {
+  it("automatically aligns npm and builds a staged on-prem upgrade", async () => {
     const upgrade = await readFile("scripts/onprem-upgrade.sh", "utf8");
-    expect(upgrade).toContain("npm ci --include=dev");
-    expect(upgrade).not.toContain("npm ci --omit=dev");
+    expect(upgrade).toContain("align_assetflow_npm");
+    expect(upgrade).toContain("npm run build:onprem");
+    expect(upgrade).toContain('systemctl stop "$SYSTEMD_SERVICE"');
+    expect(upgrade).toContain('systemctl daemon-reload');
+    expect(upgrade).toContain('systemctl restart "$SYSTEMD_SERVICE"');
   });
 
   it("documents native PostgreSQL CAB listener keepalive and bind aliases", async () => {

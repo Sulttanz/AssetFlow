@@ -74,8 +74,16 @@ describe("npm version guard", () => {
     assert.ok(workflowGuardIndex >= 0 && workflowGuardIndex < ciInstallIndex);
 
     const onPremUpgrade = await readFile(path.join(projectRoot, "scripts/onprem-upgrade.sh"), "utf8");
-    const upgradeGuardIndex = onPremUpgrade.indexOf("node scripts/check-npm-version.mjs");
-    const upgradeInstallIndex = onPremUpgrade.indexOf("npm ci");
-    assert.ok(upgradeGuardIndex >= 0 && upgradeGuardIndex < upgradeInstallIndex);
+    const upgradeAlignIndex = onPremUpgrade.indexOf("align_assetflow_npm");
+    const upgradeBuildIndex = onPremUpgrade.indexOf("npm run build:onprem");
+    assert.ok(upgradeAlignIndex >= 0 && upgradeAlignIndex < upgradeBuildIndex);
+
+    const onPremInstall = await readFile(path.join(projectRoot, "scripts/onprem-install.sh"), "utf8");
+    const installAlignIndex = onPremInstall.indexOf("align_assetflow_npm");
+    const installBuildIndex = onPremInstall.indexOf("npm run build:onprem");
+    const installOwnershipIndex = onPremInstall.lastIndexOf("ensure_assetflow_app_ownership", installBuildIndex);
+    const installCleanupIndex = onPremInstall.indexOf('rm -rf -- "$APP_DIR/node_modules" "$APP_DIR/dist"');
+    assert.ok(installOwnershipIndex >= 0 && installOwnershipIndex < installCleanupIndex);
+    assert.ok(installCleanupIndex < installAlignIndex && installAlignIndex < installBuildIndex);
   });
 });

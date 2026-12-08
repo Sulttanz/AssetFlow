@@ -537,20 +537,9 @@ if [[ -L "$APP_DIR/server/uploads" ]]; then
   echo "Refusing to change permissions through a symlinked server/uploads directory." >&2
   exit 1
 fi
-chown root:assetflow "$APP_DIR"
-chmod 0750 "$APP_DIR"
-find "$APP_DIR" -mindepth 1 -path "$ENV_FILE" -prune -o \
-  -path "$APP_DIR/server/uploads" -prune -o -path "$APP_UPLOAD_DIR" -prune -o \
-  -exec chown root:assetflow {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
-  -path "$APP_UPLOAD_DIR" -prune -o \
-  -type d -exec chmod 0750 {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
-  -path "$APP_UPLOAD_DIR" -prune -o \
-  -type f -perm /111 -exec chmod 0750 {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
-  -path "$APP_UPLOAD_DIR" -prune -o \
-  -type f ! -perm /111 -exec chmod 0640 {} +
+source "$APP_DIR/scripts/onprem-runtime.sh"
+ensure_assetflow_service_account
+ensure_assetflow_app_ownership "$APP_DIR" "$ENV_FILE" "$APP_UPLOAD_DIR"
 if [[ -f "$ENV_FILE" ]]; then
   chown root:root "$ENV_FILE"
   chmod 0600 "$ENV_FILE"
@@ -774,6 +763,9 @@ EOF
 fi
 
 echo "Installing dependencies and building the production application..."
+# Repair stale/root-owned files before npm's clean install can remove or replace
+# node_modules and dist. Keep .env out of the ownership walk and preserve bytes.
+ensure_assetflow_app_ownership "$APP_DIR" "$ENV_FILE" "$APP_UPLOAD_DIR"
 rm -rf -- "$APP_DIR/node_modules" "$APP_DIR/dist"
 install -d -o assetflow -g assetflow -m 0750 "$APP_DIR/node_modules" "$APP_DIR/dist"
 unset npm_config_registry npm_config_proxy npm_config_http_proxy npm_config_https_proxy
@@ -787,27 +779,32 @@ export npm_config_registry="$NPM_CONFIG_REGISTRY"
 # A production shell makes npm ci omit devDependencies by default. The
 # dedicated build script explicitly includes them (vite, esbuild, tsx, etc.);
 # the systemd runtime still loads NODE_ENV=production from the protected .env.
-runuser -u assetflow -- bash -c \
-  'cd "$1" && NPM_CONFIG_REGISTRY="https://registry.npmjs.org/" npm run build:onprem' \
-  _ "$APP_DIR"
+# Align pinned npm as the service account and never execute project scripts as root.
+run_as_assetflow env \
+  PATH="$PATH" \
+  NPM_CONFIG_REGISTRY="https://registry.npmjs.org/" \
+  npm_config_registry="https://registry.npmjs.org/" \
+  ASSETFLOW_NPM_ROOT="$ASSETFLOW_NPM_ROOT" \
+  ASSETFLOW_NPM_HOME="${ASSETFLOW_NPM_HOME:-}" \
+  bash -c '
+    set -Eeuo pipefail
+    cd "$1"
+    source scripts/onprem-npm.sh
+    align_assetflow_npm "$PWD"
+    npm run build:onprem
+  ' _ "$APP_DIR"
 if [[ ! -s "$APP_DIR/dist/index.js" ]]; then
   echo "The production server bundle is missing or empty at $APP_DIR/dist/index.js; refusing to start the service." >&2
   exit 1
 fi
 
-# Make application code and dependencies read-only to the service account. Only
-# the explicit upload directories and its private home remain writable at runtime.
-find "$APP_DIR" -mindepth 1 -path "$ENV_FILE" -prune -o \
-  -path "$APP_DIR/server/uploads" -prune -o -path "$APP_UPLOAD_DIR" -prune -o \
-  -exec chown root:assetflow {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
-  -path "$APP_UPLOAD_DIR" -prune -o -type d -exec chmod 0750 {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
-  -path "$APP_UPLOAD_DIR" -prune -o -type f -perm /111 -exec chmod 0750 {} +
-find "$APP_DIR" -path "$ENV_FILE" -prune -o -path "$APP_DIR/server/uploads" -prune -o \
-  -path "$APP_UPLOAD_DIR" -prune -o -type f ! -perm /111 -exec chmod 0640 {} +
-chown root:root "$ENV_FILE"
-chmod 0600 "$ENV_FILE"
+# Keep generated bundles and dependencies owned by the account that builds and
+# runs them. The protected .env remains root-owned and mode 0600.
+ensure_assetflow_app_ownership "$APP_DIR" "$ENV_FILE" "$APP_UPLOAD_DIR"
+if [[ -f "$ENV_FILE" ]]; then
+  chown root:root "$ENV_FILE"
+  chmod 0600 "$ENV_FILE"
+fi
 install -d -o assetflow -g assetflow -m 0750 \
   /var/lib/assetflow/uploads \
   /var/lib/assetflow/uploads/backup-evidence \

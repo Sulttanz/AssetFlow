@@ -42,22 +42,33 @@ causes the upgrade to stop rather than generating new credentials or redirecting
 Fresh installs create a new protected `.env`.
 
 The installer preserves existing users, passwords, database records, and local upload file
-contents. It excludes `/opt/assetflow/server/uploads` and the configured `UPLOAD_DIR` from
-recursive ownership/permission changes, and refuses upload paths inside `dist/` or
-`node_modules/`, which are rebuilt. It verifies a non-empty `dist/index.js`, configures and
+contents. Before rebuilding, it repairs the dedicated `assetflow` account and makes the
+application checkout, `dist/`, `node_modules/`, and configured upload directory service-owned.
+It refuses upload paths inside `dist/` or `node_modules/`, which are rebuilt. Uploaded file
+bytes are never changed; local upload directories that need permission repair use mode
+`0750`, and files use mode `0640`. Existing external mounts that the service can already
+read and write retain their ownership and permissions.
+`.env` and `.env.*` files are excluded from ownership repair; the active `.env` remains
+root-owned, mode `0600`, and byte-for-byte unchanged unless `UPDATE_EXISTING_ENV=true` is
+explicitly requested. The installer verifies a non-empty `dist/index.js`, configures and
 starts `assetflow.service` **once**, confirms that the service is active, and waits for
 `/api/health`.
 
-The installer runs `npm run build:onprem` as the unprivileged `assetflow` build user.
-That command uses `npm ci --include=dev` before `npm run build`, so Vite, esbuild,
+The installer runs `npm run build:onprem` as the unprivileged `assetflow` build user. If the
+host npm version differs from `package.json`'s `packageManager` pin, the installer installs
+that exact npm version under `/var/lib/assetflow/tooling/npm/` and uses it for the build.
+It does not replace the host's npm installation or require manual version switching.
+`build:onprem` uses `npm ci --include=dev` before `npm run build`, so Vite, esbuild,
 TypeScript tooling, and the `tsx` baseline generator remain available even when the
 calling environment exports `NODE_ENV=production` or omits development dependencies by
 default. These tools stay in `devDependencies`; the production build audit blocks
 unapproved high/critical runtime advisories. It has one exact, warning-only build exception
 for `GHSA-2756-j7rr-9464` (`unzipper <=0.12.3`) through the verified ExcelJS dependency
 chain. The warning means the vulnerability remains; the full dependency audit continues to
-report it. Systemd still runs with `NODE_ENV=production`. Application code remains read-only
-to the service account and `.env` stays root-only.
+report it. Systemd still runs with `NODE_ENV=production`. The service account owns the
+checkout and build artifacts so automated upgrades can repair stale files and rebuild
+without root-owned leftovers. A compromised application process can therefore modify its
+checkout; `.env` remains excluded from that ownership and root-only.
 
 The build generates `dist/onprem-bootstrap.sql` from the complete Drizzle schema. On the
 first startup, under the same advisory lock as the migration runner, the app checks the
@@ -369,9 +380,9 @@ certificate/name is trusted; bypassing certificate warnings is not a production 
 - PostgreSQL server 16, 17, or 18, with client utilities such as `pg_dump`
   compatible with that server version.
 - Node.js **22+ LTS**, npm, `curl`, and an installed process manager.
-- The release artifact staged in its final directory, including `package.json`,
-  `package-lock.json`, `dist/index.js`, `dist/onprem-bootstrap.sql`, static assets, `migrations/onprem/`, and
-  `docs/system-manual/`.
+- The release source staged in its final directory, including `package.json`,
+  `package-lock.json`, on-prem helper scripts, static assets, `migrations/onprem/`, and
+  `docs/system-manual/`. The upgrade script builds `dist/` itself.
 - A service environment file or secrets manager that provides `DATABASE_URL` and a
   `SESSION_SECRET` of at least 32 characters. Do not put secrets in this repository or
   shell command arguments.
@@ -390,13 +401,17 @@ certificate/name is trusted; bypassing certificate warnings is not a production 
 3. Run `scripts/onprem-upgrade.sh` as an operator authorized to create database backups
    and restart the application service. The script:
    - creates a custom-format `pg_dump` backup with owner-only file permissions in an
-     exclusively created timestamp/PID/random directory before changing dependencies or
-     restarting. Existing backups are never overwritten;
-    - runs `npm ci --include=dev` from the staged release because the current bundle still
-      imports build-tool configuration at runtime;
-   - restarts the chosen systemd, PM2, or Docker process;
-   - waits up to 60 seconds for `/api/health` to confirm the application connected to
-     PostgreSQL and completed startup migrations.
+     exclusively created timestamp/PID/random directory and backs up `.env` before changing
+     ownership, dependencies, or build output. Existing backups are never overwritten;
+   - repairs ownership of the application checkout and configured uploads without changing
+     `.env` bytes or uploaded file contents;
+   - aligns npm to the exact `packageManager` version in `package.json`, then runs
+     `npm run build:onprem` to install locked development/runtime dependencies and create
+     the complete production release;
+   - verifies a non-empty `dist/index.js`, reloads systemd and restarts the selected unit
+     (or restarts the selected PM2 or Docker process);
+   - waits up to 60 seconds for the systemd unit to be active and for `/api/health` to
+     confirm the application connected to PostgreSQL and completed startup migrations.
 4. If health checks fail, inspect service logs and leave the backup in place. Restore a
    backup only under the organization's approved recovery procedure; restoring overwrites
    database changes made after the backup.
@@ -419,9 +434,10 @@ scripts/onprem-upgrade.sh
 ```
 
 Run the script as the deployment operator with write access to the release and backup
-directories plus narrowly scoped `sudo` permission to restart/check the unit. The service
-unit should load secrets using `EnvironmentFile=` or a systemd credentials mechanism. Do
-not place secret values in command arguments.
+directories plus narrowly scoped `sudo` permission to repair ownership and restart/check
+the unit. The script does not require a separate manual `chown`, npm version switch, or
+`npm run build`. The service unit should load secrets using `EnvironmentFile=` or a systemd
+credentials mechanism. Do not place secret values in command arguments.
 
 ### PM2
 

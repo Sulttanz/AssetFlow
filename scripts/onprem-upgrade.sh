@@ -5,16 +5,19 @@ RELEASE_DIR="${RELEASE_DIR:-$PWD}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/assetflow}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:${PORT:-5000}/api/health}"
 SERVICE_MANAGER="${SERVICE_MANAGER:-systemd}"
+SYSTEMD_SERVICE="${SYSTEMD_SERVICE:-assetflow.service}"
 
-for command_name in pg_dump npm curl date; do
+for command_name in pg_dump npm curl date node; do
   command -v "$command_name" >/dev/null 2>&1 || {
     echo "Required command not found: $command_name" >&2
     exit 1
   }
 done
 [[ -n "${DATABASE_URL:-}" ]] || { echo "DATABASE_URL must be configured in the service environment." >&2; exit 1; }
-[[ -f "$RELEASE_DIR/package.json" && -s "$RELEASE_DIR/dist/index.js" && -f "$RELEASE_DIR/dist/onprem-bootstrap.sql" && -d "$RELEASE_DIR/docs/system-manual" ]] || {
-  echo "Run this script from a complete built release containing package.json, dist/index.js, dist/onprem-bootstrap.sql, and docs/system-manual/." >&2
+[[ -f "$RELEASE_DIR/package.json" && -f "$RELEASE_DIR/scripts/onprem-runtime.sh" &&
+   -f "$RELEASE_DIR/scripts/onprem-npm.sh" && -f "$RELEASE_DIR/scripts/check-npm-version.mjs" &&
+   -d "$RELEASE_DIR/docs/system-manual" ]] || {
+  echo "Run this script from an AssetFlow release containing its package manifest, on-prem helpers, and docs/system-manual/." >&2
   exit 1
 }
 
@@ -32,6 +35,15 @@ timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 backup_run="$(mktemp -d "$BACKUP_DIR/pre-upgrade-${timestamp}-$$-XXXXXXXX")"
 backup_file="$backup_run/database.dump"
 [[ ! -e "$backup_file" ]] || { echo "Backup already exists; refusing overwrite." >&2; exit 1; }
+env_file="$RELEASE_DIR/.env"
+if [[ -L "$env_file" ]]; then
+  echo "Refusing to upgrade with a symlinked .env file." >&2
+  exit 1
+fi
+if [[ -f "$env_file" ]]; then
+  install -d -m 0700 "$backup_run/config"
+  cp -a -- "$env_file" "$backup_run/config/.env"
+fi
 service_file="$(mktemp "$BACKUP_DIR/.pgservice-${timestamp}-XXXXXX")"
 trap 'rm -f "$service_file"' EXIT
 echo "Creating PostgreSQL backup: $backup_file"
@@ -61,16 +73,52 @@ NODE
 )
 
 cd "$RELEASE_DIR"
-echo "Installing the locked build/runtime dependency tree..."
-# The current bundled server still imports Vite configuration at runtime.
-# Keep devDependencies until that import graph is split and cold-start tested.
-node scripts/check-npm-version.mjs
-npm ci --include=dev
+source "$RELEASE_DIR/scripts/onprem-runtime.sh"
+ensure_assetflow_service_account
+if [[ -f "$env_file" ]]; then
+  APP_UPLOAD_DIR="$(node scripts/onprem-env.mjs read "$env_file" UPLOAD_DIR)"
+fi
+APP_UPLOAD_DIR="${UPLOAD_DIR:-${APP_UPLOAD_DIR:-/var/lib/assetflow/uploads}}"
+ensure_assetflow_app_ownership "$RELEASE_DIR" "$env_file" "$APP_UPLOAD_DIR"
+if [[ -f "$env_file" ]]; then
+  assetflow_privileged chown root:root -- "$env_file"
+  assetflow_privileged chmod 0600 -- "$env_file"
+fi
 
 case "$SERVICE_MANAGER" in
   systemd)
-    : "${SYSTEMD_SERVICE:?Set SYSTEMD_SERVICE to the installed systemd unit name}"
     command -v systemctl >/dev/null 2>&1 || { echo "systemctl not found." >&2; exit 1; }
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+      systemctl stop "$SYSTEMD_SERVICE"
+    else
+      sudo systemctl stop "$SYSTEMD_SERVICE"
+    fi
+    ;;
+esac
+
+echo "Aligning npm, installing the locked dependency tree, and building the production application..."
+# The server bundle still imports runtime packages externally. Keep dev
+# dependencies installed and build with the npm version pinned in package.json.
+run_as_assetflow env \
+  PATH="$PATH" \
+  NPM_CONFIG_REGISTRY="https://registry.npmjs.org/" \
+  npm_config_registry="https://registry.npmjs.org/" \
+  ASSETFLOW_NPM_ROOT="$ASSETFLOW_NPM_ROOT" \
+  ASSETFLOW_NPM_HOME="${ASSETFLOW_NPM_HOME:-}" \
+  bash -c '
+    set -Eeuo pipefail
+    cd "$1"
+    source scripts/onprem-npm.sh
+    align_assetflow_npm "$PWD"
+    npm run build:onprem
+  ' _ "$RELEASE_DIR"
+if [[ ! -s "$RELEASE_DIR/dist/index.js" ]]; then
+  echo "The production server bundle is missing or empty at $RELEASE_DIR/dist/index.js; refusing to restart the service." >&2
+  exit 1
+fi
+
+case "$SERVICE_MANAGER" in
+  systemd)
     if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
       systemctl daemon-reload
       systemctl restart "$SYSTEMD_SERVICE"
