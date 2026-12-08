@@ -16,6 +16,7 @@ done
 [[ -n "${DATABASE_URL:-}" ]] || { echo "DATABASE_URL must be configured in the service environment." >&2; exit 1; }
 [[ -f "$RELEASE_DIR/package.json" && -f "$RELEASE_DIR/scripts/onprem-runtime.sh" &&
    -f "$RELEASE_DIR/scripts/onprem-npm.sh" && -f "$RELEASE_DIR/scripts/check-npm-version.mjs" &&
+   -f "$RELEASE_DIR/scripts/onprem-pgservice.mjs" &&
    -d "$RELEASE_DIR/docs/system-manual" ]] || {
   echo "Run this script from an AssetFlow release containing its package manifest, on-prem helpers, and docs/system-manual/." >&2
   exit 1
@@ -47,26 +48,7 @@ fi
 service_file="$(mktemp "$BACKUP_DIR/.pgservice-${timestamp}-XXXXXX")"
 trap 'rm -f "$service_file"' EXIT
 echo "Creating PostgreSQL backup: $backup_file"
-node --input-type=module - "$service_file" <<'NODE'
-import { writeFileSync } from "node:fs";
-const url = new URL(process.env.DATABASE_URL);
-if (!["postgres:", "postgresql:"].includes(url.protocol)) {
-  throw new Error("DATABASE_URL must use the PostgreSQL protocol.");
-}
-const quote = value => `"${String(value).replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-const host = url.hostname.replace(/^\[|\]$/g, "");
-const fields = {
-  host,
-  port: url.port || "5432",
-  dbname: decodeURIComponent(url.pathname.replace(/^\//, "")),
-  user: decodeURIComponent(url.username),
-  ...(url.password ? { password: decodeURIComponent(url.password) } : {}),
-  ...Object.fromEntries(["sslmode", "sslrootcert", "sslcert", "sslkey", "application_name"]
-    .flatMap(key => url.searchParams.get(key) ? [[key, url.searchParams.get(key)]] : [])),
-};
-const body = ["[pre_upgrade_backup]", ...Object.entries(fields).map(([key, value]) => `${key}=${quote(value)}`)].join("\n") + "\n";
-writeFileSync(process.argv[2], body, { mode: 0o600 });
-NODE
+node scripts/onprem-pgservice.mjs "$service_file"
 ( set -o noclobber
   PGSERVICEFILE="$service_file" PGSERVICE=pre_upgrade_backup \
     pg_dump --format=custom > "$backup_file"

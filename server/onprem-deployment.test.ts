@@ -202,6 +202,7 @@ describe("on-prem deployment safeguards", () => {
   it("automatically aligns npm and builds a staged on-prem upgrade", async () => {
     const upgrade = await readFile("scripts/onprem-upgrade.sh", "utf8");
     expect(upgrade).toContain("align_assetflow_npm");
+    expect(upgrade).toContain("node scripts/onprem-pgservice.mjs");
     expect(upgrade).toContain("npm run build:onprem");
     expect(upgrade).toContain('systemctl stop "$SYSTEMD_SERVICE"');
     expect(upgrade).toContain('systemctl daemon-reload');

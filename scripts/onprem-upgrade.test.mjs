@@ -22,6 +22,7 @@ test("backs up, repairs ownership, aligns npm, builds, then restarts and verifie
     const stateDir = path.join(root, "assetflow-state");
     const binDir = path.join(root, "bin");
     const callsFile = path.join(root, "calls.log");
+  const serviceCapture = path.join(root, "pg_service.conf");
     await Promise.all([
       mkdir(path.join(releaseDir, "uploads"), { recursive: true }),
       mkdir(path.join(releaseDir, "docs/system-manual"), { recursive: true }),
@@ -45,6 +46,10 @@ test("backs up, repairs ownership, aligns npm, builds, then restarts and verifie
         await readFile(path.join(projectRoot, "scripts/onprem-npm.sh"), "utf8"),
       ),
       writeFile(
+        path.join(releaseDir, "scripts/onprem-pgservice.mjs"),
+        await readFile(path.join(projectRoot, "scripts/onprem-pgservice.mjs"), "utf8"),
+      ),
+      writeFile(
         path.join(releaseDir, "scripts/onprem-env.mjs"),
         await readFile(path.join(projectRoot, "scripts/onprem-env.mjs"), "utf8"),
       ),
@@ -52,6 +57,7 @@ test("backs up, repairs ownership, aligns npm, builds, then restarts and verifie
 
     await executable(path.join(binDir, "pg_dump"), `#!/bin/sh
 printf 'pg_dump %s\\n' "$*" >> "$ONPREM_UPGRADE_CALLS"
+cat "$PGSERVICEFILE" > "$ONPREM_UPGRADE_SERVICE_CAPTURE"
 printf 'private test dump'
 `);
     await executable(path.join(binDir, "npm"), `#!/bin/sh
@@ -148,6 +154,7 @@ esac
         ASSETFLOW_NPM_ROOT: path.join(stateDir, "tooling/npm"),
         ASSETFLOW_NPM_HOME: path.join(stateDir, "tooling/npm/10.8.2"),
         DATABASE_URL: "postgresql://assetflow:test-password@127.0.0.1:5432/assetflow",
+        ONPREM_UPGRADE_SERVICE_CAPTURE: serviceCapture,
         SERVICE_MANAGER: "systemd",
         SYSTEMD_SERVICE: "assetflow.service",
         ONPREM_UPGRADE_CALLS: callsFile,
@@ -175,6 +182,13 @@ esac
     assert.ok(backupName, "a timestamped backup directory should be retained");
     const backupPath = path.join(backupDir, backupName);
     assert.equal(await readFile(path.join(backupPath, "database.dump"), "utf8"), "private test dump");
+    const serviceConfig = await readFile(serviceCapture, "utf8");
+    assert.match(serviceConfig, /^\[pre_upgrade_backup\]$/m);
+    assert.match(serviceConfig, /^port=5432$/m);
+    assert.match(serviceConfig, /^host='127\.0\.0\.1'$/m);
+    assert.match(serviceConfig, /^dbname='assetflow'$/m);
+    assert.match(serviceConfig, /^user='assetflow'$/m);
+    assert.match(serviceConfig, /^password='test-password'$/m);
     assert.equal(
       await readFile(path.join(backupPath, "config/.env"), "utf8"),
       `UPLOAD_DIR="${path.join(releaseDir, "uploads")}"\nSESSION_SECRET=preserve-this-value\n`,
