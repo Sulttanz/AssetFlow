@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useUrlFilter } from "@/hooks/use-url-filter";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ChevronLeft, ChevronRight, Eye, FileText, Pencil, Plus, Search, Server as ServerIcon, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, DatabaseBackup, Eye, ExternalLink, FileText, Pencil, Plus, Search, Server as ServerIcon, Trash2 } from "lucide-react";
 import Header from "@/components/layout/header";
 import { FilterBar } from "@/components/ui/filter-bar";
 import { ConfigurationDocuments } from "@/components/cmdb/configuration-documents";
@@ -23,6 +23,7 @@ import { useLanguage } from "@/hooks/use-language";
 import { normalizeServerPurpose } from "@shared/server-purpose";
 import { buildServerPurposeOptions } from "@/lib/server-purpose-options";
 import { ServerDistributionReport } from "@/components/cmdb/server-distribution-report";
+import { formatLinkedPhysicalHostSpecs, getServerBackupPolicyIssue } from "@shared/server-compliance";
 
 type ServerRecord = {
   id: string;
@@ -80,7 +81,18 @@ type EmployeeOption = { id: string; firstName: string; lastName: string; employe
 type HostedApplication = { id: string; name: string; category: string; status: string };
 type RelatedOptions = {
   physicalHosts: { id: string; hostname: string; ciType: string | null }[];
-  assets: { id: string; name: string; assetTag: string | null; serialNumber: string | null; warrantyExpiry: string | null; status: string }[];
+  assets: {
+    id: string; name: string; assetTag: string | null; serialNumber: string | null;
+    warrantyExpiry: string | null; status: string; processor: string | null; ram: string | null;
+  }[];
+};
+type ServerBackupSchedule = {
+  id: string;
+  serverId: string | null;
+  name: string;
+  isActive: boolean;
+  latestJob: { status: string; startedAt: string } | null;
+  latestRestoreTest: { outcome: string; testedAt: string } | null;
 };
 type ServerTopology = {
   server: ServerRecord;
@@ -156,6 +168,7 @@ export default function Servers() {
   const [detailsFor, setDetailsFor] = useState<ServerRecord | null>(null);
   const [documentsFor, setDocumentsFor] = useState<ServerRecord | null>(null);
   const [form, setForm] = useState<ServerFormData>(emptyForm);
+  const [assetAutofilledSpecs, setAssetAutofilledSpecs] = useState<string | null>(null);
   const [ownerSearch, setOwnerSearch] = useState("");
   const [selectedApplicationIds, setSelectedApplicationIds] = useState<string[]>([]);
   const [impactAcknowledged, setImpactAcknowledged] = useState(false);
@@ -222,6 +235,15 @@ export default function Servers() {
     queryFn: async () => {
       const response = await fetch(`/api/servers/${editing!.id}/applications`);
       if (!response.ok) throw new Error("Failed to load hosted applications");
+      return response.json();
+    },
+  });
+  const { data: serverBackupSchedules = [], isFetching: backupSchedulesLoading, isError: backupSchedulesError } = useQuery<ServerBackupSchedule[]>({
+    queryKey: ["/api/backup-schedules", detailsFor?.id, "server-summary"],
+    enabled: Boolean(detailsFor),
+    queryFn: async () => {
+      const response = await apiRequest("GET", `/api/backup-schedules?serverId=${encodeURIComponent(detailsFor!.id)}`);
+      if (!response.ok) throw new Error("Failed to load server backup schedules");
       return response.json();
     },
   });
@@ -294,6 +316,7 @@ export default function Servers() {
 
   const startCreate = () => {
     setEditing(null);
+    setAssetAutofilledSpecs(null);
     setSelectedApplicationIds([]);
     setOwnerSearch("");
     setForm({ ...emptyForm, osPlatform: platforms[0]?.value ?? "" });
@@ -303,6 +326,7 @@ export default function Servers() {
 
   const startEdit = (record: ServerRecord) => {
     setEditing(record);
+    setAssetAutofilledSpecs(null);
     setSelectedApplicationIds([]);
     setOwnerSearch("");
     setForm({
@@ -371,9 +395,41 @@ export default function Servers() {
     ? { virtualMachines: topology.hostedVirtualMachines, criticalApplications: topology.criticalApplications }
     : { virtualMachines: [], criticalApplications: [] };
   const requiresOfflineReason = form.status !== "online" && (!editing || editing.status !== form.status);
+  const backupPolicyIssue = getServerBackupPolicyIssue(form, editing ?? undefined);
   const takingPhysicalHostOffline = Boolean(editing && form.status === "offline" && editing.status !== "offline" && form.ciType === "physical_host");
   const impactLoading = takingPhysicalHostOffline && (topologyLoading || topologyError || !topology?.server || topology.server.id !== editing?.id);
   const hasOfflineDependents = blastRadius.virtualMachines.length > 0 || blastRadius.criticalApplications.length > 0;
+  const changeCiType = (value: string) => {
+    const ciType = value === "not_set" ? null : value;
+    const linkedAsset = relatedOptions?.assets.find(asset => asset.id === form.linkedAssetId);
+    const assetSpecs = formatLinkedPhysicalHostSpecs(ciType, linkedAsset);
+    setForm(current => ({
+      ...current,
+      ciType,
+      parentServerId: value === "virtual_machine" ? current.parentServerId : null,
+      cpuRamSpecs: assetSpecs ?? (
+        ciType !== "physical_host" && assetAutofilledSpecs && current.cpuRamSpecs === assetAutofilledSpecs
+          ? ""
+          : current.cpuRamSpecs
+      ),
+    }));
+    setAssetAutofilledSpecs(assetSpecs);
+  };
+  const changeLinkedAsset = (value: string) => {
+    const linkedAssetId = value === "none" ? null : value;
+    const linkedAsset = relatedOptions?.assets.find(asset => asset.id === linkedAssetId);
+    const assetSpecs = formatLinkedPhysicalHostSpecs(form.ciType, linkedAsset);
+    setForm(current => ({
+      ...current,
+      linkedAssetId,
+      cpuRamSpecs: assetSpecs ?? (
+        assetAutofilledSpecs && current.cpuRamSpecs === assetAutofilledSpecs
+          ? ""
+          : current.cpuRamSpecs
+      ),
+    }));
+    setAssetAutofilledSpecs(assetSpecs);
+  };
 
   return (
     <div className="space-y-6 p-4 md:p-6">
@@ -473,7 +529,7 @@ export default function Servers() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2"><Label htmlFor="server-hostname">{t("Hostname")}</Label><Input id="server-hostname" required maxLength={255} value={form.hostname} onChange={event => setForm(current => ({ ...current, hostname: event.target.value }))} /></div>
                 <div className="space-y-2"><Label htmlFor="server-ip">{t("IP Address")}</Label><Input id="server-ip" maxLength={100} value={form.ipAddress ?? ""} onChange={event => setForm(current => ({ ...current, ipAddress: event.target.value }))} /></div>
-                <div className="space-y-2"><Label>{t("Infrastructure type")}</Label><Select value={form.ciType ?? "not_set"} onValueChange={value => setForm(current => ({ ...current, ciType: value === "not_set" ? null : value, parentServerId: value === "virtual_machine" ? current.parentServerId : null }))}><SelectTrigger><SelectValue placeholder={t("Select infrastructure type")} /></SelectTrigger><SelectContent><SelectItem value="not_set">{t("Not specified")}</SelectItem>{currentCiType.filter(option => option.isActive || option.value === editing?.ciType).map(option => <SelectItem key={option.id} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent></Select></div>
+                <div className="space-y-2"><Label>{t("Infrastructure type")}</Label><Select value={form.ciType ?? "not_set"} onValueChange={changeCiType}><SelectTrigger aria-label={t("Infrastructure type")}><SelectValue placeholder={t("Select infrastructure type")} /></SelectTrigger><SelectContent><SelectItem value="not_set">{t("Not specified")}</SelectItem>{currentCiType.filter(option => option.isActive || option.value === editing?.ciType).map(option => <SelectItem key={option.id} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent></Select></div>
                 <div className="space-y-2"><Label>{t("OS Platform")}</Label><Select value={form.osPlatform} onValueChange={value => setForm(current => ({ ...current, osPlatform: value }))}><SelectTrigger><SelectValue placeholder={t("Select platform")} /></SelectTrigger><SelectContent>{platforms.map(option => <SelectItem key={option.id} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent></Select></div>
                 <div className="space-y-2"><Label>{t("Environment")}</Label><Select value={form.environment} onValueChange={value => setForm(current => ({ ...current, environment: value as ServerFormData["environment"] }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="production">{t("Production")}</SelectItem><SelectItem value="staging">{t("Staging")}</SelectItem><SelectItem value="development">{t("Development")}</SelectItem></SelectContent></Select></div>
                 <div className="space-y-2"><Label>{t("Server Purpose")}</Label><SearchableCombobox
@@ -486,7 +542,7 @@ export default function Servers() {
                   disabled={purposeOptionsLoading || purposeOptionsError}
                   options={[{ value: "", label: t("Unspecified") }, ...purposeOptions]}
                 />{purposeOptionsLoading && <p className="text-xs text-muted-foreground">{t("Loading server purposes…")}</p>}{purposeOptionsError && <p role="alert" className="text-xs text-destructive">{t("Server purposes could not be loaded. Try again before changing this value.")}</p>}</div>
-                <div className="space-y-2"><Label htmlFor="server-specs">{t("CPU / RAM Specs")}</Label><Input id="server-specs" maxLength={1000} value={form.cpuRamSpecs ?? ""} onChange={event => setForm(current => ({ ...current, cpuRamSpecs: event.target.value }))} /></div>
+                <div className="space-y-2"><Label htmlFor="server-specs">{t("CPU / RAM Specs")}</Label><Input id="server-specs" maxLength={1000} value={form.cpuRamSpecs ?? ""} onChange={event => { setAssetAutofilledSpecs(null); setForm(current => ({ ...current, cpuRamSpecs: event.target.value })); }} /></div>
                 <div className="space-y-2"><Label htmlFor="server-location">{t("Location")}</Label><Input id="server-location" maxLength={255} value={form.location ?? ""} onChange={event => setForm(current => ({ ...current, location: event.target.value }))} /></div>
                 <div className="space-y-2"><Label>{t("Status")}</Label><Select value={form.status} onValueChange={value => { setImpactAcknowledged(false); setForm(current => ({ ...current, status: value as ServerFormData["status"] })); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="online">{t("Online")}</SelectItem><SelectItem value="maintenance">{t("Maintenance")}</SelectItem><SelectItem value="offline">{t("Offline")}</SelectItem><SelectItem value="degraded">{t("Degraded")}</SelectItem></SelectContent></Select></div>
               </div>
@@ -561,7 +617,7 @@ export default function Servers() {
               <div className="grid gap-4 sm:grid-cols-2">
                 {form.ciType === "virtual_machine" && <div className="space-y-2"><Label>{t("Parent Physical Host")}</Label><Select value={form.parentServerId ?? "none"} onValueChange={value => setForm(current => ({ ...current, parentServerId: value === "none" ? null : value }))}><SelectTrigger><SelectValue placeholder={t("Select a physical host")} /></SelectTrigger><SelectContent><SelectItem value="none">{t("No parent host")}</SelectItem>{(relatedOptions?.physicalHosts ?? []).filter(host => host.id !== editing?.id).map(host => <SelectItem key={host.id} value={host.id}>{host.hostname}</SelectItem>)}</SelectContent></Select></div>}
                 {(form.ciType === "virtual_machine" || form.ciType === "cloud_instance") && <div className="space-y-2"><Label htmlFor="server-hypervisor">{t("Hypervisor platform")}</Label><Input id="server-hypervisor" maxLength={120} placeholder={t("Hyper-V or VMware ESXi")} value={form.hypervisorPlatform ?? ""} onChange={event => setForm(current => ({ ...current, hypervisorPlatform: event.target.value }))} /></div>}
-                <div className="space-y-2 sm:col-span-2"><Label>{t("Linked hardware asset")}</Label><Select value={form.linkedAssetId ?? "none"} onValueChange={value => setForm(current => ({ ...current, linkedAssetId: value === "none" ? null : value }))}><SelectTrigger><SelectValue placeholder={t("Optional asset link")} /></SelectTrigger><SelectContent><SelectItem value="none">{t("No linked asset")}</SelectItem>{(relatedOptions?.assets ?? []).map(asset => <SelectItem key={asset.id} value={asset.id}>{asset.assetTag || asset.name} · {asset.serialNumber || t("No serial number")}</SelectItem>)}</SelectContent></Select></div>
+                <div className="space-y-2 sm:col-span-2"><Label>{t("Linked hardware asset")}</Label><Select value={form.linkedAssetId ?? "none"} onValueChange={changeLinkedAsset}><SelectTrigger aria-label={t("Linked hardware asset")}><SelectValue placeholder={t("Optional asset link")} /></SelectTrigger><SelectContent><SelectItem value="none">{t("No linked asset")}</SelectItem>{(relatedOptions?.assets ?? []).map(asset => <SelectItem key={asset.id} value={asset.id}>{asset.assetTag || asset.name} · {asset.serialNumber || t("No serial number")}</SelectItem>)}</SelectContent></Select></div>
               </div>
               {form.linkedAssetId && relatedOptions?.assets.find(asset => asset.id === form.linkedAssetId) && (() => {
                 const asset = relatedOptions.assets.find(item => item.id === form.linkedAssetId)!;
@@ -578,11 +634,13 @@ export default function Servers() {
                 <div className="space-y-2"><Label>{t("Backup required")}</Label><Select value={form.backupRequired === null ? "not_recorded" : form.backupRequired ? "yes" : "no"} onValueChange={value => setForm(current => ({ ...current, backupRequired: value === "not_recorded" ? null : value === "yes" }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="not_recorded">{t("Not recorded")}</SelectItem><SelectItem value="yes">{t("Yes")}</SelectItem><SelectItem value="no">{t("No")}</SelectItem></SelectContent></Select></div>
                 {form.backupRequired === false && <div className="space-y-2"><Label htmlFor="server-backup-reason">{t("Reason backups are not required")}</Label><Input id="server-backup-reason" required maxLength={2000} value={form.backupRequiredReason ?? ""} onChange={event => setForm(current => ({ ...current, backupRequiredReason: event.target.value }))} /></div>}
                 <div className="space-y-2"><Label>{t("Backup method")}</Label><Select value={form.backupMethod ?? "not_recorded"} onValueChange={value => setForm(current => ({ ...current, backupMethod: value === "not_recorded" ? null : value }))}><SelectTrigger><SelectValue placeholder={t("Select backup method")} /></SelectTrigger><SelectContent><SelectItem value="not_recorded">{t("Not recorded")}</SelectItem>{currentBackupMethodOptions.filter(option => option.isActive || option.value === form.backupMethod).map(option => <SelectItem key={option.id} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent></Select></div>
-                <div className="space-y-2"><Label htmlFor="server-backup-schedule">{t("Backup schedule / RPO")}</Label><Input id="server-backup-schedule" maxLength={500} value={form.backupScheduleRpo ?? ""} onChange={event => setForm(current => ({ ...current, backupScheduleRpo: event.target.value }))} /></div>
+                <div className="space-y-2"><Label htmlFor="server-backup-schedule">{t("Backup schedule / Recovery Point Objective (RPO)")}</Label><Input id="server-backup-schedule" maxLength={500} value={form.backupScheduleRpo ?? ""} onChange={event => setForm(current => ({ ...current, backupScheduleRpo: event.target.value }))} /></div>
                 <div className="space-y-2"><Label htmlFor="server-storage-target">{t("Storage location / target")}</Label><Input id="server-storage-target" maxLength={500} placeholder={t("Veeam NAS, cloud/off-site, local")} value={form.storageLocationTarget ?? ""} onChange={event => setForm(current => ({ ...current, storageLocationTarget: event.target.value }))} /></div>
                 <div className="space-y-2"><Label htmlFor="server-retention">{t("Retention")}</Label><Input id="server-retention" maxLength={500} value={form.backupRetention ?? ""} onChange={event => setForm(current => ({ ...current, backupRetention: event.target.value }))} /></div>
                 <div className="space-y-2 sm:col-span-2"><Label htmlFor="server-last-backup">{t("Last backup note")}</Label><textarea id="server-last-backup" maxLength={2000} rows={2} className="flex min-h-16 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={form.lastBackupNote ?? ""} onChange={event => setForm(current => ({ ...current, lastBackupNote: event.target.value }))} /></div>
               </div>
+              <p className="text-xs text-muted-foreground">{t("Production or critical servers need an explicit backup decision and a method when backups are required.")}</p>
+              {backupPolicyIssue && <p role="alert" className="text-xs text-destructive">{t(backupPolicyIssue)}</p>}
             </section>
 
             <section className="space-y-3">
@@ -603,8 +661,9 @@ export default function Servers() {
               <h3 className="border-b pb-2 text-sm font-semibold">{t("Criticality and recovery objectives")}</h3>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2"><Label>{t("Criticality")}</Label><Select value={form.criticalityRating ?? "not_set"} onValueChange={value => setForm(current => ({ ...current, criticalityRating: value === "not_set" ? null : value }))}><SelectTrigger><SelectValue placeholder={t("Not assessed")} /></SelectTrigger><SelectContent><SelectItem value="not_set">{t("Not assessed")}</SelectItem>{currentCriticalityOptions.filter(option => option.isActive || option.value === form.criticalityRating).map(option => <SelectItem key={option.id} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent></Select></div>
-                <div className="space-y-2"><Label htmlFor="server-rto">{t("RTO")}</Label><Input id="server-rto" maxLength={120} placeholder={t("Example: 4 hours")} value={form.rto ?? ""} onChange={event => setForm(current => ({ ...current, rto: event.target.value }))} /></div>
-                <div className="space-y-2"><Label htmlFor="server-rpo">{t("RPO")}</Label><Input id="server-rpo" maxLength={120} placeholder={t("Example: 1 hour")} value={form.rpo ?? ""} onChange={event => setForm(current => ({ ...current, rpo: event.target.value }))} /></div>
+                <div className="space-y-2"><Label htmlFor="server-rto">{t("Recovery Time Objective (RTO)")}</Label><p className="text-xs text-muted-foreground">{t("Maximum acceptable time to restore the server after an outage.")}</p><Input id="server-rto" maxLength={120} placeholder={t("Example: 4 hours")} value={form.rto ?? ""} onChange={event => setForm(current => ({ ...current, rto: event.target.value }))} /></div>
+                <div className="space-y-2"><Label htmlFor="server-rpo">{t("Recovery Point Objective (RPO)")}</Label><p className="text-xs text-muted-foreground">{t("Maximum acceptable data loss measured in time after an outage.")}</p><Input id="server-rpo" maxLength={120} placeholder={t("Example: 1 hour")} value={form.rpo ?? ""} onChange={event => setForm(current => ({ ...current, rpo: event.target.value }))} /></div>
+                <p className="text-xs text-muted-foreground sm:col-span-2">{t("Recovery objectives are optional; record them when they are formally defined.")}</p>
                 <div className="space-y-2 sm:col-span-2"><Label htmlFor="server-criticality-rationale">{t("Criticality rationale")}</Label><textarea id="server-criticality-rationale" maxLength={4000} rows={3} className="flex min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={form.criticalityRationale ?? ""} onChange={event => setForm(current => ({ ...current, criticalityRationale: event.target.value }))} /></div>
               </div>
             </section>
@@ -635,7 +694,7 @@ export default function Servers() {
                 </div>
               </ScrollArea>
             </section>
-            <div className="flex justify-end gap-2 border-t pt-4"><Button type="button" variant="outline" onClick={() => setFormOpen(false)}>{t("Cancel")}</Button><Button type="submit" disabled={saveMutation.isPending || !form.hostname.trim() || !form.osPlatform || (requiresOfflineReason && (!form.offlineReasonCategory || !form.offlineReasonNotes?.trim())) || (form.backupRequired === false && !form.backupRequiredReason?.trim()) || Boolean(editing && (hostedApplicationsLoading || hostedApplicationsError || !hostedApplications || topologyLoading || topologyError || !topology)) || (takingPhysicalHostOffline && (impactLoading || (hasOfflineDependents && !impactAcknowledged)))}>{saveMutation.isPending ? t("Saving…") : editing ? t("Save Changes") : t("Create Server")}</Button></div>
+            <div className="flex justify-end gap-2 border-t pt-4"><Button type="button" variant="outline" onClick={() => setFormOpen(false)}>{t("Cancel")}</Button><Button type="submit" disabled={saveMutation.isPending || !form.hostname.trim() || !form.osPlatform || (requiresOfflineReason && (!form.offlineReasonCategory || !form.offlineReasonNotes?.trim())) || Boolean(backupPolicyIssue) || Boolean(editing && (hostedApplicationsLoading || hostedApplicationsError || !hostedApplications || topologyLoading || topologyError || !topology)) || (takingPhysicalHostOffline && (impactLoading || (hasOfflineDependents && !impactAcknowledged)))}>{saveMutation.isPending ? t("Saving…") : editing ? t("Save Changes") : t("Create Server")}</Button></div>
           </form>
         </DialogContent>
       </Dialog>
@@ -670,14 +729,45 @@ export default function Servers() {
                 <p>{t("Backup required")}: {topology.server.backupRequired === null ? t("Not recorded") : topology.server.backupRequired ? t("Yes") : t("No")}</p>
                 {topology.server.backupRequired === false && <p className="text-sm text-muted-foreground">{topology.server.backupRequiredReason}</p>}
                 <p className="mt-1 text-sm">{t("Backup method")}: {topology.server.backupMethod ? t(labelize(topology.server.backupMethod)) : "—"}</p>
-                <p className="text-sm">{t("Backup schedule / RPO")}: {topology.server.backupScheduleRpo || "—"}</p>
+                <p className="text-sm">{t("Backup schedule / Recovery Point Objective (RPO)")}: {topology.server.backupScheduleRpo || "—"}</p>
                 <p className="text-sm">{t("Storage location / target")}: {topology.server.storageLocationTarget || "—"}</p>
                 <p className="text-sm">{t("Retention")}: {topology.server.backupRetention || "—"}</p>
                 <p className="text-sm">{t("Last backup note")}: {topology.server.lastBackupNote || "—"}</p>
+                <div className="mt-4 border-t pt-3">
+                  <h4 className="font-medium">{t("Live backup and recovery status")}</h4>
+                  {backupSchedulesLoading && <p className="mt-1 text-sm text-muted-foreground">{t("Loading backup schedules…")}</p>}
+                  {backupSchedulesError && <p role="alert" className="mt-1 text-sm text-destructive">{t("Backup schedule status could not be loaded.")}</p>}
+                  {!backupSchedulesLoading && !backupSchedulesError && serverBackupSchedules.length === 0 && <p className="mt-1 text-sm text-muted-foreground">{t("No backup schedules are linked to this server.")}</p>}
+                  {!backupSchedulesLoading && !backupSchedulesError && serverBackupSchedules.length > 0 && <ul className="mt-2 space-y-2 text-sm">
+                    {serverBackupSchedules.map(schedule => <li key={schedule.id} className="rounded-md bg-muted/40 p-2">
+                      <p className="font-medium">{schedule.name} · {schedule.isActive ? t("Active") : t("Disabled")}</p>
+                      <p className="text-muted-foreground">{t("Latest backup")}: {schedule.latestJob
+                        ? `${t(labelize(schedule.latestJob.status))} · ${formatDateDisplay(schedule.latestJob.startedAt)}`
+                        : t("No job recorded")}</p>
+                      <p className="text-muted-foreground">{t("Latest restore test")}: {schedule.latestRestoreTest
+                        ? `${t(labelize(schedule.latestRestoreTest.outcome))} · ${formatDateDisplay(schedule.latestRestoreTest.testedAt)}`
+                        : t("Not tested")}</p>
+                    </li>)}
+                  </ul>}
+                  <div className="mt-3 flex flex-wrap items-center gap-3">
+                    <Button asChild variant="outline" size="sm">
+                      <a href={`/backup-schedules?${new URLSearchParams({ serverId: topology.server.id, tab: "schedules" })}`}>
+                        <DatabaseBackup className="me-2 h-4 w-4" />{t("Manage schedules and history")}
+                      </a>
+                    </Button>
+                    <a className="inline-flex items-center text-sm text-primary underline-offset-4 hover:underline" href={`/backup-schedules?${new URLSearchParams({ serverId: topology.server.id, tab: "jobs" })}`}>
+                      {t("View backup and restore history")}<ExternalLink className="ms-1 h-3.5 w-3.5" />
+                    </a>
+                  </div>
+                </div>
               </div>
               <div className="rounded-md border p-4"><h3 className="mb-2 font-semibold">{t("Criticality and recovery objectives")}</h3>
                 <p>{t("Criticality")}: {topology.server.criticalityRating ? t(labelize(topology.server.criticalityRating)) : t("Not assessed")}</p>
-                <p className="text-sm">{t("RTO")}: {topology.server.rto || "—"} · {t("RPO")}: {topology.server.rpo || "—"}</p>
+                <p className="mt-2 text-sm font-medium">{t("Recovery Time Objective (RTO)")}: {topology.server.rto || "—"}</p>
+                <p className="text-xs text-muted-foreground">{t("Maximum acceptable time to restore the server after an outage.")}</p>
+                <p className="mt-2 text-sm font-medium">{t("Recovery Point Objective (RPO)")}: {topology.server.rpo || "—"}</p>
+                <p className="text-xs text-muted-foreground">{t("Maximum acceptable data loss measured in time after an outage.")}</p>
+                <p className="mt-2 text-xs text-muted-foreground">{t("Recovery objectives are optional; record them when they are formally defined.")}</p>
                 <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">{topology.server.criticalityRationale || "—"}</p>
               </div>
             </section>

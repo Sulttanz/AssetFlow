@@ -167,7 +167,7 @@ describe.runIf(integrationEnabled)("Data Migration Center on disposable PostgreS
     ]).onConflictDoNothing();
     await importRows("servers", [
       { hostname: `${prefix}-purpose-standard`, osPlatform: "linux", environment: "production", purpose: "DATABASE" },
-      { hostname: `${prefix}-purpose-custom`, osPlatform: "linux", environment: "production", purpose: `${prefix}-export`, status: "degraded" },
+      { hostname: `${prefix}-purpose-custom`, osPlatform: "linux", environment: "production", purpose: `${prefix}-export`, status: "degraded", rto: "4 hours", rpo: "1 hour" },
       { hostname: `${prefix}-purpose-blank`, osPlatform: "linux", environment: "production" },
     ]);
     expect((await db.select().from(servers).where(eq(servers.hostname, `${prefix}-purpose-standard`)))[0].purpose).toBe("database");
@@ -181,7 +181,11 @@ describe.runIf(integrationEnabled)("Data Migration Center on disposable PostgreS
       const sheet = workbook.worksheets[0];
       const fields = dataMigrationModules.find(module => module.key === "servers")!.fields;
       const purposeColumn = fields.findIndex(field => field.key === "purpose") + 1;
+      const rtoColumn = fields.findIndex(field => field.key === "rto") + 1;
+      const rpoColumn = fields.findIndex(field => field.key === "rpo") + 1;
       expect(sheet.getRow(1).getCell(purposeColumn).value).toBe("Purpose");
+      expect(sheet.getRow(1).getCell(rtoColumn).value).toBe("Recovery Time Objective (RTO) / هدف زمن الاستعادة (RTO)");
+      expect(sheet.getRow(1).getCell(rpoColumn).value).toBe("Recovery Point Objective (RPO) / هدف نقطة الاستعادة (RPO)");
       const exportedRows: Record<string, unknown>[] = [];
       sheet.eachRow((row, index) => {
         if (index > 1 && ["standard", "custom", "blank"].some(suffix => row.getCell(1).value === `${prefix}-purpose-${suffix}`)) {
@@ -191,10 +195,15 @@ describe.runIf(integrationEnabled)("Data Migration Center on disposable PostgreS
       expect(exportedRows).toHaveLength(3);
       expect(exportedRows.find(row => row.hostname === `${prefix}-purpose-custom`)?.purpose).toBe(`${prefix}-export`);
       expect(exportedRows.find(row => row.hostname === `${prefix}-purpose-standard`)?.purpose).toBe("database");
+      expect(exportedRows.find(row => row.hostname === `${prefix}-purpose-custom`)).toMatchObject({
+        rto: "4 hours", rpo: "1 hour",
+      });
       await importRows("servers", exportedRows.map(row => ({ ...row, hostname: `${row.hostname}-${format}-copy` })));
       expect((await db.select().from(servers).where(eq(servers.hostname, `${prefix}-purpose-custom-${format}-copy`)))[0].purpose).toBe(`${prefix}-export`);
       expect((await db.select().from(servers).where(eq(servers.hostname, `${prefix}-purpose-custom-${format}-copy`)))[0].status).toBe("degraded");
       expect((await db.select().from(servers).where(eq(servers.hostname, `${prefix}-purpose-blank-${format}-copy`)))[0].purpose).toBeNull();
+      expect((await db.select().from(servers).where(eq(servers.hostname, `${prefix}-purpose-custom-${format}-copy`)))[0])
+        .toMatchObject({ rto: "4 hours", rpo: "1 hour" });
     }
   });
 

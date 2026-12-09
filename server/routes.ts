@@ -141,6 +141,7 @@ import {
   sendProfileEmailVerification,
 } from "./outbound-email";
 import { canonicalServerPurpose } from "@shared/server-purpose";
+import { getServerBackupPolicyIssue } from "@shared/server-compliance";
 import { getServerDistribution } from "./server-distribution";
 
 // Per-process total is included in structured logs for operational aggregation.
@@ -4884,7 +4885,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .from(servers).where(eq(servers.ciType, "physical_host")).orderBy(asc(servers.hostname)),
         db.select({
           id: assets.id, name: assets.name, assetTag: assets.assetTag, serialNumber: assets.serialNumber,
-          warrantyExpiry: assets.warrantyExpiry, status: assets.status,
+          warrantyExpiry: assets.warrantyExpiry, status: assets.status, processor: assets.processor, ram: assets.ram,
         }).from(assets).orderBy(asc(assets.name)),
       ]);
       res.json({ physicalHosts: hostOptions, assets: assetOptions });
@@ -5303,9 +5304,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (input.criticalityRating && !(await hasActiveDropdownValue("criticality", input.criticalityRating))) {
         return res.status(400).json({ message: "Select an active criticality from System Dropdowns" });
       }
-      if (input.backupRequired === false && !input.backupRequiredReason?.trim()) {
-        return res.status(400).json({ message: "Enter a reason when backups are not required" });
-      }
+      const backupPolicyIssue = getServerBackupPolicyIssue(input);
+      if (backupPolicyIssue) return res.status(400).json({ message: backupPolicyIssue });
       const row = await db.transaction(async tx => {
         await validateServerRelationships(tx, input);
         const [created] = await tx.insert(servers).values(input).returning();
@@ -5370,12 +5370,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const nextStatus = input.status ?? previous.status;
         const statusChanged = nextStatus !== previous.status;
         const patch = { ...input };
-        const backupRequired = patch.backupRequired === undefined ? previous.backupRequired : patch.backupRequired;
-        const backupRequiredReason = patch.backupRequiredReason === undefined
-          ? previous.backupRequiredReason : patch.backupRequiredReason;
-        if (backupRequired === false && !backupRequiredReason?.trim()) {
-          throw Object.assign(new Error("Enter a reason when backups are not required"), { status: 400 });
-        }
+        const backupPolicyIssue = getServerBackupPolicyIssue({ ...previous, ...patch }, previous);
+        if (backupPolicyIssue) throw Object.assign(new Error(backupPolicyIssue), { status: 400 });
         if (serverUnavailableStatuses.has(nextStatus)) {
           if (statusChanged && (!patch.offlineReasonCategory || !patch.offlineReasonNotes?.trim())) {
             throw Object.assign(new Error("Choose an offline reason category and enter detailed notes for this status"), { status: 400 });

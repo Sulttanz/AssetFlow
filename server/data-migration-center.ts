@@ -573,7 +573,7 @@ function buildNormalized(
       ?.find(option => normalizedKey(option) === normalizedKey(purpose)) : undefined;
     if (purpose && !configuredPurpose) errors.push(`Purpose "${purpose}" is not an active server_purpose dropdown value.`);
     normalized = {
-      ...optional(["hostname", "ipAddress", "osPlatform", "environment", "cpuRamSpecs", "location", "status"]),
+      ...optional(["hostname", "ipAddress", "osPlatform", "environment", "cpuRamSpecs", "location", "status", "rto", "rpo"]),
       purpose: configuredPurpose ?? null,
       status: value("status") ?? "online",
     };

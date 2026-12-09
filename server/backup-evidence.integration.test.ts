@@ -19,9 +19,13 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
   const managerId = randomUUID();
   const auditorId = randomUUID();
   const applicationId = randomUUID();
+  const serverId = randomUUID();
   const scheduleId = randomUUID();
+  const serverScheduleId = randomUUID();
   const runId = randomUUID();
+  const serverRunId = randomUUID();
   const restoreTestId = randomUUID();
+  const serverRestoreTestId = randomUUID();
   const createdRoleIds: string[] = [];
   const storedObjects = new Map<string, Buffer>();
   const evidenceStore: BackupEvidenceStore = {
@@ -88,16 +92,28 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
     await db.insert(s.cmdbApplications).values({
       id: applicationId, name: `Backup evidence app ${applicationId}`, category: "Business", hostingType: "saas",
     });
-    await db.insert(s.backupSchedules).values({
-      id: scheduleId, name: `Backup evidence schedule ${scheduleId}`, applicationId,
-      backupType: "full", frequency: "daily", retentionDays: 30, destination: "Test vault",
+    await db.insert(s.servers).values({
+      id: serverId, hostname: `Backup evidence server ${serverId}`, osPlatform: "linux",
+      environment: "production", status: "online",
     });
-    await db.insert(s.backupJobRuns).values({
-      id: runId, scheduleId, status: "success", startedAt: new Date(), notes: "Integration backup evidence",
-    });
-    await db.insert(s.backupRestoreTests).values({
-      id: restoreTestId, scheduleId, outcome: "passed", notes: "Integration restore evidence",
-    });
+    await db.insert(s.backupSchedules).values([
+      {
+        id: scheduleId, name: `Backup evidence schedule ${scheduleId}`, applicationId,
+        backupType: "full", frequency: "daily", retentionDays: 30, destination: "Test vault",
+      },
+      {
+        id: serverScheduleId, name: `Server backup schedule ${serverScheduleId}`, serverId,
+        backupType: "incremental", frequency: "daily", retentionDays: 30, destination: "Server vault",
+      },
+    ]);
+    await db.insert(s.backupJobRuns).values([
+      { id: runId, scheduleId, status: "success", startedAt: new Date(), notes: "Integration backup evidence" },
+      { id: serverRunId, scheduleId: serverScheduleId, status: "partial", startedAt: new Date(), notes: "Server backup status" },
+    ]);
+    await db.insert(s.backupRestoreTests).values([
+      { id: restoreTestId, scheduleId, outcome: "passed", notes: "Integration restore evidence" },
+      { id: serverRestoreTestId, scheduleId: serverScheduleId, outcome: "failed", notes: "Server restore status" },
+    ]);
   }, 60000);
 
   afterAll(async () => {
@@ -108,9 +124,10 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
         s.backupEvidenceAttachments.jobRunId, [runId],
       ));
       await db.delete(s.backupEvidenceAttachments).where(eq(s.backupEvidenceAttachments.restoreTestId, restoreTestId));
-      await db.delete(s.backupJobRuns).where(eq(s.backupJobRuns.id, runId));
-      await db.delete(s.backupRestoreTests).where(eq(s.backupRestoreTests.id, restoreTestId));
-      await db.delete(s.backupSchedules).where(eq(s.backupSchedules.id, scheduleId));
+      await db.delete(s.backupJobRuns).where(inArray(s.backupJobRuns.id, [runId, serverRunId]));
+      await db.delete(s.backupRestoreTests).where(inArray(s.backupRestoreTests.id, [restoreTestId, serverRestoreTestId]));
+      await db.delete(s.backupSchedules).where(inArray(s.backupSchedules.id, [scheduleId, serverScheduleId]));
+      await db.delete(s.servers).where(eq(s.servers.id, serverId));
       await db.delete(s.cmdbApplications).where(eq(s.cmdbApplications.id, applicationId));
       await db.delete(s.userRoles).where(inArray(s.userRoles.userId, [managerId, auditorId]));
       await db.delete(s.users).where(inArray(s.users.id, [managerId, auditorId]));
@@ -119,6 +136,21 @@ describe.runIf(enabled)("Backup evidence attachments over HTTP", () => {
       if (server?.listening) await new Promise<void>(resolve => server!.close(() => resolve()));
       await pool.end();
     }
+  });
+
+  it("returns current server backup and restore status for a server-specific link", async () => {
+    const response = await request(`/api/backup-schedules?serverId=${serverId}`);
+    expect(response.status).toBe(200);
+    const schedules = await response.json();
+    expect(schedules).toHaveLength(1);
+    expect(schedules[0]).toMatchObject({
+      id: serverScheduleId,
+      serverId,
+      targetName: `Backup evidence server ${serverId}`,
+      latestJob: { id: serverRunId, status: "partial" },
+      latestRestoreTest: { id: serverRestoreTestId, outcome: "failed" },
+    });
+    expect((await request("/api/backup-schedules?serverId=invalid")).status).toBe(400);
   });
 
   it("keeps prior file versions and permits auditors to read but not upload", async () => {

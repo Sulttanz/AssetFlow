@@ -8,6 +8,7 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applicationServerLinks, assets, cmdbApplications, dropdownOptions, insertServerSchema, serverPortServices, serverStatusHistory, servers, users } from "@shared/schema";
 import { normalizeServerPurpose, STANDARD_SERVER_PURPOSES } from "@shared/server-purpose";
+import { getServerBackupPolicyIssue, requiresServerBackupPolicy, formatLinkedPhysicalHostSpecs } from "@shared/server-compliance";
 import { buildServerPurposeOptions } from "../client/src/lib/server-purpose-options";
 import { initializeTestSchema, testDatabaseUrlForSchema } from "./test-database";
 import { assertAdditiveMigration } from "./startup-migrations";
@@ -42,6 +43,30 @@ vi.mock("./auth", async importOriginal => {
 });
 
 describe("CMDB server purpose", () => {
+  it("requires only core backup policy for production and critical servers", () => {
+    expect(requiresServerBackupPolicy("production", null)).toBe(true);
+    expect(requiresServerBackupPolicy("staging", "P1")).toBe(true);
+    expect(requiresServerBackupPolicy("staging", "P2")).toBe(false);
+    expect(getServerBackupPolicyIssue({ environment: "production", criticalityRating: null })).toMatch(/Record whether backups are required/);
+    expect(getServerBackupPolicyIssue({
+      environment: "production", backupRequired: true, backupMethod: null,
+    })).toMatch(/Select a backup method/);
+    expect(getServerBackupPolicyIssue({
+      environment: "production", backupRequired: false, backupRequiredReason: "Immutable workload",
+    })).toBeNull();
+    expect(getServerBackupPolicyIssue({ environment: "development", backupRequired: null })).toBeNull();
+  });
+
+  it("preserves unchanged legacy backup gaps and autofills specs only for physical hosts", () => {
+    const legacyProduction = { environment: "production", criticalityRating: null, backupRequired: null };
+    expect(getServerBackupPolicyIssue({ ...legacyProduction, backupRequiredReason: "" }, legacyProduction)).toBeNull();
+    expect(getServerBackupPolicyIssue({ ...legacyProduction, environment: "staging" }, legacyProduction)).toBeNull();
+    expect(formatLinkedPhysicalHostSpecs("physical_host", { processor: "Xeon", ram: "64 GB" }))
+      .toBe("CPU: Xeon · RAM: 64 GB");
+    expect(formatLinkedPhysicalHostSpecs("virtual_machine", { processor: "Xeon", ram: "64 GB" })).toBeNull();
+    expect(formatLinkedPhysicalHostSpecs("physical_host", { processor: null, ram: null })).toBeNull();
+  });
+
   it("validates an optional bounded purpose while accepting legacy null values", () => {
     const base = { hostname: "purpose-test", osPlatform: "linux", environment: "production", status: "online" };
     expect(insertServerSchema.safeParse({ ...base, purpose: null }).success).toBe(true);
@@ -158,7 +183,7 @@ describe.runIf(integrationEnabled)("server purpose API with disposable PostgreSQ
 
     const created = await request("/api/servers", "POST", {
       hostname: `${prefix}-broker`, osPlatform: "linux", environment: "production", status: "online",
-      purpose: "message-broker", applicationIds: [application.id],
+      purpose: "message-broker", applicationIds: [application.id], backupRequired: true, backupMethod: "agent_image",
     });
     expect(created.response.status, JSON.stringify(created.data)).toBe(201);
     expect(created.data.purpose).toBe("message-broker");
@@ -268,6 +293,7 @@ describe.runIf(integrationEnabled)("server purpose API with disposable PostgreSQ
     const guest = await request("/api/servers", "POST", {
       hostname: `${prefix}-vm`, osPlatform: "linux", environment: "production", status: "online",
       ciType: "virtual_machine", parentServerId: host.data.id, hypervisorPlatform: "VMware ESXi",
+      backupRequired: true, backupMethod: "agent_image",
       applicationIds: [criticalApplication.id],
       portServices: [{
         port: 443, protocol: "tcp", direction: "inbound", serviceApplication: "Finance API",
@@ -339,6 +365,28 @@ describe.runIf(integrationEnabled)("server purpose API with disposable PostgreSQ
     const filtered = await request("/api/servers?criticalOnly=true");
     expect(filtered.data.data.map((item: any) => item.id)).toContain(host.data.id);
   }, 30_000);
+
+  it("requires production backup decisions on create but preserves untouched legacy servers", async () => {
+    const missingDecision = await request("/api/servers", "POST", {
+      hostname: `${prefix}-missing-decision`, osPlatform: "linux", environment: "production", status: "online",
+    });
+    expect(missingDecision.response.status).toBe(400);
+    expect(missingDecision.data.message).toMatch(/Record whether backups are required/);
+
+    const missingMethod = await request("/api/servers", "POST", {
+      hostname: `${prefix}-missing-method`, osPlatform: "linux", environment: "production", status: "online",
+      backupRequired: true,
+    });
+    expect(missingMethod.response.status).toBe(400);
+    expect(missingMethod.data.message).toMatch(/Select a backup method/);
+
+    const [legacy] = await db.insert(servers).values({
+      hostname: `${prefix}-legacy-policy`, osPlatform: "linux", environment: "production", status: "online",
+    }).returning();
+    const unrelatedEdit = await request(`/api/servers/${legacy.id}`, "PUT", { location: "Riyadh" });
+    expect(unrelatedEdit.response.status, JSON.stringify(unrelatedEdit.data)).toBe(200);
+    expect(unrelatedEdit.data.backupRequired).toBeNull();
+  });
 
   it("keeps server creation restricted by the existing permission check", async () => {
     const forbidden = await request("/api/servers", "POST", {

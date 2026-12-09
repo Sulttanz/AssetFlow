@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useUrlFilter } from "@/hooks/use-url-filter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Archive, CheckCircle2, CircleAlert, Clock3, DatabaseBackup, LoaderCircle, Pencil, Plus, RotateCcw } from "lucide-react";
 import Header from "@/components/layout/header";
@@ -15,6 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
+import { useLanguage } from "@/hooks/use-language";
 import { formatDateDisplay, formatDateTime } from "@/lib/date-utils";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { getPersonaRoleKeys } from "@shared/personas";
@@ -48,9 +50,11 @@ const noSelection = "__none__";
 export default function BackupSchedulesPage() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const { t } = useLanguage();
   const roles = getPersonaRoleKeys(user?.roles?.map(role => role.name) ?? []);
   const canManage = !!user?.permissions?.includes("asset_update") || !!user?.permissions?.includes("system_admin") || roles.some(role => ["it_agent", "it_manager"].includes(role));
-  const [activeTab, setActiveTab] = useState("schedules");
+  const [activeTab, setActiveTab] = useUrlFilter<string>("tab", "schedules", ["schedules", "jobs", "restore"]);
+  const [serverFilter, setServerFilter] = useUrlFilter("serverId", "");
   const [search, setSearch] = useState("");
   const [dialog, setDialog] = useState<{ type: DialogType; id?: string } | null>(null);
   const [form, setForm] = useState<Form>({});
@@ -61,12 +65,23 @@ export default function BackupSchedulesPage() {
   const { data: options = { servers: [], applications: [], owners: [] } } = useQuery<Options>({ queryKey: ["/api/backup-schedules/options"], enabled: canManage });
 
   const today = new Date();
-  const overdueSchedules = schedules.filter(schedule => schedule.isActive && schedule.nextDueAt && new Date(schedule.nextDueAt) < today).length;
-  const failedRuns = runs.filter(run => run.status === "failed" || run.status === "partial").length;
-  const failedRestoreTests = tests.filter(test => test.outcome !== "passed").length;
-  const filteredSchedules = useMemo(() => schedules.filter(schedule => JSON.stringify(schedule).toLowerCase().includes(search.toLowerCase())), [schedules, search]);
-  const filteredRuns = useMemo(() => runs.filter(run => JSON.stringify(run).toLowerCase().includes(search.toLowerCase())), [runs, search]);
-  const filteredTests = useMemo(() => tests.filter(test => JSON.stringify(test).toLowerCase().includes(search.toLowerCase())), [tests, search]);
+  const scopedSchedules = useMemo(() => schedules.filter(schedule => !serverFilter || schedule.serverId === serverFilter), [schedules, serverFilter]);
+  const serverScheduleIds = useMemo(() => new Set(scopedSchedules.map(schedule => schedule.id)), [scopedSchedules]);
+  const filteredSchedules = useMemo(() => scopedSchedules.filter(schedule =>
+    JSON.stringify(schedule).toLowerCase().includes(search.toLowerCase()),
+  ), [scopedSchedules, search]);
+  const scopedRuns = useMemo(() => runs.filter(run => !serverFilter || serverScheduleIds.has(run.scheduleId)), [runs, serverFilter, serverScheduleIds]);
+  const scopedTests = useMemo(() => tests.filter(test => !serverFilter || serverScheduleIds.has(test.scheduleId)), [tests, serverFilter, serverScheduleIds]);
+  const filteredRuns = useMemo(() => scopedRuns.filter(run =>
+    JSON.stringify(run).toLowerCase().includes(search.toLowerCase()),
+  ), [scopedRuns, search]);
+  const filteredTests = useMemo(() => scopedTests.filter(test =>
+    JSON.stringify(test).toLowerCase().includes(search.toLowerCase()),
+  ), [scopedTests, search]);
+  const overdueSchedules = scopedSchedules.filter(schedule => schedule.isActive && schedule.nextDueAt && new Date(schedule.nextDueAt) < today).length;
+  const failedRuns = scopedRuns.filter(run => run.status === "failed" || run.status === "partial").length;
+  const failedRestoreTests = scopedTests.filter(test => test.outcome !== "passed").length;
+  const selectedServerName = scopedSchedules.find(schedule => schedule.serverId === serverFilter)?.targetName;
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -211,9 +226,13 @@ export default function BackupSchedulesPage() {
         {canManage && activeTab === "schedules" && <Button onClick={() => openSchedule()}><Plus className="mr-2 h-4 w-4" />Add schedule</Button>}
       </div>
       {!canManage && <div className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-100">Read-only auditor view. Backup records can be added or changed by IT staff and managers.</div>}
+      {serverFilter && <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2 text-sm">
+        <p>{t("Server backup schedules")}: <strong>{selectedServerName || serverFilter}</strong></p>
+        <Button type="button" variant="outline" size="sm" onClick={() => setServerFilter("")}>{t("Clear server filter")}</Button>
+      </div>}
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <Metric icon={<Archive className="h-4 w-4" />} label="Active schedules" value={schedules.filter(schedule => schedule.isActive).length} />
+        <Metric icon={<Archive className="h-4 w-4" />} label="Active schedules" value={scopedSchedules.filter(schedule => schedule.isActive).length} />
         <Metric icon={<CircleAlert className="h-4 w-4" />} label="Schedules overdue" value={overdueSchedules} tone={overdueSchedules ? "red" : "green"} />
         <Metric icon={<RotateCcw className="h-4 w-4" />} label="Restore tests failed / partial" value={failedRestoreTests} tone={failedRestoreTests ? "amber" : "green"} />
       </div>
@@ -225,9 +244,9 @@ export default function BackupSchedulesPage() {
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
-          <TabsTrigger value="schedules">Schedules ({schedules.length})</TabsTrigger>
-          <TabsTrigger value="jobs">Job history ({runs.length})</TabsTrigger>
-          <TabsTrigger value="restore">Restore tests ({tests.length})</TabsTrigger>
+          <TabsTrigger value="schedules">Schedules ({filteredSchedules.length})</TabsTrigger>
+          <TabsTrigger value="jobs">Job history ({filteredRuns.length})</TabsTrigger>
+          <TabsTrigger value="restore">Restore tests ({filteredTests.length})</TabsTrigger>
         </TabsList>
         <TabsContent value="schedules"><RegisterTable loading={loading} empty={!filteredSchedules.length} emptyText="No backup schedules have been registered.">
           <Table><TableHeader><TableRow><TableHead>Schedule / Target</TableHead><TableHead>Type & frequency</TableHead><TableHead>Retention</TableHead><TableHead>Next due</TableHead><TableHead>Last backup</TableHead><TableHead>Restore test</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>
@@ -254,8 +273,8 @@ export default function BackupSchedulesPage() {
         </RegisterTable></TabsContent>
 
         <TabsContent value="restore"><RegisterTable loading={loading} empty={!filteredTests.length} emptyText="No restore verification tests have been recorded.">
-          <Table><TableHeader><TableRow><TableHead>Schedule / Target</TableHead><TableHead>Outcome</TableHead><TableHead>Tested</TableHead><TableHead>Measured RTO / RPO</TableHead><TableHead>Recovery point</TableHead><TableHead>Evidence / Notes</TableHead></TableRow></TableHeader><TableBody>
-            {filteredTests.map(test => <TableRow key={test.id}><TableCell><div className="font-medium">{test.scheduleName}</div><div className="text-xs text-muted-foreground">{test.targetName}</div></TableCell><TableCell><Badge variant={test.outcome === "passed" ? "secondary" : "destructive"}>{labelize(test.outcome)}</Badge></TableCell><TableCell className="whitespace-nowrap">{formatDateTime(test.testedAt)}</TableCell><TableCell>RTO: {test.measuredRtoMinutes == null ? "—" : `${test.measuredRtoMinutes} min`}<div className="text-xs text-muted-foreground">RPO: {test.measuredRpoMinutes == null ? "—" : `${test.measuredRpoMinutes} min`}</div></TableCell><TableCell className="max-w-40 truncate" title={test.recoveryPoint ?? ""}>{test.recoveryPoint || "—"}</TableCell><TableCell className="min-w-52 max-w-64"><div className="truncate text-xs text-muted-foreground" title={test.evidenceReference ?? ""}>{test.evidenceReference || "No evidence reference"}</div><EvidenceFiles kind="restore-tests" recordId={test.id} attachments={test.evidence ?? []} canManage={canManage} busy={evidenceMutation.isPending && evidenceMutation.variables?.recordId === test.id} verificationBusyAttachmentId={verifyEvidenceMutation.variables?.recordId === test.id ? verifyEvidenceMutation.variables.attachmentId : null} onUpload={uploadEvidence} onVerify={verifyTrustedOriginal} /><div className="mt-1 truncate text-xs text-muted-foreground" title={test.notes}>{test.notes}</div></TableCell></TableRow>)}
+          <Table><TableHeader><TableRow><TableHead>Schedule / Target</TableHead><TableHead>Outcome</TableHead><TableHead>Tested</TableHead><TableHead>{t("Measured Recovery Time Objective (RTO) / Recovery Point Objective (RPO)")}</TableHead><TableHead>Recovery point</TableHead><TableHead>Evidence / Notes</TableHead></TableRow></TableHeader><TableBody>
+            {filteredTests.map(test => <TableRow key={test.id}><TableCell><div className="font-medium">{test.scheduleName}</div><div className="text-xs text-muted-foreground">{test.targetName}</div></TableCell><TableCell><Badge variant={test.outcome === "passed" ? "secondary" : "destructive"}>{labelize(test.outcome)}</Badge></TableCell><TableCell className="whitespace-nowrap">{formatDateTime(test.testedAt)}</TableCell><TableCell><div>{t("Recovery Time Objective (RTO)")}: {test.measuredRtoMinutes == null ? "—" : `${test.measuredRtoMinutes} min`}</div><div className="text-xs text-muted-foreground">{t("Recovery Point Objective (RPO)")}: {test.measuredRpoMinutes == null ? "—" : `${test.measuredRpoMinutes} min`}</div></TableCell><TableCell className="max-w-40 truncate" title={test.recoveryPoint ?? ""}>{test.recoveryPoint || "—"}</TableCell><TableCell className="min-w-52 max-w-64"><div className="truncate text-xs text-muted-foreground" title={test.evidenceReference ?? ""}>{test.evidenceReference || "No evidence reference"}</div><EvidenceFiles kind="restore-tests" recordId={test.id} attachments={test.evidence ?? []} canManage={canManage} busy={evidenceMutation.isPending && evidenceMutation.variables?.recordId === test.id} verificationBusyAttachmentId={verifyEvidenceMutation.variables?.recordId === test.id ? verifyEvidenceMutation.variables.attachmentId : null} onUpload={uploadEvidence} onVerify={verifyTrustedOriginal} /><div className="mt-1 truncate text-xs text-muted-foreground" title={test.notes}>{test.notes}</div></TableCell></TableRow>)}
           </TableBody></Table>
         </RegisterTable></TabsContent>
       </Tabs>
@@ -296,8 +315,8 @@ export default function BackupSchedulesPage() {
         {dialog?.type === "restore" && <div className="grid gap-4 sm:grid-cols-2">
           <SelectField label="Test outcome" value={value("outcome")} onChange={next => setField("outcome", next)} options={["passed", "failed", "partial"]} />
           <Field label="Tested at" name="testedAt" type="datetime-local" value={value("testedAt")} onChange={setField} required />
-          <Field label="Measured RTO (minutes)" name="measuredRtoMinutes" type="number" value={value("measuredRtoMinutes")} onChange={setField} />
-          <Field label="Measured RPO (minutes)" name="measuredRpoMinutes" type="number" value={value("measuredRpoMinutes")} onChange={setField} />
+          <div><Field label={t("Measured Recovery Time Objective (RTO) in minutes")} name="measuredRtoMinutes" type="number" value={value("measuredRtoMinutes")} onChange={setField} /><p className="mt-1 text-xs text-muted-foreground">{t("Maximum acceptable time to restore the server after an outage.")}</p></div>
+          <div><Field label={t("Measured Recovery Point Objective (RPO) in minutes")} name="measuredRpoMinutes" type="number" value={value("measuredRpoMinutes")} onChange={setField} /><p className="mt-1 text-xs text-muted-foreground">{t("Maximum acceptable data loss measured in time after an outage.")}</p></div>
           <Field label="Recovery point" name="recoveryPoint" value={value("recoveryPoint")} onChange={setField} />
           <Field label="Evidence reference / link" name="evidenceReference" value={value("evidenceReference")} onChange={setField} />
           <div className="sm:col-span-2"><TextField label="Test notes (minimum 5 characters)" name="notes" value={value("notes")} onChange={setField} required /></div>

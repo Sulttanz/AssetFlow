@@ -137,7 +137,7 @@ export const dataMigrationModules: DataMigrationModule[] = [
   {
     key: "servers",
     title: "Servers & Infrastructure",
-    summary: "Server names, purposes, IP addresses, platform, environment, specifications, and location.",
+    summary: "Server names, purposes, IP addresses, platform, environment, specifications, recovery objectives, and location.",
     featureKey: "cmdb",
     fields: [
       { key: "hostname", header: "Hostname*", required: true, sample: "srv-example-01", note: "Required unique hostname." },
@@ -148,6 +148,8 @@ export const dataMigrationModules: DataMigrationModule[] = [
       { key: "cpuRamSpecs", header: "CPU / RAM / Storage Specs", sample: "8 vCPU / 32 GB / 1 TB", note: "Optional server specification." },
       { key: "location", header: "Location / Data Center", sample: "Data Center 1", note: "Optional location." },
       { key: "status", header: "Status", kind: "enum", enumValues: ["online", "maintenance", "offline", "degraded"], sample: "online", note: "Optional; defaults to online." },
+      { key: "rto", header: "Recovery Time Objective (RTO) / هدف زمن الاستعادة (RTO)", sample: "4 hours", note: "Optional; maximum acceptable time to restore service after an outage. / اختياري؛ أقصى مدة مقبولة لاستعادة الخدمة بعد الانقطاع." },
+      { key: "rpo", header: "Recovery Point Objective (RPO) / هدف نقطة الاستعادة (RPO)", sample: "1 hour", note: "Optional; maximum acceptable data-loss period measured in time. / اختياري؛ أقصى فترة زمنية مقبولة لفقدان البيانات." },
     ],
   },
   {

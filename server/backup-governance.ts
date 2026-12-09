@@ -521,8 +521,14 @@ export function registerBackupGovernanceRoutes(
     res.json({ servers: serverRows, applications: applicationRows, owners: ownerRows });
   }));
 
-  app.get("/api/backup-schedules", requireAuth, requireAssetManagement, route(false, async (_req, res) => {
-    const schedules = await db.select().from(backupSchedules).orderBy(desc(backupSchedules.updatedAt));
+  app.get("/api/backup-schedules", requireAuth, requireAssetManagement, route(false, async (req, res) => {
+    const serverId = req.query.serverId === undefined
+      ? undefined
+      : z.string().uuid().safeParse(req.query.serverId);
+    if (serverId && !serverId.success) throw new BackupError(400, "Server filter must be a valid server ID");
+    const schedules = serverId?.success
+      ? await db.select().from(backupSchedules).where(eq(backupSchedules.serverId, serverId.data)).orderBy(desc(backupSchedules.updatedAt))
+      : await db.select().from(backupSchedules).orderBy(desc(backupSchedules.updatedAt));
     if (!schedules.length) return res.json([]);
     const [runs, tests, serverRows, applicationRows] = await Promise.all([
       db.select().from(backupJobRuns).where(inArray(backupJobRuns.scheduleId, schedules.map(row => row.id)))
