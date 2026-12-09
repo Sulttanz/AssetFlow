@@ -156,21 +156,22 @@ export function registerNetworkTopologyRoutes(
     sql`lower(btrim(coalesce(${assets.type}, ''))) IN ('network-device', 'network_device', 'network device', 'security-access-hardware', 'security_access_hardware', 'security access hardware')`,
     sql`lower(btrim(coalesce(${assets.category}, ''))) IN ('network & security infrastructure', 'network and security infrastructure', 'network devices')`,
   );
-  const assertActiveDropdownValue = async (tx: Transaction, category: string, value: string, label: string) => {
+  const assertActiveDropdownValue = async (tx: Transaction, category: string, value: string, label: string): Promise<string> => {
     await tx.execute(sql`LOCK TABLE dropdown_options IN SHARE ROW EXCLUSIVE MODE`);
-    const [option] = await tx.select({ id: dropdownOptions.id }).from(dropdownOptions).where(and(
+    const [option] = await tx.select({ id: dropdownOptions.id, value: dropdownOptions.value }).from(dropdownOptions).where(and(
       sql`lower(btrim(${dropdownOptions.category})) = ${category}`,
       sql`lower(btrim(${dropdownOptions.value})) = ${value.trim().toLocaleLowerCase("en-US")}`,
       eq(dropdownOptions.isActive, true),
     )).limit(1);
     if (!option) throw new NetworkError(400, `Choose an active ${label} from System Dropdowns`);
+    return option.value;
   };
   const prepareDeviceInput = async (
     tx: Transaction,
     input: z.infer<typeof deviceInput>,
     currentDeviceId?: string,
   ) => {
-    await assertActiveDropdownValue(tx, NETWORK_DEVICE_TYPE_DROPDOWN, input.deviceType, "device type");
+    const canonicalDeviceType = await assertActiveDropdownValue(tx, NETWORK_DEVICE_TYPE_DROPDOWN, input.deviceType, "device type");
     if (input.locationId) {
       const [location] = await tx.select({ id: locations.id }).from(locations).where(eq(locations.id, input.locationId));
       if (!location) throw new NetworkError(400, "Choose an existing location");
@@ -194,15 +195,16 @@ export function registerNetworkTopologyRoutes(
       fillFromAsset,
       ...device
     } = input;
-    if (!asset || !fillFromAsset) return device;
+    const normalized = { ...device, deviceType: canonicalDeviceType };
+    if (!asset || !fillFromAsset) return normalized;
     return {
-      ...device,
-      manufacturer: device.manufacturer?.trim() ? device.manufacturer : asset.manufacturer,
-      model: device.model?.trim() ? device.model : asset.model,
-      serialNumber: device.serialNumber?.trim() ? device.serialNumber : asset.serialNumber,
-      managementIp: device.managementIp?.trim() ? device.managementIp : asset.ipAddress,
-      locationId: device.locationId ?? asset.locationId,
-      departmentId: device.departmentId ?? asset.departmentId,
+      ...normalized,
+      manufacturer: normalized.manufacturer?.trim() ? normalized.manufacturer : asset.manufacturer,
+      model: normalized.model?.trim() ? normalized.model : asset.model,
+      serialNumber: normalized.serialNumber?.trim() ? normalized.serialNumber : asset.serialNumber,
+      managementIp: normalized.managementIp?.trim() ? normalized.managementIp : asset.ipAddress,
+      locationId: normalized.locationId ?? asset.locationId,
+      departmentId: normalized.departmentId ?? asset.departmentId,
     };
   };
   const route = (
@@ -276,8 +278,8 @@ export function registerNetworkTopologyRoutes(
   app.post("/api/network-topology/zones", requireAuth, requireAssetManagement, route(true, async (req, res, user) => {
     const input = zoneInput.parse(req.body);
     const [created] = await db.transaction(async tx => {
-      await assertActiveDropdownValue(tx, NETWORK_ZONE_SECURITY_DROPDOWN, input.securityLevel, "zone security level");
-      const [row] = await tx.insert(networkZones).values({ ...input, createdById: user.id }).returning();
+      const securityLevel = await assertActiveDropdownValue(tx, NETWORK_ZONE_SECURITY_DROPDOWN, input.securityLevel, "zone security level");
+      const [row] = await tx.insert(networkZones).values({ ...input, securityLevel, createdById: user.id }).returning();
       await writeAudit(tx, req, user.id, "CREATE", "network_zones", row.id, row.name, null, row);
       return [row];
     });
@@ -286,10 +288,10 @@ export function registerNetworkTopologyRoutes(
   app.put("/api/network-topology/zones/:id", requireAuth, requireAssetManagement, route(true, async (req, res, user) => {
     const input = zoneInput.parse(req.body);
     const updated = await db.transaction(async tx => {
-      await assertActiveDropdownValue(tx, NETWORK_ZONE_SECURITY_DROPDOWN, input.securityLevel, "zone security level");
+      const securityLevel = await assertActiveDropdownValue(tx, NETWORK_ZONE_SECURITY_DROPDOWN, input.securityLevel, "zone security level");
       const [before] = await tx.select().from(networkZones).where(eq(networkZones.id, req.params.id)).for("update");
       if (!before) throw new NetworkError(404, "Zone not found");
-      const [after] = await tx.update(networkZones).set({ ...input, updatedAt: new Date() })
+      const [after] = await tx.update(networkZones).set({ ...input, securityLevel, updatedAt: new Date() })
         .where(eq(networkZones.id, before.id)).returning();
       await writeAudit(tx, req, user.id, "UPDATE", "network_zones", after.id, after.name, before, after);
       return after;
@@ -433,9 +435,10 @@ export function registerNetworkTopologyRoutes(
       throw new NetworkError(400, "Choose an existing firewall, router, switch, or wireless access point");
     }
     const [created] = await db.transaction(async tx => {
-      await assertActiveDropdownValue(tx, NETWORK_RULE_TYPE_DROPDOWN, input.ruleType, "security rule type");
+      const ruleType = await assertActiveDropdownValue(tx, NETWORK_RULE_TYPE_DROPDOWN, input.ruleType, "security rule type");
       const [row] = await tx.insert(firewallRules).values({
         ...input,
+        ruleType,
         nextReviewDueAt: input.nextReviewDueAt ?? addDays(input.reviewIntervalDays),
         createdById: user.id,
       }).returning();
@@ -452,11 +455,12 @@ export function registerNetworkTopologyRoutes(
       throw new NetworkError(400, "Choose an existing firewall, router, switch, or wireless access point");
     }
     const updated = await db.transaction(async tx => {
-      await assertActiveDropdownValue(tx, NETWORK_RULE_TYPE_DROPDOWN, input.ruleType, "security rule type");
+      const ruleType = await assertActiveDropdownValue(tx, NETWORK_RULE_TYPE_DROPDOWN, input.ruleType, "security rule type");
       const [before] = await tx.select().from(firewallRules).where(eq(firewallRules.id, req.params.id)).for("update");
       if (!before) throw new NetworkError(404, "Firewall rule not found");
       const [after] = await tx.update(firewallRules).set({
         ...input,
+        ruleType,
         nextReviewDueAt: input.nextReviewDueAt ?? before.nextReviewDueAt,
         updatedAt: new Date(),
       }).where(eq(firewallRules.id, before.id)).returning();

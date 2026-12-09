@@ -67,13 +67,18 @@ export default function Assets() {
     if (!requestedAssetId || !assets || linkedAssetQueryHandled) return;
     const matchingAsset = assets.find(asset => asset.id === requestedAssetId);
     if (matchingAsset) {
-      setSelectedAsset(matchingAsset);
+      setSearchQuery(matchingAsset.assetTag || matchingAsset.name);
+      setCurrentPage(1);
+      if (canManageAssets) {
+        setSelectedAsset(matchingAsset);
+        setIsFormOpen(true);
+      }
       setLinkedAssetQueryHandled(true);
       const url = new URL(window.location.href);
       url.searchParams.delete("assetId");
       window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
     }
-  }, [assets, linkedAssetQueryHandled]);
+  }, [assets, canManageAssets, linkedAssetQueryHandled]);
 
   const { data: departments } = useQuery<Department[]>({ queryKey: ["/api/departments"], enabled: canManageAssets });
   const { data: locations } = useQuery<Location[]>({ queryKey: ["/api/locations"], enabled: canManageAssets });
@@ -549,7 +554,7 @@ export default function Assets() {
                       </TableRow>
                     )) || (
                       <TableRow>
-                        <TableCell colSpan={canManageAssets ? 13 : 12} className="text-center py-8">
+                        <TableCell colSpan={canManageAssets ? 12 : 11} className="text-center py-8">
                           <div className="text-muted-foreground">
                             <Package className="mx-auto h-12 w-12 mb-4" />
                             <p>No assets found</p>

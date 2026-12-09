@@ -350,11 +350,12 @@ export default function NetworkTopologyPage() {
           </TableHead><TableHead>{t("Status")}</TableHead><TableHead className="text-right">{t("Actions")}</TableHead></TableRow></TableHeader><TableBody>
             {sortedDevices.map(device => {
               const connectionCount = registeredConnectionCounts.get(device.id) ?? 0;
+              const deviceTypeLabel = options.deviceTypes.find(option => option.value === device.deviceType)?.label ?? labelize(device.deviceType);
               const assetLifecycleWarning = ["retired", "disposed", "lost"].includes((device.assetStatus ?? "").toLowerCase()) ||
                 (device.assetLifecycleStatus ?? "").toLowerCase() === "retirement";
               return <TableRow key={device.id}>
               <TableCell><div className="font-medium">{device.name}</div><div className="text-xs text-muted-foreground">{device.hostname || device.serialNumber || t("No hostname")}</div></TableCell>
-              <TableCell>{t(labelize(device.deviceType))}</TableCell>
+              <TableCell>{t(deviceTypeLabel)}</TableCell>
               <TableCell><div>{device.locationName || t("Unassigned")}</div><div className="text-xs text-muted-foreground">
                 {[device.floor && `${t("Floor")} ${device.floor}`, device.rack && `${t("Rack")} ${device.rack}`, device.closet && `${t("Closet")} ${device.closet}`].filter(Boolean).join(" · ") || "—"}
               </div></TableCell>

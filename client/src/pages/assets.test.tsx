@@ -27,13 +27,14 @@ const asset = {
   linkedContracts: [],
 } as unknown as AssetWithAssignment;
 
-function renderAssets(currentAsset: AssetWithAssignment = asset) {
+function renderAssets(currentAssets: AssetWithAssignment | AssetWithAssignment[] = asset) {
+  const list = Array.isArray(currentAssets) ? currentAssets : [currentAssets];
   const client = new QueryClient({
     defaultOptions: {
       queries: {
         retry: false,
         gcTime: 0,
-        queryFn: async ({ queryKey }) => queryKey[0] === "/api/assets" ? [currentAsset] : [],
+        queryFn: async ({ queryKey }) => queryKey[0] === "/api/assets" ? list : [],
       },
     },
   });
@@ -47,6 +48,7 @@ function renderAssets(currentAsset: AssetWithAssignment = asset) {
 afterEach(() => {
   cleanup();
   authState.permissions = [];
+  window.history.replaceState({}, "", "/assets");
 });
 
 describe("asset row action accessible names", () => {
@@ -93,5 +95,41 @@ describe("asset row action accessible names", () => {
     expect(await screen.findByTestId("asset-row-asset-1")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Edge Router" }).getAttribute("href"))
       .toBe("/network-topology?deviceId=network-device-1");
+  });
+
+  it("filters to the requested asset for read-only users when opened via assetId deep link", async () => {
+    const secondAsset = {
+      ...asset,
+      id: "asset-2",
+      assetTag: "AST-NET-99",
+      name: "Edge Firewall Appliance",
+      type: "network-device",
+    } as unknown as AssetWithAssignment;
+    window.history.replaceState({}, "", "/assets?assetId=asset-2");
+    authState.permissions = [];
+    renderAssets([asset, secondAsset]);
+
+    expect(await screen.findByTestId("asset-row-asset-2")).toBeTruthy();
+    expect(screen.queryByTestId("asset-row-asset-1")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(window.location.search).toBe("");
+  });
+
+  it("filters and opens the edit modal for managers when opened via assetId deep link", async () => {
+    const secondAsset = {
+      ...asset,
+      id: "asset-2",
+      assetTag: "AST-NET-99",
+      name: "Edge Firewall Appliance",
+      type: "network-device",
+    } as unknown as AssetWithAssignment;
+    window.history.replaceState({}, "", "/assets?assetId=asset-2");
+    authState.permissions = ["asset_update"];
+    renderAssets([asset, secondAsset]);
+
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(screen.getByTestId("asset-row-asset-2")).toBeTruthy();
+    expect(screen.queryByTestId("asset-row-asset-1")).toBeNull();
+    expect(window.location.search).toBe("");
   });
 });

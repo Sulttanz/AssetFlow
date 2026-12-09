@@ -134,6 +134,7 @@ describe.runIf(integrationEnabled)("network governance API", () => {
 
   it("links only eligible assets and fills blank device metadata without replacing supplied values", async () => {
     const created = await request("/api/network-topology/devices", "POST", createDeviceBody({
+      deviceType: "Router",
       assetId: hardwareAssetId,
       locationId: null,
       departmentId: null,
@@ -143,6 +144,7 @@ describe.runIf(integrationEnabled)("network governance API", () => {
     expect(created.response.status, JSON.stringify(created.data)).toBe(201);
     routerId = created.data.id;
     expect(created.data).toMatchObject({
+      deviceType: "router",
       assetId: hardwareAssetId,
       locationId,
       departmentId,
