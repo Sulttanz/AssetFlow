@@ -12,6 +12,6 @@ When adding outbound email settings, verification, or notification delivery, use
 ## Offboarding recipient consolidation
 When simplifying offboarding recipient settings, move existing group-specific custom addresses into one deduplicated CC list; keep the Human Resources list separate.
 
-**Why:** the user chose this behavior so saved addresses remain editable after the redundant per-group inputs are removed.
+**Why:** the user chose this behavior so saved addresses remain editable after the redundant per-group inputs are removed. Older clients also need to retain CC entries when they submit the legacy group-only shape.
 
-**How to apply:** preserve every saved address during normalization, avoid duplicate delivery entries, and keep recipient delivery audit records intact.
+**How to apply:** preserve every saved address during normalization, avoid duplicate delivery entries, and keep recipient delivery audit records intact. If an older client omits `ccEmails`, merge the stored CC list; only an explicit CC list replaces it.

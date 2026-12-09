@@ -91,6 +91,19 @@ describe.runIf(enabled)("Outbound email configuration and delivery", () => {
     itManagement: { enabled, emails: [itExtraEmail] },
     department: { enabled, emails: [] },
   });
+  const normalizedRecipients = (recipients: ReturnType<typeof offboardingRecipients>) => ({
+    employee: { enabled: recipients.employee.enabled, emails: [] },
+    hr: recipients.hr,
+    manager: { enabled: recipients.manager.enabled, emails: [] },
+    itManagement: { enabled: recipients.itManagement.enabled, emails: [] },
+    department: { enabled: recipients.department.enabled, emails: [] },
+    ccEmails: Array.from(new Set([
+      ...recipients.employee.emails,
+      ...recipients.manager.emails,
+      ...recipients.itManagement.emails,
+      ...recipients.department.emails,
+    ].map(email => email.toLowerCase()))),
+  });
 
   beforeAll(async () => {
     originalSessionSecret = process.env.SESSION_SECRET;
@@ -314,17 +327,33 @@ describe.runIf(enabled)("Outbound email configuration and delivery", () => {
     }));
     expect(invalid.status).toBe(400);
 
+    // Older clients submit the group fields but do not know about CC.
+    const oldClientUpdate = await request("/api/system-settings/email", administratorId, "PUT", settingsPayload({
+      password: "",
+      offboardingRecipients: {
+        employee: { enabled: false, emails: [] },
+        hr: configured.hr,
+        manager: { enabled: false, emails: [] },
+        itManagement: { enabled: false, emails: [] },
+        department: { enabled: false, emails: [] },
+      },
+    }));
+    expect(oldClientUpdate.status).toBe(200);
+
     // Payloads from older clients omit this field and must not erase it.
     const legacyUpdate = await request("/api/system-settings/email", administratorId, "PUT", settingsPayload({
       password: "",
     }));
     expect(legacyUpdate.status).toBe(200);
     const visible = await request("/api/system-settings/email");
-    expect((await visible.json()).offboardingRecipients).toEqual(configured);
+    expect((await visible.json()).offboardingRecipients).toEqual(normalizedRecipients(configured));
   });
 
   it("routes offboarding notices to enabled groups and audits sent and failed outcomes", async () => {
-    const configured = offboardingRecipients(true);
+    const configured = {
+      ...offboardingRecipients(true),
+      ccEmails: [employeeExtraEmail, "cc-only@example.test"],
+    };
     const saved = await request("/api/system-settings/email", administratorId, "PUT", settingsPayload({
       alertCategories: { incidentSla: false, serviceRequests: false, criticalOverdue: false, offboarding: true },
       offboardingRecipients: configured,
@@ -356,6 +385,7 @@ describe.runIf(enabled)("Outbound email configuration and delivery", () => {
       `${administratorId}@example.test`,
       itExtraEmail,
       departmentManagerEmail,
+      "cc-only@example.test",
     ]));
     expect(messages.every(message => message.text.includes("Department: SMTP offboarding"))).toBe(true);
     expect(messages.every(message => !message.text.includes("private reason") && !message.text.includes("999999.99"))).toBe(true);
@@ -370,6 +400,16 @@ describe.runIf(enabled)("Outbound email configuration and delivery", () => {
       recipientGroup: "hr",
       recipientUserId: null,
     });
+    expect(deliveries.find(row => row.recipientEmail === employeeExtraEmail)).toMatchObject({
+      status: "sent",
+      recipientGroup: "cc",
+      recipientUserId: null,
+    });
+    expect(deliveries.find(row => row.recipientEmail === "cc-only@example.test")).toMatchObject({
+      status: "sent",
+      recipientGroup: "cc",
+      recipientUserId: null,
+    });
     expect(deliveries.filter(row => row.status === "sent")).toHaveLength(deliveries.length - 1);
 
     const auditEntries = await db.select().from(s.auditLogs).where(and(
@@ -382,8 +422,13 @@ describe.runIf(enabled)("Outbound email configuration and delivery", () => {
     expect(auditEntries.every(entry => !entry.newValues?.includes(hrFailureEmail))).toBe(true);
   });
 
-  it("does not send to disabled offboarding groups and records the skip", async () => {
-    const configured = offboardingRecipients(false);
+  it("sends CC recipients while disabled groups remain skipped", async () => {
+    const configured = {
+      ...offboardingRecipients(false),
+      employee: { enabled: false, emails: [] },
+      itManagement: { enabled: false, emails: [] },
+      ccEmails: ["cc-only@example.test"],
+    };
     const saved = await request("/api/system-settings/email", administratorId, "PUT", settingsPayload({
       alertCategories: { incidentSla: false, serviceRequests: false, criticalOverdue: false, offboarding: true },
       offboardingRecipients: configured,
@@ -396,15 +441,17 @@ describe.runIf(enabled)("Outbound email configuration and delivery", () => {
       actorId: administratorId,
       clearances: [],
     });
-    expect(mailer.sendMail).not.toHaveBeenCalled();
+    expect(mailer.sendMail).toHaveBeenCalledOnce();
+    expect(mailer.sendMail.mock.calls[0][0].to).toBe("cc-only@example.test");
     const skipped = await db.select().from(s.auditLogs).where(and(
       eq(s.auditLogs.userId, administratorId),
       eq(s.auditLogs.tableName, "employee_offboarding_email_deliveries"),
       eq(s.auditLogs.recordId, offboardingEmployeeId),
       like(s.auditLogs.newValues, '%"offboardingDate":"2027-01-22"%'),
     ));
-    expect(skipped).toHaveLength(5);
-    expect(skipped.every(entry => JSON.parse(entry.newValues ?? "{}").outcome === "group_disabled")).toBe(true);
+    expect(skipped).toHaveLength(6);
+    expect(skipped.filter(entry => JSON.parse(entry.newValues ?? "{}").outcome === "group_disabled")).toHaveLength(5);
+    expect(skipped.filter(entry => JSON.parse(entry.newValues ?? "{}").outcome === "sent")).toHaveLength(1);
   });
 
   it("sends deduplicated reminders for overdue service requests and approvals", async () => {

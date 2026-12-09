@@ -73,27 +73,32 @@ const EMPTY_SETTINGS: SettingsDraft = {
 const OFFBOARDING_GROUP_LABELS: Record<OutboundEmailOffboardingGroup, string> = {
   employee: "Departing employee",
   hr: "Human Resources",
-  manager: "Employee manager",
-  itManagement: "IT management",
-  department: "Department contact",
+  manager: "Employee's direct manager",
+  itManagement: "IT management & System Administrators",
+  department: "Department manager",
 };
 const OFFBOARDING_GROUP_HELP: Record<OutboundEmailOffboardingGroup, string> = {
-  employee: "The employee email on their profile is included when this group is enabled.",
+  employee: "Uses the departing employee's email address from their employee profile.",
   hr: "Add the HR email addresses that should receive offboarding notices.",
-  manager: "The employee manager email on their profile is included when this group is enabled.",
-  itManagement: "Active system administrators and IT managers are included automatically.",
-  department: "The department manager email is included when this group is enabled.",
-};
-const OFFBOARDING_GROUP_EMAIL_LABELS: Record<OutboundEmailOffboardingGroup, string> = {
-  employee: "Additional email addresses",
-  hr: "HR email addresses",
-  manager: "Additional email addresses",
-  itManagement: "Additional email addresses",
-  department: "Additional email addresses",
+  manager: "Uses the direct manager email recorded on the employee profile.",
+  itManagement: "Automatically includes active IT Managers and System Administrators.",
+  department: "Uses the manager email configured for the employee's department.",
 };
 
+function uniqueEmailAddresses(values: unknown[]): string[] {
+  const addresses = new Map<string, string>();
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const email = value.trim();
+    if (!email) continue;
+    const normalized = email.toLowerCase();
+    if (!addresses.has(normalized)) addresses.set(normalized, email);
+  }
+  return Array.from(addresses.values());
+}
+
 function parseAddressList(value: string): string[] {
-  return Array.from(new Set(value.split(/[\n,;]+/).map(email => email.trim()).filter(Boolean)));
+  return uniqueEmailAddresses(value.split(/[\n,;]+/));
 }
 
 function isValidEmailAddress(value: string): boolean {
@@ -101,6 +106,10 @@ function isValidEmailAddress(value: string): boolean {
 }
 
 function editableSettings(settings: EmailSettings): SettingsDraft {
+  const savedRecipients = settings.offboardingRecipients ?? DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS;
+  const legacyCustomEmails = OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS
+    .filter(group => group !== "hr")
+    .flatMap(group => savedRecipients[group]?.emails ?? []);
   return {
     enabled: settings.enabled,
     host: settings.host,
@@ -112,15 +121,20 @@ function editableSettings(settings: EmailSettings): SettingsDraft {
     replyToEmail: settings.replyToEmail,
     applicationBaseUrl: settings.applicationBaseUrl,
     alertCategories: { ...settings.alertCategories },
-    offboardingRecipients: Object.fromEntries(OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.map(group => [
-      group,
-      {
-        enabled: settings.offboardingRecipients?.[group]?.enabled ??
-          DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS[group].enabled,
-        emails: [...(settings.offboardingRecipients?.[group]?.emails ??
-          DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS[group].emails)],
-      },
-    ])) as OutboundEmailOffboardingRecipients,
+    offboardingRecipients: {
+      ...Object.fromEntries(OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.map(group => [
+        group,
+        {
+          enabled: savedRecipients[group]?.enabled ??
+            DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS[group].enabled,
+          emails: group === "hr" ? uniqueEmailAddresses(savedRecipients[group]?.emails ?? []) : [],
+        },
+      ])),
+      ccEmails: uniqueEmailAddresses([
+        ...(savedRecipients.ccEmails ?? []),
+        ...legacyCustomEmails,
+      ]),
+    } as OutboundEmailOffboardingRecipients,
   };
 }
 
@@ -170,6 +184,15 @@ function OutboundEmailSettingsContent() {
       },
     }));
   };
+  const updateCcEmails = (emails: string[]) => {
+    setDraft(current => ({
+      ...current,
+      offboardingRecipients: {
+        ...current.offboardingRecipients,
+        ccEmails: emails,
+      },
+    }));
+  };
 
   const saveMutation = useMutation({
     mutationFn: async (payload: SavePayload) => {
@@ -213,9 +236,12 @@ function OutboundEmailSettingsContent() {
     return JSON.stringify(draft) !== JSON.stringify(editableSettings(status)) || !!password || clearPassword;
   }, [draft, status, password, clearPassword]);
   const isBusy = saveMutation.isPending || testMutation.isPending;
-  const hasInvalidRecipientEmail = OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.some(group =>
-    draft.offboardingRecipients[group].emails.some(email => !isValidEmailAddress(email)),
-  );
+  const ccEmails = draft.offboardingRecipients.ccEmails ?? [];
+  const hasInvalidRecipientEmail =
+    draft.offboardingRecipients.hr.emails.some(email => !isValidEmailAddress(email)) ||
+    ccEmails.some(email => !isValidEmailAddress(email));
+  const hasTooManyRecipientEmails =
+    draft.offboardingRecipients.hr.emails.length + ccEmails.length > 100;
   const statusTone = status?.status === "configured"
     ? "border-teal-300 bg-teal-50/70 text-teal-950 dark:border-teal-800 dark:bg-teal-950/30 dark:text-teal-100"
     : status?.status === "last_test_failed"
@@ -231,13 +257,18 @@ function OutboundEmailSettingsContent() {
     const payload: SavePayload = {
       ...draft,
       alertCategories: { ...draft.alertCategories },
-      offboardingRecipients: Object.fromEntries(OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.map(group => [
-        group,
-        {
-          ...draft.offboardingRecipients[group],
-          emails: draft.offboardingRecipients[group].emails.map(email => email.trim()),
-        },
-      ])) as OutboundEmailOffboardingRecipients,
+      offboardingRecipients: {
+        ...Object.fromEntries(OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.map(group => [
+          group,
+          {
+            ...draft.offboardingRecipients[group],
+            emails: group === "hr"
+              ? draft.offboardingRecipients[group].emails.map(email => email.trim())
+              : [],
+          },
+        ])),
+        ccEmails: ccEmails.map(email => email.trim()),
+      } as OutboundEmailOffboardingRecipients,
     };
     if (password) payload.password = password;
     if (clearPassword) payload.clearPassword = true;
@@ -412,14 +443,15 @@ function OutboundEmailSettingsContent() {
               <div className="grid gap-3 lg:grid-cols-2">
                 {OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.map(group => {
                   const groupSettings = draft.offboardingRecipients[group];
-                  const hasInvalidEmail = groupSettings.emails.some(email => !isValidEmailAddress(email));
+                  const isHrGroup = group === "hr";
+                  const hasInvalidEmail = isHrGroup && groupSettings.emails.some(email => !isValidEmailAddress(email));
                   const label = translate(OFFBOARDING_GROUP_LABELS[group]);
                   const emailFieldId = `offboarding-recipients-${group}`;
                   return (
                     <div key={group} className="space-y-3 rounded-lg border bg-background/70 p-4">
                       <div className={`flex items-start justify-between gap-3 ${isArabic ? "flex-row-reverse" : ""}`}>
                         <div className={isArabic ? "text-right" : ""}>
-                          <Label htmlFor={emailFieldId} className="font-semibold">{label}</Label>
+                          <p className="text-sm font-semibold">{label}</p>
                           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{translate(OFFBOARDING_GROUP_HELP[group])}</p>
                         </div>
                         <Switch
@@ -428,23 +460,39 @@ function OutboundEmailSettingsContent() {
                           aria-label={`${translate("Enable recipient group")}: ${label}`}
                         />
                       </div>
-                      <div className="space-y-2">
-                        <Label htmlFor={emailFieldId} className="text-xs">{translate(OFFBOARDING_GROUP_EMAIL_LABELS[group])}</Label>
+                      {isHrGroup && <div className="space-y-2">
+                        <Label htmlFor={emailFieldId} className="text-xs">{translate("HR email addresses")}</Label>
                         <Textarea
                           id={emailFieldId}
                           value={groupSettings.emails.join("\n")}
                           onChange={event => updateOffboardingGroup(group, { emails: parseAddressList(event.target.value) })}
-                          placeholder={translate("Enter one email address per line")}
+                          placeholder={translate("Enter addresses one per line or separated by commas")}
                           dir="ltr"
                           rows={3}
                           aria-invalid={hasInvalidEmail}
                           aria-describedby={hasInvalidEmail ? `${emailFieldId}-error` : undefined}
                         />
-                        {hasInvalidEmail && <p id={`${emailFieldId}-error`} role="alert" className="text-xs text-destructive">{translate("Enter valid email addresses, one per line.")}</p>}
-                      </div>
+                        {hasInvalidEmail && <p id={`${emailFieldId}-error`} role="alert" className="text-xs text-destructive">{translate("Enter valid email addresses.")}</p>}
+                      </div>}
                     </div>
                   );
                 })}
+              </div>
+              <div className="space-y-2 rounded-lg border bg-background/70 p-4">
+                <Label htmlFor="offboarding-cc-emails" className="text-sm font-semibold">{translate("Additional / CC recipients")}</Label>
+                <p className="text-xs leading-relaxed text-muted-foreground">{translate("Optional. These addresses receive offboarding notices regardless of recipient group switches.")}</p>
+                <Textarea
+                  id="offboarding-cc-emails"
+                  value={ccEmails.join("\n")}
+                  onChange={event => updateCcEmails(parseAddressList(event.target.value))}
+                  placeholder={translate("Enter addresses one per line or separated by commas")}
+                  dir="ltr"
+                  rows={3}
+                  aria-invalid={ccEmails.some(email => !isValidEmailAddress(email))}
+                  aria-describedby={ccEmails.some(email => !isValidEmailAddress(email)) ? "offboarding-cc-emails-error" : undefined}
+                />
+                {ccEmails.some(email => !isValidEmailAddress(email)) && <p id="offboarding-cc-emails-error" role="alert" className="text-xs text-destructive">{translate("Enter valid email addresses.")}</p>}
+                {hasTooManyRecipientEmails && <p role="alert" className="text-xs text-destructive">{translate("Use no more than 100 offboarding recipient addresses.")}</p>}
               </div>
             </section>
 
@@ -466,7 +514,7 @@ function OutboundEmailSettingsContent() {
 
             <div className={`flex flex-col-reverse gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between ${isArabic ? "sm:flex-row-reverse" : ""}`}>
               <p className="text-xs text-muted-foreground">{isDirty ? translate("Unsaved changes") : translate("Settings are up to date")}</p>
-              <Button type="button" onClick={handleSave} disabled={!isDirty || isBusy || hasInvalidRecipientEmail} data-testid="button-save-outbound-email">
+              <Button type="button" onClick={handleSave} disabled={!isDirty || isBusy || hasInvalidRecipientEmail || hasTooManyRecipientEmails} data-testid="button-save-outbound-email">
                 {saveMutation.isPending ? translate("Saving…") : translate("Save email settings")}
               </Button>
             </div>

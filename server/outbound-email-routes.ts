@@ -18,11 +18,18 @@ const offboardingRecipientsSchema = z.object({
   manager: recipientGroupSchema,
   itManagement: recipientGroupSchema,
   department: recipientGroupSchema,
+  ccEmails: z.array(z.string().trim().email().max(254)).max(100).optional(),
 }).strict().superRefine((groups, context) => {
-  const total = Object.values(groups).reduce((count, group) => count + group.emails.length, 0);
+  const total = [
+    groups.employee,
+    groups.hr,
+    groups.manager,
+    groups.itManagement,
+    groups.department,
+  ].reduce((count, group) => count + group.emails.length, 0) + (groups.ccEmails?.length ?? 0);
   if (total > 100) context.addIssue({
     code: "custom",
-    message: "Use no more than 100 offboarding recipient addresses across all groups.",
+    message: "Use no more than 100 offboarding recipient addresses across all groups and CC.",
     path: [],
   });
 });

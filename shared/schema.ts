@@ -1454,7 +1454,9 @@ export type OutboundEmailRecipientGroupSettings = {
 export type OutboundEmailOffboardingRecipients = Record<
   OutboundEmailOffboardingGroup,
   OutboundEmailRecipientGroupSettings
->;
+> & {
+  ccEmails?: string[];
+};
 // Keep the existing administrator notifications enabled for installations
 // that already have offboarding alerts turned on. Other groups are opt-in.
 export const DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS: OutboundEmailOffboardingRecipients = {
@@ -1463,6 +1465,7 @@ export const DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS: OutboundEmailOffboar
   manager: { enabled: false, emails: [] },
   itManagement: { enabled: true, emails: [] },
   department: { enabled: false, emails: [] },
+  ccEmails: [],
 };
 
 export const outboundEmailSettings = pgTable("outbound_email_settings", {
@@ -1478,7 +1481,7 @@ export const outboundEmailSettings = pgTable("outbound_email_settings", {
   replyToEmail: text("reply_to_email").notNull().default(""),
   applicationBaseUrl: text("application_base_url").notNull().default(""),
   alertCategories: jsonb("alert_categories").$type<OutboundEmailAlertCategories>().notNull().default(sql`'{"incidentSla":false,"serviceRequests":false,"criticalOverdue":false,"offboarding":false}'::jsonb`),
-  offboardingRecipients: jsonb("offboarding_recipients").$type<OutboundEmailOffboardingRecipients>().notNull().default(sql`'{"employee":{"enabled":false,"emails":[]},"hr":{"enabled":false,"emails":[]},"manager":{"enabled":false,"emails":[]},"itManagement":{"enabled":true,"emails":[]},"department":{"enabled":false,"emails":[]}}'::jsonb`),
+  offboardingRecipients: jsonb("offboarding_recipients").$type<OutboundEmailOffboardingRecipients>().notNull().default(sql`'{"employee":{"enabled":false,"emails":[]},"hr":{"enabled":false,"emails":[]},"manager":{"enabled":false,"emails":[]},"itManagement":{"enabled":true,"emails":[]},"department":{"enabled":false,"emails":[]},"ccEmails":[]}'::jsonb`),
   lastTestAt: timestamp("last_test_at", { withTimezone: true }),
   lastTestStatus: text("last_test_status").notNull().default("never"),
   lastTestMessage: text("last_test_message"),

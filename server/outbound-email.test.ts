@@ -3,6 +3,7 @@ import {
   decryptSmtpPassword,
   encryptSmtpPassword,
   getProfileEmailDeliveryBaseUrl,
+  normalizeOffboardingRecipients,
   sendProfileEmailVerification,
 } from "./outbound-email";
 
@@ -44,6 +45,49 @@ describe("SMTP credential encryption", () => {
 
     expect(() => decryptSmtpPassword("plain-text-password")).toThrow();
     expect(() => decryptSmtpPassword(modified, "test-application-secret-with-at-least-32-characters")).toThrow();
+  });
+});
+
+describe("Offboarding recipient normalization", () => {
+  it("moves legacy group addresses to a deduplicated CC list and keeps HR separate", () => {
+    const recipients = normalizeOffboardingRecipients({
+      employee: { enabled: true, emails: ["Employee-Extra@example.test"] },
+      hr: { enabled: true, emails: ["hr@example.test"] },
+      manager: { enabled: false, emails: ["Shared@example.test"] },
+      itManagement: { enabled: true, emails: ["shared@EXAMPLE.test", "it-extra@example.test"] },
+      department: { enabled: false, emails: ["department@example.test"] },
+    });
+
+    expect(recipients).toMatchObject({
+      employee: { enabled: true, emails: [] },
+      hr: { enabled: true, emails: ["hr@example.test"] },
+      manager: { enabled: false, emails: [] },
+      itManagement: { enabled: true, emails: [] },
+      department: { enabled: false, emails: [] },
+      ccEmails: [
+        "employee-extra@example.test",
+        "shared@example.test",
+        "it-extra@example.test",
+        "department@example.test",
+      ],
+    });
+  });
+
+  it("merges explicit CC addresses with addresses from older clients without duplicates", () => {
+    const recipients = normalizeOffboardingRecipients({
+      employee: { enabled: true, emails: ["same@example.test"] },
+      hr: { enabled: false, emails: [] },
+      manager: { enabled: true, emails: ["manager@example.test"] },
+      itManagement: { enabled: true, emails: [] },
+      department: { enabled: false, emails: [] },
+      ccEmails: ["SAME@example.test", "cc@example.test"],
+    });
+
+    expect(recipients.ccEmails).toEqual([
+      "same@example.test",
+      "cc@example.test",
+      "manager@example.test",
+    ]);
   });
 });
 

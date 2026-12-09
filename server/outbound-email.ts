@@ -117,9 +117,9 @@ function isValidRecipientEmail(value: unknown): value is string {
     !value.slice(at + 1).startsWith(".") && !value.endsWith(".");
 }
 
-function parseOffboardingRecipients(value: unknown): OutboundEmailOffboardingRecipients {
+export function normalizeOffboardingRecipients(value: unknown): OutboundEmailOffboardingRecipients {
   const source = value && typeof value === "object" ? value as Record<string, unknown> : {};
-  return Object.fromEntries(OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.map(group => {
+  const normalizeGroup = (group: OutboundEmailOffboardingGroup) => {
     const configured = source[group] && typeof source[group] === "object"
       ? source[group] as Record<string, unknown>
       : {};
@@ -128,13 +128,35 @@ function parseOffboardingRecipients(value: unknown): OutboundEmailOffboardingRec
           .filter(isValidRecipientEmail)
           .map(email => normalizedEmail(email))))
       : DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS[group].emails;
-    return [group, {
+    return {
       enabled: typeof configured.enabled === "boolean"
         ? configured.enabled
         : DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS[group].enabled,
-      emails,
-    }];
-  })) as OutboundEmailOffboardingRecipients;
+      emails: group === "hr" ? emails : [],
+    };
+  };
+  const configuredGroups = {
+    employee: normalizeGroup("employee"),
+    hr: normalizeGroup("hr"),
+    manager: normalizeGroup("manager"),
+    itManagement: normalizeGroup("itManagement"),
+    department: normalizeGroup("department"),
+  };
+  const configuredCcEmails = Array.isArray(source.ccEmails)
+    ? source.ccEmails.filter(isValidRecipientEmail).map(normalizedEmail)
+    : [];
+  const legacyCustomEmails = OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS
+    .filter(group => group !== "hr")
+    .flatMap(group => {
+      const configured = source[group] && typeof source[group] === "object"
+        ? source[group] as Record<string, unknown>
+        : {};
+      return Array.isArray(configured.emails)
+        ? configured.emails.filter(isValidRecipientEmail).map(normalizedEmail)
+        : [];
+    });
+  const ccEmails = Array.from(new Set([...configuredCcEmails, ...legacyCustomEmails]));
+  return { ...configuredGroups, ccEmails };
 }
 
 function environmentSettings(): EffectiveSettings {
@@ -184,7 +206,7 @@ async function getEffectiveSettings(): Promise<EffectiveSettings> {
     replyToEmail: saved.replyToEmail,
     applicationBaseUrl: saved.applicationBaseUrl || process.env.APP_BASE_URL?.trim() || process.env.PUBLIC_APP_URL?.trim() || "",
     alertCategories: parseCategories(saved.alertCategories),
-    offboardingRecipients: parseOffboardingRecipients(saved.offboardingRecipients),
+    offboardingRecipients: normalizeOffboardingRecipients(saved.offboardingRecipients),
     lastTestAt: saved.lastTestAt,
     lastTestStatus: saved.lastTestStatus === "success" || saved.lastTestStatus === "failed" ? saved.lastTestStatus : "never",
     lastTestMessage: saved.lastTestMessage,
@@ -274,6 +296,17 @@ export async function saveOutboundEmailSettings(
     .where(eq(outboundEmailSettings.id, "primary")).limit(1);
   const existing = existingRows[0];
   const fallback = existing ? null : environmentSettings();
+  const existingRecipients = existing
+    ? normalizeOffboardingRecipients(existing.offboardingRecipients)
+    : DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS;
+  const offboardingRecipients = input.offboardingRecipients
+    ? normalizeOffboardingRecipients({
+        ...input.offboardingRecipients,
+        ...(input.offboardingRecipients.ccEmails === undefined
+          ? { ccEmails: existingRecipients.ccEmails }
+          : {}),
+      })
+    : existingRecipients;
   const passwordCiphertext = input.clearPassword
     ? null
     : input.password
@@ -286,7 +319,7 @@ export async function saveOutboundEmailSettings(
   if (input.enabled) {
     const validationSettings: EffectiveSettings = {
       ...input,
-      offboardingRecipients: parseOffboardingRecipients(input.offboardingRecipients),
+      offboardingRecipients,
       password: passwordCiphertext ? decryptSmtpPassword(passwordCiphertext) : "",
       hasPasswordStored: Boolean(passwordCiphertext),
       applicationBaseUrl: baseUrl,
@@ -315,9 +348,7 @@ export async function saveOutboundEmailSettings(
     replyToEmail: input.replyToEmail.trim() ? normalizedEmail(input.replyToEmail) : "",
     applicationBaseUrl: baseUrl.replace(/\/$/, ""),
     alertCategories: parseCategories(input.alertCategories),
-    offboardingRecipients: parseOffboardingRecipients(
-      input.offboardingRecipients ?? existing?.offboardingRecipients ?? DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS,
-    ),
+    offboardingRecipients,
     updatedAt: timestamp,
     updatedByUserId: actor.id,
   };
@@ -343,7 +374,7 @@ export async function saveOutboundEmailSettings(
       replyToEmail: existing.replyToEmail,
       applicationBaseUrl: existing.applicationBaseUrl,
       alertCategories: existing.alertCategories,
-      offboardingRecipients: parseOffboardingRecipients(existing.offboardingRecipients),
+      offboardingRecipients: normalizeOffboardingRecipients(existing.offboardingRecipients),
       hasPassword: Boolean(existing.passwordCiphertext),
     } : null),
     newValues: JSON.stringify({
@@ -691,9 +722,10 @@ export async function sendOffboardingClearanceAlert(input: {
   const message = `${input.employeeName} was offboarded on ${input.offboardingDate}.${departmentName ? ` Department: ${departmentName}.` : ""} ${summary || "No clearance details were recorded."}`;
   const messageAr = `تم إنهاء خدمة ${input.employeeName} بتاريخ ${input.offboardingDate}.${departmentName ? ` القسم: ${departmentName}.` : ""} ${summaryAr || "لم تُسجل تفاصيل إجراءات الإخلاء."}`;
   const configured = settings.offboardingRecipients;
-  type Recipient = { email: string; userId: string | null; groups: Set<OutboundEmailOffboardingGroup> };
+  type DeliveryGroup = OutboundEmailOffboardingGroup | "cc";
+  type Recipient = { email: string; userId: string | null; groups: Set<DeliveryGroup> };
   const recipients = new Map<string, Recipient>();
-  const addRecipient = (group: OutboundEmailOffboardingGroup, email: string | null | undefined, userId: string | null = null) => {
+  const addRecipient = (group: DeliveryGroup, email: string | null | undefined, userId: string | null = null) => {
     if (!email || !isValidRecipientEmail(email)) return;
     const normalized = normalizedEmail(email);
     let recipient = recipients.get(normalized);
@@ -742,6 +774,8 @@ export async function sendOffboardingClearanceAlert(input: {
       });
     }
   }
+
+  for (const email of configured.ccEmails ?? []) addRecipient("cc", email);
 
   const results = await Promise.all(Array.from(recipients.values()).map(async recipient => {
     const groups = Array.from(recipient.groups).sort();
