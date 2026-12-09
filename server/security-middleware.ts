@@ -152,7 +152,18 @@ export function apiSecurityMiddleware(
       .split(",")
       .map(value => originFrom(value.trim()))
       .filter((value): value is string => value !== null);
-    const allowedOrigins = new Set([expectedOrigin, ...configuredOrigins].filter(
+    const replitDevOrigins: string[] = [];
+    if (req.app.get("env") === "development") {
+      const devDomain = process.env.REPLIT_DEV_DOMAIN?.trim();
+      if (devDomain) {
+        const port = process.env.BIND_PORT?.trim() || process.env.PORT?.trim() || "5000";
+        for (const candidate of [`https://${devDomain}`, `https://${devDomain}:${port}`]) {
+          const parsed = originFrom(candidate);
+          if (parsed) replitDevOrigins.push(parsed);
+        }
+      }
+    }
+    const allowedOrigins = new Set([expectedOrigin, ...configuredOrigins, ...replitDevOrigins].filter(
       (value): value is string => value !== null,
     ));
 

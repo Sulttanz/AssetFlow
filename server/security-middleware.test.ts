@@ -123,4 +123,52 @@ describe("application security middleware", () => {
     });
     expect(response.headers.get("strict-transport-security")).toBe("max-age=31536000");
   });
+
+  it("allows the Replit development preview origin on its mapped port in development only", async () => {
+    vi.stubEnv("REPLIT_DEV_DOMAIN", "preview-test.sisko.replit.dev");
+    vi.stubEnv("PORT", "5000");
+
+    const devApp = express();
+    devApp.set("env", "development");
+    devApp.use("/api", apiSecurityMiddleware(recordEvent));
+    devApp.post("/api/probe", (_req, res) => res.status(204).end());
+    const devServer = devApp.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => devServer.once("listening", resolve));
+    const address = devServer.address();
+    if (!address || typeof address === "string") throw new Error("Test server did not bind a port");
+    const devBaseUrl = `http://127.0.0.1:${address.port}`;
+
+    try {
+      const allowed = await fetch(`${devBaseUrl}/api/probe`, {
+        method: "POST",
+        headers: {
+          Origin: "https://preview-test.sisko.replit.dev:5000",
+          "Sec-Fetch-Site": "same-origin",
+        },
+      });
+      expect(allowed.status).toBe(204);
+
+      const blocked = await fetch(`${devBaseUrl}/api/probe`, {
+        method: "POST",
+        headers: {
+          Origin: "https://other-site.sisko.replit.dev:5000",
+          "Sec-Fetch-Site": "cross-site",
+        },
+      });
+      expect(blocked.status).toBe(403);
+    } finally {
+      devServer.closeAllConnections();
+      await new Promise<void>(resolve => devServer.close(() => resolve()));
+    }
+
+    // Outside development (e.g., production/test), REPLIT_DEV_DOMAIN is never allowlisted.
+    const nonDevBlocked = await fetch(`${baseUrl}/api/probe`, {
+      method: "POST",
+      headers: {
+        Origin: "https://preview-test.sisko.replit.dev:5000",
+        "Sec-Fetch-Site": "same-origin",
+      },
+    });
+    expect(nonDevBlocked.status).toBe(403);
+  });
 });
