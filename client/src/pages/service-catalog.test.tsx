@@ -96,7 +96,7 @@ describe("service catalog", () => {
     expect(screen.queryByRole("button", { name: "Create service" })).toBeNull();
   });
 
-  it("shows pending approvals to managers with the appropriate queue tab", async () => {
+  it("shows the approval queue without catalog browsing or management controls", async () => {
     testState.user = { id: "manager-1", roles: [{ name: "it_manager" }], permissions: [] };
     testState.options = { ...testState.options, canManage: true, canApprove: true };
     testState.approvals = [{
@@ -114,10 +114,29 @@ describe("service catalog", () => {
 
     window.history.replaceState({}, "", "/service-catalog?tab=approvals");
     render(<ServiceCatalog />);
-    expect(screen.getByRole("tab", { name: /Pending approvals/ })).toBeTruthy();
-    const approvalPanel = await screen.findByRole("tabpanel");
-    expect(approvalPanel.textContent).toContain("SR-PENDING-1");
-    expect(approvalPanel.textContent).toContain("A. Requester");
+    expect(await screen.findByRole("heading", { name: "Approval Queue" })).toBeTruthy();
+    expect(screen.getByText("SR-PENDING-1")).toBeTruthy();
+    expect(screen.getByText(/requested by A. Requester/)).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Catalog management" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Browse services" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create service" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit service" })).toBeNull();
+    expect(screen.queryByTestId("service-catalog-management-list")).toBeNull();
+  });
+
+  it("keeps catalog management available from the service catalog route", () => {
+    testState.user = { id: "manager-1", roles: [{ name: "it_manager" }], permissions: [] };
+    testState.options = { ...testState.options, canManage: true, canApprove: true };
+    window.history.replaceState({}, "", "/service-catalog");
+    render(<ServiceCatalog />);
+    expect(screen.getByRole("tab", { name: "Catalog management" })).toBeTruthy();
+  });
+
+  it("returns users without approval rights to the service catalog instead of an empty view", async () => {
+    window.history.replaceState({}, "", "/service-catalog?tab=approvals");
+    render(<ServiceCatalog />);
+    expect(await screen.findByTestId("service-catalog-list")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Approval Queue" })).toBeNull();
   });
 
   it("confirms a submission accessibly and keeps the requester on Browse services", async () => {

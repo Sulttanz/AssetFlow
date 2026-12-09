@@ -69,3 +69,10 @@ Keep request approval separate from the fulfillment stage. The new stage field i
 **Why:** approval decisions are not fulfillment progress, and existing rows must remain compatible without a startup backfill; asset assignment must not leave a request completed if another workflow already claimed the asset.
 
 **How to apply:** use explicit approval, assignment, and fulfillment endpoints; route completion through the transactional storage method and keep the conditional asset claim.
+
+## Requester-visible activity attribution
+Requesters may see the actor's display name, action, and timestamp for allowlisted lifecycle events such as assignment, status, approval, closure, and fulfillment changes. Do not include internal activity details in this feed; staff-only views retain the full history.
+
+**Why:** requesters need to know who handled or closed their ticket without exposing internal notes or assignment-group details.
+
+**How to apply:** authorize access to the record first, filter requester activity by public action, and project only the actor name/action/timestamp.

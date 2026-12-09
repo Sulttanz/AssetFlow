@@ -155,9 +155,12 @@ describe.runIf(enabled)("Project-scoped incident portal over HTTP", () => {
     });
     const activity = await request(`/api/incidents/${created.body.id}/activity`);
     expect(activity.body).toEqual(expect.arrayContaining([expect.objectContaining({ action: "Comment" })]));
+    expect(activity.body).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: "Assignment updated", actorName: `Portal ${suffix}` }),
+    ]));
+    expect(activity.body.find((entry: { action: string }) => entry.action === "Assignment updated")).not.toHaveProperty("details");
     expect(JSON.stringify(activity.body)).not.toContain("Additional troubleshooting details");
     expect(JSON.stringify(activity.body)).not.toContain("Private assignment group");
-    expect(activity.body.some((entry: { action: string }) => entry.action === "Assignment updated")).toBe(false);
     expect((await request(`/api/incidents/${created.body.id}`, "GET", undefined, outsiderCookie)).status).toBe(403);
     expect((await request(`/api/incidents/${created.body.id}/activity`, "GET", undefined, outsiderCookie)).status).toBe(403);
     const form = new FormData();

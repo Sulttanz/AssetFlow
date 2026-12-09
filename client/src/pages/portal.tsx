@@ -22,8 +22,8 @@ type CatalogItem = {
   slaHours?: number | null; requiresApproval?: boolean; status?: string;
 };
 type Article = { id: string; title: string; summary?: string | null; content?: string | null; excerpt?: string | null; category?: string | null; updatedAt?: string | null };
-type Incident = { id: string; incidentNumber: string; title: string; status: string; creatorId?: string | null; requesterId?: string | null; createdAt?: string | null; resolvedAt?: string | null; closedAt?: string | null; responseDueAt?: string | null; resolveDueAt?: string | null };
-type ServiceRequest = { id: string; requestNumber: string; title: string; requesterId: string; fulfillmentStage?: string | null; fulfillmentStatus?: string | null; approvalStatus?: string | null; createdAt?: string | null; completedAt?: string | null; targetFulfillmentDate?: string | null };
+type Incident = { id: string; incidentNumber: string; title: string; status: string; assigneeName?: string | null; creatorId?: string | null; requesterId?: string | null; createdAt?: string | null; resolvedAt?: string | null; closedAt?: string | null; responseDueAt?: string | null; resolveDueAt?: string | null };
+type ServiceRequest = { id: string; requestNumber: string; title: string; requesterId: string; assigneeName?: string | null; fulfillmentStage?: string | null; fulfillmentStatus?: string | null; approvalStatus?: string | null; createdAt?: string | null; completedAt?: string | null; targetFulfillmentDate?: string | null };
 type ServiceRequestDetail = ServiceRequest & { description?: string | null };
 type ProjectChange = { id: string; changeNumber: string; title: string; status: string; createdAt?: string | null; scheduledEnd?: string | null };
 type ChangePage = { changes: ProjectChange[]; total: number };
@@ -33,7 +33,7 @@ type ProjectChangeDetail = ProjectChange & {
   scheduledStart?: string | null;
   linkedProjectTask?: { id: string; title: string } | null;
 };
-type ActivityRow = { id: string; ticket: string; title: string; type: string; status: string; createdAt?: string | null; target?: string | null; resolvedAt?: string | null; completedAt?: string | null; closedAt?: string | null };
+type ActivityRow = { id: string; ticket: string; title: string; type: string; status: string; handlerName?: string | null; createdAt?: string | null; target?: string | null; resolvedAt?: string | null; completedAt?: string | null; closedAt?: string | null };
 type TicketActivity = { id: string; action: string; details?: string | null; actorName?: string | null; createdAt?: string | null };
 
 type CustodyReceipt = {
@@ -178,8 +178,8 @@ export default function PortalPage() {
     return catalog.filter(item => `${item.title} ${item.description ?? ""} ${item.category ?? ""}`.toLowerCase().includes(term)).slice(0, 4);
   }, [catalog, queryTerm]);
   const rows: ActivityRow[] = useMemo(() => [
-    ...(incidentsQuery.data ?? []).map(row => ({ id: row.id, ticket: row.incidentNumber, title: row.title, type: "Incident", status: row.status, createdAt: row.createdAt, target: row.resolveDueAt ?? row.responseDueAt, resolvedAt: row.resolvedAt, closedAt: row.closedAt })),
-    ...(requestsQuery.data ?? []).map(row => ({ id: row.id, ticket: row.requestNumber, title: row.title, type: "Service request", status: row.fulfillmentStage ?? row.fulfillmentStatus ?? row.approvalStatus ?? "Submitted", createdAt: row.createdAt, target: row.targetFulfillmentDate, completedAt: row.completedAt })),
+    ...(incidentsQuery.data ?? []).map(row => ({ id: row.id, ticket: row.incidentNumber, title: row.title, type: "Incident", status: row.status, handlerName: row.assigneeName, createdAt: row.createdAt, target: row.resolveDueAt ?? row.responseDueAt, resolvedAt: row.resolvedAt, closedAt: row.closedAt })),
+    ...(requestsQuery.data ?? []).map(row => ({ id: row.id, ticket: row.requestNumber, title: row.title, type: "Service request", status: row.fulfillmentStage ?? row.fulfillmentStatus ?? row.approvalStatus ?? "Submitted", handlerName: row.assigneeName, createdAt: row.createdAt, target: row.targetFulfillmentDate, completedAt: row.completedAt })),
     ...(changesQuery.data?.changes ?? []).map(row => ({ id: row.id, ticket: row.changeNumber, title: row.title, type: "Change", status: row.status, createdAt: row.createdAt, target: row.scheduledEnd })),
   ].sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime()), [incidentsQuery.data, requestsQuery.data, changesQuery.data]);
 
@@ -278,7 +278,7 @@ export default function PortalPage() {
         {activityLoading ? <div className="space-y-3 p-6" aria-label="Loading activity">{[0, 1, 2].map(index => <div key={index} className="h-12 animate-pulse rounded-xl bg-[#f0f4f1]" />)}</div>
           : activityError ? <div className="p-10 text-center"><CircleHelp className="mx-auto h-8 w-8 text-[#a1b3ae]" /><p className="mt-3 font-semibold">Your activity could not load</p><p className="mt-1 text-sm text-[#7c908d]">Check your connection and try again.</p><Button variant="outline" className="mt-4 rounded-full" onClick={refetchActivity}>Try again</Button></div>
            : rows.length === 0 ? <div className="px-6 py-14 text-center"><div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-[#edf4ef] text-[#64847b]"><FileText className="h-5 w-5" /></div><h3 className="mt-4 font-semibold">Nothing here just yet</h3><p className="mx-auto mt-1 max-w-sm text-sm text-[#7a8e8b]">When you report an issue or submit a request, you can follow it here.</p><Button asChild className="mt-5 rounded-full bg-[#285f5d] hover:bg-[#1f514f]"><Link href="/incidents/new">Report an incident <ArrowRight className="ml-2 h-4 w-4" /></Link></Button></div>
-           : <div className="overflow-x-auto"><Table><TableHeader><TableRow className="border-[#e6ece9] hover:bg-transparent"><TableHead className="pl-6 text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Ticket ID</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Title</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Type</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Status</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Submitted</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">{t("Resolved / completed")}</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">{t("Closed")}</TableHead><TableHead className="pr-6 text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Target date</TableHead></TableRow></TableHeader><TableBody>
+            : <div className="overflow-x-auto"><Table><TableHeader><TableRow className="border-[#e6ece9] hover:bg-transparent"><TableHead className="pl-6 text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Ticket ID</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Title</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Type</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Status</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Handled by</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Submitted</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">{t("Resolved / completed")}</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">{t("Closed")}</TableHead><TableHead className="pr-6 text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Target date</TableHead></TableRow></TableHeader><TableBody>
             {rows.map(row => <TableRow key={`${row.type}-${row.id}`} className="border-[#edf1ee]">
               <TableCell className="whitespace-nowrap pl-6 font-mono text-xs font-semibold text-[#56716e]">
                 {row.type === "Incident"
@@ -293,6 +293,7 @@ export default function PortalPage() {
                 const completionDates = ticketCompletionDates(row);
                 return <>
                   <TableCell><StatusPill status={row.status} /></TableCell>
+                  <TableCell className="whitespace-nowrap text-sm text-[#768985]">{row.handlerName || "Not assigned"}</TableCell>
                   <TableCell className="whitespace-nowrap text-sm text-[#768985]">{dateLabel(row.createdAt)}</TableCell>
                   <TableCell className="whitespace-nowrap text-sm text-[#768985]">{dateLabel(completionDates.resolvedOrCompletedAt)}</TableCell>
                   <TableCell className="whitespace-nowrap text-sm text-[#768985]">{dateLabel(completionDates.closedAt)}</TableCell>
@@ -376,7 +377,7 @@ export default function PortalPage() {
                       : (serviceRequestActivityQuery.data ?? []).length === 0 ? <p className="mt-2 text-sm text-muted-foreground">No updates yet.</p>
                         : <div className="mt-2 max-h-48 space-y-3 overflow-y-auto border-l pl-4">{(serviceRequestActivityQuery.data ?? []).map(entry => <div key={entry.id}>
                           <p className="text-sm font-medium">{t(entry.action)}</p>
-                          <p className="text-xs text-muted-foreground">{entry.createdAt ? formatDateTimeMinute(entry.createdAt) : ""}</p>
+                          <p className="text-xs text-muted-foreground">{entry.actorName ?? "Support"}{entry.createdAt ? ` · ${formatDateTimeMinute(entry.createdAt)}` : ""}</p>
                         </div>)}</div>}
                 </section>
               </div>}

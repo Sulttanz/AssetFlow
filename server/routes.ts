@@ -2367,7 +2367,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const rows = await db.select({
         id: incidentActivities.id, action: incidentActivities.action, details: incidentActivities.details,
         createdAt: incidentActivities.createdAt, actorId: incidentActivities.actorId,
-        actorName: users.username,
+        actorName: sql<string | null>`COALESCE(NULLIF(BTRIM(CONCAT_WS(' ', NULLIF(BTRIM(${users.firstName}), ''), NULLIF(BTRIM(${users.lastName}), ''))), ''), ${users.username})`,
       }).from(incidentActivities).leftJoin(users, eq(users.id, incidentActivities.actorId))
         .where(eq(incidentActivities.incidentId, incident.id));
       const permissions = await storage.getUserPermissions(req.user.id);
@@ -2375,10 +2375,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ["ticket_manage", "ticket_view_all", "system_admin"].includes(permission),
       );
       if (canViewStaffActivity) return res.json(rows);
-      const requesterVisibleActions = new Set(["Incident created", "Status changed", "Comment"]);
+      const requesterVisibleActions = new Set([
+        "Incident created", "Status changed", "Incident details updated",
+        "Assignment updated", "Comment", "Attachment uploaded",
+      ]);
       res.json(rows
         .filter(row => requesterVisibleActions.has(row.action))
-        .map(({ id, action, createdAt }) => ({ id, action, createdAt })));
+        .map(({ id, action, createdAt, actorName }) => ({ id, action, createdAt, actorName })));
     } catch (error) {
       respondWithApiError(res, error, "Failed to fetch incident activity");
     }
@@ -2691,7 +2694,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         await tx.insert(incidentActivities).values({
           incidentId: updated.id,
           actorId: (req as any).user.id,
-          action: "Incident details updated",
+          action: parsed.status !== undefined && parsed.status !== current.status ? "Status changed" : "Incident details updated",
           details: `Updated fields: ${Object.keys(parsed).join(", ")}`,
         });
         return updated;
@@ -2878,7 +2881,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         id: serviceRequestActivities.id, action: serviceRequestActivities.action,
         details: serviceRequestActivities.details, createdAt: serviceRequestActivities.createdAt,
         actorId: serviceRequestActivities.actorId,
-        actorName: users.username,
+        actorName: sql<string | null>`COALESCE(NULLIF(BTRIM(CONCAT_WS(' ', NULLIF(BTRIM(${users.firstName}), ''), NULLIF(BTRIM(${users.lastName}), ''))), ''), ${users.username})`,
       }).from(serviceRequestActivities)
         .leftJoin(users, eq(users.id, serviceRequestActivities.actorId))
         .where(eq(serviceRequestActivities.serviceRequestId, request.id));
@@ -2890,11 +2893,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const requesterVisibleActions = new Set([
         "Request submitted", "Request closed", "Request approved", "Request rejected",
         "Fulfillment stage changed", "Approval status changed",
-        "Catalog request submitted", "Consumable delivered",
+        "Assignment updated", "Catalog request submitted", "Consumable delivered",
+        "Attachment uploaded",
       ]);
       res.json(entries
         .filter(entry => requesterVisibleActions.has(entry.action))
-        .map(({ id, action, createdAt }) => ({ id, action, createdAt })));
+        .map(({ id, action, createdAt, actorName }) => ({ id, action, createdAt, actorName })));
     } catch (error) {
       respondWithApiError(res, error, "Failed to fetch service request activity");
     }
