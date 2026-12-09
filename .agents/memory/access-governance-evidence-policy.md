@@ -14,3 +14,9 @@ Lifecycle evidence is retained independently of business-data reset choices. Ope
 **Why:** Immutable audit history is part of the requested access governance contract; successful deletion is less important than evidence preservation.
 
 **How to apply:** Classify new governance evidence/configuration tables explicitly in reset policy and verify retained foreign keys when adding tables.
+
+Explicit time-bound renewals extend the existing grant in place instead of creating an overlapping entitlement.
+
+**Why:** Renewal must preserve the original approval/provisioning evidence and must not become a general duplicate-request bypass.
+
+**How to apply:** Keep renewals auditable and separate from ordinary new-request submission; a new time-bound request alone is not a renewal exception.

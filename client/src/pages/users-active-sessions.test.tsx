@@ -1,6 +1,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthProvider } from "@/hooks/use-auth";
+
+vi.mock("@/hooks/use-auth", () => ({
+  useAuth: () => ({ user: null, cabAlertStatus: "none" }),
+}));
 
 const state = vi.hoisted(() => ({
   queryOptions: [] as any[],
@@ -74,7 +77,7 @@ describe("Users active-session dashboard filter", () => {
   });
 
   it("shows only currently signed-in users and reads the session list without writing", async () => {
-    render(<AuthProvider><UsersPage /></AuthProvider>);
+    render(<UsersPage />);
     expect(await screen.findByTestId("text-name-active-user")).toBeTruthy();
     expect(screen.queryByTestId("text-name-other-user")).toBeNull();
     expect(screen.getByText(/Showing current signed-in users/)).toBeTruthy();
@@ -106,7 +109,7 @@ describe("Users active-session dashboard filter", () => {
 
   it("does not show unrelated user rows when live session details are unavailable", () => {
     state.activeSessions = { available: false, total: 0, page: 1, pageSize: 25, users: [] };
-    render(<AuthProvider><UsersPage /></AuthProvider>);
+    render(<UsersPage />);
     expect(screen.queryByTestId("text-name-active-user")).toBeNull();
     expect(screen.queryByTestId("text-name-other-user")).toBeNull();
     expect(screen.getByRole("status").textContent).toContain("Current signed-in session details are temporarily unavailable.");

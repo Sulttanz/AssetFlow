@@ -8,9 +8,12 @@ import { Input } from "./input";
 import { Button } from "./button";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./table";
 import Header from "@/components/layout/header";
-import { AuthProvider } from "@/hooks/use-auth";
 import Reports from "@/pages/reports";
 import { ChartContainer } from "./chart";
+
+vi.mock("@/hooks/use-auth", () => ({
+  useAuth: () => ({ user: null, cabAlertStatus: "none" }),
+}));
 
 vi.mock("@tanstack/react-query", async importOriginal => ({
   ...await importOriginal<typeof import("@tanstack/react-query")>(),
@@ -79,7 +82,7 @@ describe("Shared enterprise design system", () => {
   it("keeps header actions, notification naming and search accessible and functional", () => {
     const add = vi.fn();
     const search = vi.fn();
-    render(<AuthProvider><Header title="Assets" description="Inventory" addButtonText="Add Asset" onAddClick={add} onSearch={search} /></AuthProvider>);
+    render(<Header title="Assets" description="Inventory" addButtonText="Add Asset" onAddClick={add} onSearch={search} />);
     expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Add Asset" }));
     fireEvent.change(screen.getByTestId("search-input"), { target: { value: "laptop" } });

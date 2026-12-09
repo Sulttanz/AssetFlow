@@ -6298,8 +6298,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ),
       )
       : and(
-        eq(employeeAccessRights.catalogSource, target.source),
-        isNull(employeeAccessRights.catalogItemId),
         eq(employeeAccessRights.accessType, target.accessType),
         sql`lower(btrim(${employeeAccessRights.applicationName})) = ${normalizedTargetName}`,
       );
@@ -6336,6 +6334,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         { status: 409 },
       );
     }
+  };
+
+  const lockAccessRequest = async (executor: any, rightId: string) => {
+    // Use the same employee-before-grant lock order as renewals and revocations.
+    // Locking the grant first could deadlock against those existing workflows.
+    const [snapshot] = await executor.select({ employeeId: employeeAccessRights.employeeId })
+      .from(employeeAccessRights).where(eq(employeeAccessRights.id, rightId));
+    if (!snapshot) throw Object.assign(new Error("Access request not found"), { status: 404 });
+    const [employee] = await executor.select({ id: employees.id, status: employees.status }).from(employees)
+      .where(eq(employees.id, snapshot.employeeId)).for("update");
+    const [current] = await executor.select().from(employeeAccessRights)
+      .where(eq(employeeAccessRights.id, rightId)).for("update");
+    if (!current) throw Object.assign(new Error("Access request not found"), { status: 404 });
+    return {
+      current: current as typeof employeeAccessRights.$inferSelect,
+      employeeStatus: employee?.status ?? null,
+    };
   };
 
   const findAccessSodConflicts = async (
@@ -7372,18 +7387,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { reason } = accessGovernanceReasonSchema.parse(req.body);
       const actor = req.user as any;
       const result = await db.transaction(async tx => {
-        const [current] = await tx.select().from(employeeAccessRights)
-          .where(eq(employeeAccessRights.id, req.params.rightId)).for("update");
-        if (!current) throw Object.assign(new Error("Access request not found"), { status: 404 });
+        const { current } = await lockAccessRequest(tx, req.params.rightId);
         if (current.status !== "pending_approval") throw Object.assign(new Error("Only requests awaiting approval can be approved"), { status: 409 });
         const approvalPolicy = await readAccessApprovalPolicy(tx);
         const isSelfApproval = Boolean(current.requestedByUserId && current.requestedByUserId === actor?.id);
         if (isSelfApproval && !approvalPolicy.allowSelfApproval) {
           throw Object.assign(new Error("A requester cannot approve their own access request"), { status: 409 });
         }
-        const [employee] = await tx.select({ id: employees.id }).from(employees)
-          .where(eq(employees.id, current.employeeId)).for("update");
-        if (!employee) throw Object.assign(new Error("The access request employee no longer exists"), { status: 409 });
         await assertNoDuplicateAccessGrants(tx, [current.employeeId], {
           source: current.catalogSource,
           id: current.catalogItemId,
@@ -7463,9 +7473,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { evidence } = accessProvisionSchema.parse(req.body);
       const actor = req.user as any;
       const result = await db.transaction(async tx => {
-        const [current] = await tx.select().from(employeeAccessRights)
-          .where(eq(employeeAccessRights.id, req.params.rightId)).for("update");
-        if (!current) throw Object.assign(new Error("Access request not found"), { status: 404 });
+        const { current, employeeStatus } = await lockAccessRequest(tx, req.params.rightId);
         if (current.status !== "pending_provisioning" || !current.approvedAt) {
           throw Object.assign(new Error("Only approved requests awaiting fulfillment can be provisioned"), { status: 409 });
         }
@@ -7476,9 +7484,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (isSelfFulfillment && !approvalPolicy.allowSelfFulfillment) {
           throw Object.assign(new Error("The requester or approver cannot fulfill the same access request"), { status: 409 });
         }
-        const [employee] = await tx.select({ status: employees.status }).from(employees)
-          .where(eq(employees.id, current.employeeId)).for("update");
-        if (!employee || String(employee.status ?? "").trim().toLowerCase() !== "active") {
+        if (String(employeeStatus ?? "").trim().toLowerCase() !== "active") {
           throw Object.assign(new Error("Access cannot be provisioned for an inactive employee"), { status: 409 });
         }
         await assertNoDuplicateAccessGrants(tx, [current.employeeId], {
@@ -7798,7 +7804,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!current) throw Object.assign(new Error("Access entitlement is not available to extend"), { status: 404 });
         // This is the explicitly audited renewal/extension path: it updates the
         // existing grant in place and records a Renewed event instead of creating
-        // a second grant that would bypass duplicate prevention.
+        // a second grant. Re-verify duplicate prevention so reactivating an expired
+        // grant cannot duplicate a newer pending or active replacement grant.
+        await assertNoDuplicateAccessGrants(tx, [employee.id], {
+          source: current.catalogSource,
+          id: current.catalogItemId,
+          accessType: current.accessType,
+          name: current.applicationName,
+        }, current.privilegeLevel, current.id);
         if (input.businessJustification === "Legacy access record - justification pending review") {
           throw Object.assign(new Error("Enter a current business justification before extending access"), { status: 400 });
         }

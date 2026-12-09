@@ -784,6 +784,85 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     expect(events.some(event => event.eventType === "Provisioned")).toBe(false);
   });
 
+  it("blocks extending an expired grant when a pending or active replacement grant exists", async () => {
+    for (const replacementStatus of ["pending_approval", "pending_provisioning", "active"] as const) {
+      const recipient = await createActiveEmployee("Expired", `Extend-${replacementStatus}`);
+      const [expiredGrant] = await db.insert(employeeAccessRights).values({
+        employeeId: recipient.id,
+        applicationName: `${prefix} application`,
+        accessType: "application",
+        catalogSource: "application",
+        catalogItemId: applicationId,
+        privilegeLevel: "standard_user",
+        businessJustification: "Earlier time-bound grant that expired",
+        grantDate: "2025-01-01",
+        expiresAt: "2025-06-01",
+        grantType: "time_bound",
+        status: "expired",
+      }).returning();
+      await db.insert(employeeAccessRights).values({
+        employeeId: recipient.id,
+        applicationName: `${prefix} application`,
+        accessType: "application",
+        catalogSource: "application",
+        catalogItemId: applicationId,
+        privilegeLevel: "standard_user",
+        businessJustification: "Replacement grant created after expiry",
+        grantDate: "2026-12-01",
+        grantType: "permanent",
+        status: replacementStatus,
+      });
+
+      const extended = await request(approverId, `/api/employees/${recipient.id}/access-rights/${expiredGrant.id}/extend`, "POST", {
+        days: 60,
+        businessJustification: "Attempt to reactivate expired grant alongside replacement",
+      });
+      expect(extended.response.status, JSON.stringify(extended.data)).toBe(409);
+      expect(extended.data.message).toMatch(/already exists or is awaiting approval/i);
+      const [unchanged] = await db.select().from(employeeAccessRights).where(eq(employeeAccessRights.id, expiredGrant.id));
+      expect(unchanged.status).toBe("expired");
+      expect(unchanged.expiresAt).toBe("2025-06-01");
+      const events = await db.select().from(employeeAccessGovernanceEvents)
+        .where(eq(employeeAccessGovernanceEvents.accessRightId, expiredGrant.id));
+      expect(events.some(event => event.eventType === "Renewed")).toBe(false);
+    }
+
+    const legacyRecipient = await createActiveEmployee("Legacy", "Expired-Extend");
+    const [expiredLegacy] = await db.insert(employeeAccessRights).values({
+      employeeId: legacyRecipient.id,
+      applicationName: `${prefix} application`,
+      accessType: "application",
+      catalogSource: "legacy",
+      catalogItemId: null,
+      privilegeLevel: "standard_user",
+      businessJustification: "Legacy grant that expired before CMDB catalog onboarding",
+      grantDate: "2025-01-01",
+      expiresAt: "2025-06-01",
+      grantType: "time_bound",
+      status: "expired",
+    }).returning();
+    await db.insert(employeeAccessRights).values({
+      employeeId: legacyRecipient.id,
+      applicationName: `${prefix} application`,
+      accessType: "application",
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeLevel: "standard_user",
+      businessJustification: "Newer CMDB catalog grant replacing legacy access",
+      grantDate: "2026-12-01",
+      grantType: "permanent",
+      status: "active",
+    });
+
+    const extendedLegacy = await request(approverId, `/api/employees/${legacyRecipient.id}/access-rights/${expiredLegacy.id}/extend`, "POST", {
+      days: 60,
+      businessJustification: "Attempt to reactivate expired legacy grant alongside catalog grant",
+    });
+    expect(extendedLegacy.response.status, JSON.stringify(extendedLegacy.data)).toBe(409);
+    const [unchangedLegacy] = await db.select().from(employeeAccessRights).where(eq(employeeAccessRights.id, expiredLegacy.id));
+    expect(unchangedLegacy.status).toBe("expired");
+  });
+
   it("bulk-certifies and revokes eligible grants, flags movers, and resolves fresh delegated reviewers", async () => {
     const [lockedEmployee] = await db.insert(employees).values({
       firstName: "Mover",

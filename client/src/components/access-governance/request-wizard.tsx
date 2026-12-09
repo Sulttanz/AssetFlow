@@ -225,7 +225,7 @@ export function AccessRequestWizard({
     },
     onError: (error: Error) => toast({
       title: t("Could not submit access request"),
-      description: error.message,
+      description: t(error.message),
       variant: "destructive",
     }),
   });

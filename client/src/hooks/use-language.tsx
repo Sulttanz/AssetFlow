@@ -716,6 +716,7 @@ const arabic: Record<string, string> = {
   "Location": "الموقع",
   "Missing required field": "حقل مطلوب مفقود",
   "Enter a valid email address.": "أدخل عنوان بريد إلكتروني صالحاً.",
+  "An access grant for this employee, target, and entitlement tier already exists or is awaiting approval": "توجد بالفعل صلاحية وصول لهذا الموظف إلى نفس المورد وبنفس مستوى الصلاحية، أو أن الطلب ينتظر الموافقة",
   "Email address already exists.": "عنوان البريد الإلكتروني مستخدم بالفعل.",
   "Employee ID already exists.": "رقم الموظف مستخدم بالفعل.",
   "Department must match an existing department.": "يجب أن يطابق القسم قسماً موجوداً.",

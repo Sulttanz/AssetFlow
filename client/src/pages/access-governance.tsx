@@ -391,7 +391,7 @@ export default function AccessGovernance() {
     },
     onError: (mutationError: Error) => toast({
       title: t("Could not update access grant"),
-      description: mutationError.message,
+      description: t(mutationError.message),
       variant: "destructive",
     }),
   });
