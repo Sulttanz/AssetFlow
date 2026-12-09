@@ -16,13 +16,15 @@ describe("development frontend error recovery", () => {
 
   it("keeps live optimized modules outside the directory replaced by dependency installs", () => {
     const config = readFileSync("vite.config.ts", "utf8");
-    expect(config).toContain('cacheDir: path.resolve(import.meta.dirname, ".local/cache/assetflow-vite")');
+    expect(config).toContain('cacheDir: path.resolve(import.meta.dirname, "generated-artifacts/vite-cache")');
     expect(config).not.toMatch(/cacheDir:[^\n]*node_modules/);
+    // Replit's preview proxy 404s module URLs that pass through dot-directories.
+    expect(config).not.toMatch(/cacheDir:[^\n]*["/]\.[^/"]/);
     for (const ignore of [".gitignore", ".replitignore"]) {
-      expect(readFileSync(ignore, "utf8")).toContain("/.local/cache/");
+      expect(readFileSync(ignore, "utf8")).toContain("/generated-artifacts/");
     }
     // Tests must not reuse or clear the running application's optimizer.
-    expect(readFileSync("vitest.config.ts", "utf8")).not.toContain(".local/cache/assetflow-vite");
+    expect(readFileSync("vitest.config.ts", "utf8")).not.toContain("generated-artifacts/vite-cache");
   });
 
   it("resolves a single React runtime and optimizes it before lazy pages load", () => {

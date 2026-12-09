@@ -10,7 +10,9 @@ export default defineConfig({
   // npm ci replaces node_modules during post-merge setup, even while the dev
   // server is running. Keep its live optimizer files outside that directory
   // and separate from Vitest so open tabs never lose their module graph.
-  cacheDir: path.resolve(import.meta.dirname, ".local/cache/assetflow-vite"),
+  // The path must not contain a dot-directory: Replit's preview proxy returns
+  // 404 for /@fs/.../.local/... module URLs, leaving the preview blank.
+  cacheDir: path.resolve(import.meta.dirname, "generated-artifacts/vite-cache"),
   optimizeDeps: {
     include: [
       "react", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime",

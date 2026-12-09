@@ -87,3 +87,4 @@
 - [Debounced filter test races](debounced-filter-test-races.md) — wait for the settled request with every filter before acting; identical counts can hide pending debounce refetches.
 - [Real-browser idle logout checks](real-browser-idle-logout-checks.md) — isolate one tab's idle timer with a lagged clock; failed idle logout lets that tab return to private pages.
 - [Replit preview framing](replit-preview-framing.md) — direct loads can work while preview is blank; dev must not send X-Frame-Options SAMEORIGIN.
+- [Vite cache outside dot-directories](vite-cache-dot-directory.md) — preview proxy 404s /@fs URLs through hidden folders like .local; keep Vite cacheDir in a non-hidden ignored folder.
