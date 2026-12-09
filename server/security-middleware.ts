@@ -86,7 +86,7 @@ export const securityHeaders: RequestHandler = (req, res, next) => {
   // Vite React Refresh injects a development-only inline preamble.
   const devScriptPolicy = isDevelopment ? " 'unsafe-inline' 'unsafe-eval'" : "";
   const frameAncestors = isDevelopment
-    ? "'self' https://replit.com https://*.replit.com"
+    ? "'self' https://replit.com https://*.replit.com https://*.replit.dev"
     : "'self'";
   res.setHeader(
     "Content-Security-Policy",
@@ -106,7 +106,9 @@ export const securityHeaders: RequestHandler = (req, res, next) => {
       `frame-ancestors ${frameAncestors}`,
     ].join("; "),
   );
-  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  // Replit serves the development app in a cross-origin preview iframe.
+  // CSP frame-ancestors is the allowlist there; SAMEORIGIN would block it.
+  if (!isDevelopment) res.setHeader("X-Frame-Options", "SAMEORIGIN");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("X-Permitted-Cross-Domain-Policies", "none");

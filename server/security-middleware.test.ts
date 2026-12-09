@@ -46,6 +46,30 @@ describe("application security middleware", () => {
     expect(response.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
   });
 
+  it("allows Replit preview framing in development while retaining production frame protection", async () => {
+    const devApp = express();
+    devApp.set("env", "development");
+    devApp.use(securityHeaders);
+    devApp.get("/probe", (_req, res) => res.status(204).end());
+    const devServer = devApp.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => devServer.once("listening", resolve));
+    const address = devServer.address();
+
+    try {
+      if (!address || typeof address === "string") throw new Error("Test server did not bind a port");
+      const response = await fetch(`http://127.0.0.1:${address.port}/probe`);
+      const csp = response.headers.get("content-security-policy") ?? "";
+
+      expect(response.status).toBe(204);
+      expect(csp).toContain("https://*.replit.com");
+      expect(csp).toContain("https://*.replit.dev");
+      expect(response.headers.get("x-frame-options")).toBeNull();
+    } finally {
+      devServer.closeAllConnections();
+      await new Promise<void>(resolve => devServer.close(() => resolve()));
+    }
+  });
+
   it("allows same-origin browser mutations and non-browser API clients", async () => {
     const sameOrigin = await fetch(`${baseUrl}/api/probe`, {
       method: "POST",
