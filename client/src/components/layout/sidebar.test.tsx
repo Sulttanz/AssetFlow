@@ -178,6 +178,7 @@ describe("Enterprise sidebar navigation", () => {
     expect(isPersonaPageAllowed(["end_user"], [], "/my-assets")).toBe(false);
     expect(isPersonaPageAllowed(["end_user"], [], "/my-assets", "employee-linked")).toBe(true);
     expect(isPersonaPageAllowed(["end_user"], [], "/my-access")).toBe(false);
+    expect(isPersonaPageAllowed(["end_user"], ["my_assets_view"], "/my-access")).toBe(false);
     expect(isPersonaPageAllowed(["end_user"], [], "/my-access", "employee-linked")).toBe(true);
     state.user = user("it_manager");
     render(<Sidebar />);

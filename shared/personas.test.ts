@@ -31,6 +31,15 @@ describe("persona access policy", () => {
     expect(isPersonaApiAllowed(["end_user"], [], "/my/assets", "GET", "employee-1")).toBe(true);
     expect(isPersonaApiAllowed(["end_user"], [], "/my/asset-handovers", "GET")).toBe(false);
     expect(isPersonaApiAllowed(["end_user"], [], "/my/asset-handovers", "GET", "employee-1")).toBe(true);
+    expect(isPersonaApiAllowed(["end_user"], ["my_assets_view"], "/my/access-rights", "GET")).toBe(false);
+    expect(isPersonaApiAllowed(["end_user"], ["my_assets_view"], "/my/access-rights", "GET", "employee-1")).toBe(true);
+    expect(isPersonaApiAllowed(["end_user"], ["my_assets_view"], "/my/access-rights", "POST", "employee-1")).toBe(false);
+    expect(isPersonaApiAllowed(["it_agent"], [], "/my/access-rights", "GET", "employee-1")).toBe(true);
+    expect(isPersonaApiAllowed(["it_manager"], ["my_assets_view"], "/my/access-rights", "GET")).toBe(true);
+    expect(isPersonaApiAllowed(["auditor"], [], "/my/access-rights", "GET")).toBe(false);
+    expect(isPersonaPageAllowed(["end_user"], ["my_assets_view"], "/my-access")).toBe(false);
+    expect(isPersonaPageAllowed(["end_user"], ["my_assets_view"], "/my-access", "employee-1")).toBe(true);
+    expect(isPersonaPageAllowed(["it_agent"], [], "/my-access", "employee-1")).toBe(true);
     expect(isPersonaApiAllowed(["end_user"], [], "/dropdowns/options", "POST")).toBe(false);
     expect(isPersonaApiAllowed(["end_user"], [], "/dropdowns", "GET")).toBe(true);
     expect(isPersonaApiAllowed(["end_user"], [], "/system/version", "GET")).toBe(true);

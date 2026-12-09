@@ -37,9 +37,10 @@ const auth: RequestHandler = async (req, res, next) => {
   const id = req.get("x-test-user");
   if (!id) return void res.status(401).json({ message: "Authentication required" });
   const storage = (await import("./storage")).storage;
-  const [storedPermissions, roles] = await Promise.all([
+  const [storedPermissions, roles, account] = await Promise.all([
     storage.getUserPermissions(id),
     storage.getUserRoles(id),
+    storage.getUser(id),
   ]);
   const allowed = (req.get("x-test-permissions") ?? "").split(",").filter(Boolean);
   const permissions = storedPermissions.filter(permission => allowed.includes(permission));
@@ -47,7 +48,7 @@ const auth: RequestHandler = async (req, res, next) => {
     permissions.push("system_admin");
   }
   const role = req.get("x-test-role");
-  req.user = { id, username: id, permissions, ...(role ? { role } : {}) } as any;
+  req.user = { id, username: id, employeeId: account?.employeeId ?? null, permissions, ...(role ? { role } : {}) } as any;
   req.isAuthenticated = (() => true) as any;
   next();
 };
@@ -83,6 +84,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   const adminId = randomUUID();
   const personalAccessUserId = randomUUID();
   const otherAccessUserId = randomUUID();
+  const unlinkedAccessUserId = randomUUID();
   const permissions = [
     "access_governance_view",
     "access_request_create",
@@ -180,6 +182,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       { id: adminId, username: `${prefix}-admin`, password: "not-a-login-credential", firstName: "Access", lastName: "Administrator" },
       { id: personalAccessUserId, username: `${prefix}-personal`, password: "not-a-login-credential", firstName: "Personal", lastName: "Access" },
       { id: otherAccessUserId, username: `${prefix}-other-personal`, password: "not-a-login-credential", firstName: "Other", lastName: "Access" },
+      { id: unlinkedAccessUserId, username: `${prefix}-unlinked-personal`, password: "not-a-login-credential", firstName: "Unlinked", lastName: "Access" },
     ]);
     await db.insert(systemSettings).values([
       { key: "asset_id_prefix", value: "AST", description: "Asset ID prefix", category: "asset_management" },
@@ -247,6 +250,8 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       [requesterId, "it_manager"], [approverId, "it_manager"],
       [provisionerId, "it_agent"], [auditorId, "auditor"], [readOnlyId, "read_only_user"],
       [adminId, "system_admin"],
+      // Real persona roles so the central persona API guard is exercised for My Access.
+      [personalAccessUserId, "end_user"], [otherAccessUserId, "it_agent"], [unlinkedAccessUserId, "end_user"],
     ]) {
       const role = seededRoles.find(role => getStandardRoleKey(role.name) === roleKey);
       if (!role) throw new Error(`Missing standard role ${roleKey}`);
@@ -384,6 +389,10 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       ticketReference: `${prefix}-other-ticket`,
     })]);
     expect(JSON.stringify(other.data)).not.toContain("own-ticket");
+
+    // An end user without a linked employee record cannot use My Access.
+    const unlinked = await request(unlinkedAccessUserId, "/api/my/access-rights", "GET", undefined, "");
+    expect(unlinked.response.status, JSON.stringify(unlinked.data)).toBe(403);
   });
 
   it("uses strict default approval policy and restricts policy changes to administrators", async () => {

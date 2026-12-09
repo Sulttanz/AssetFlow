@@ -86,16 +86,16 @@ export default function MyAccessPage() {
                     {grants.length ? grants.map(grant => (
                       <TableRow key={grant.id}>
                         <TableCell className="min-w-40 font-medium">{grant.targetName || "—"}</TableCell>
-                        <TableCell>{t(labelFor(grant.targetType, t))}</TableCell>
+                        <TableCell>{labelFor(grant.targetType, t)}</TableCell>
                         <TableCell>{grant.entitlement || "—"}</TableCell>
                         <TableCell>
                           <Badge variant={grant.status === "active" ? "secondary" : "outline"}>
-                            {t(labelFor(grant.status, t))}
+                            {labelFor(grant.status, t)}
                           </Badge>
                         </TableCell>
                         <TableCell className="whitespace-nowrap">{grant.grantDate ? formatDateDisplay(grant.grantDate) : "—"}</TableCell>
                         <TableCell className="whitespace-nowrap">{grant.expiresAt ? formatDateDisplay(grant.expiresAt) : t("No expiry")}</TableCell>
-                        <TableCell>{t(labelFor(grant.grantType, t))}</TableCell>
+                        <TableCell>{labelFor(grant.grantType, t)}</TableCell>
                         <TableCell className="font-mono text-xs">{grant.ticketReference || "—"}</TableCell>
                       </TableRow>
                     )) : (

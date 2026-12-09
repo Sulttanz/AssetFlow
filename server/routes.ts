@@ -945,7 +945,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       req.body as Record<string, unknown>,
     );
     const personaGuardedPaths = [
-      "/access-governance", "/applications", "/servers", "/audit-logs", "/my/assets", "/my/asset-handovers", "/dashboard/executive",
+      "/access-governance", "/applications", "/servers", "/audit-logs", "/my/assets", "/my/asset-handovers", "/my/access-rights", "/dashboard/executive",
       "/cmdb", "/consumables", "/data-migrations", "/import", "/users", "/roles", "/permissions",
       "/system-settings", "/system/update-check", "/system/seed-itsm", "/system/clear-data",
       "/settings", "/dropdowns", "/sla-policies", "/admin",
@@ -2890,6 +2890,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const requesterVisibleActions = new Set([
         "Request submitted", "Request closed", "Request approved", "Request rejected",
         "Fulfillment stage changed", "Approval status changed",
+        "Catalog request submitted", "Consumable delivered",
       ]);
       res.json(entries
         .filter(entry => requesterVisibleActions.has(entry.action))

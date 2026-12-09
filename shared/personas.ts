@@ -80,6 +80,19 @@ export function getPersonaHomePath(roleNames: readonly string[] = [], permission
   return "/dashboard";
 }
 
+// My Access only ever shows the signed-in account's own grants. End users need
+// a linked employee record; other personas may also open the (empty) page with
+// the personal-assets permission, matching the My Assigned Assets entry.
+function canViewOwnAccess(
+  roleNames: readonly string[],
+  permissions: readonly string[],
+  employeeId?: string | null,
+): boolean {
+  if (Boolean(employeeId)) return true;
+  if (getPersonaRoleKeys(roleNames).includes("end_user")) return false;
+  return permissions.includes("my_assets_view");
+}
+
 export function isPersonaPageAllowed(
   roleNames: readonly string[],
   permissions: readonly string[],
@@ -92,9 +105,7 @@ export function isPersonaPageAllowed(
   const readOnlyMutationPath = /\/(?:new|create|edit|manage)(?:\/|$)/i.test(path);
   if (isDemoViewer(roleNames)) return !readOnlyMutationPath && isDemoPageAllowed(requestedPath);
   if (permissions.includes("system_admin") || roleNames.some(name => getStandardRoleKey(name) === "system_admin")) return true;
-  if (path === "/my-access") {
-    return Boolean(employeeId) || permissions.includes("my_assets_view");
-  }
+  if (path === "/my-access") return canViewOwnAccess(roleNames, permissions, employeeId);
   if (path === "/risks" || path === "/risk-management") {
     return permissions.some(permission => ["risk_manage", "change_manage", "compliance_view", "audit_view"].includes(permission));
   }
@@ -215,6 +226,10 @@ export function isPersonaApiAllowed(
     return upperMethod === "POST";
   }
   if (apiPath === "/profile/password") return upperMethod === "POST";
+
+  if (apiPath === "/my/access-rights") {
+    return isReadMethod(upperMethod) && canViewOwnAccess(roleNames, permissions, employeeId);
+  }
 
   if (COMMON_API_PREFIXES.some(prefix => matchesPath(apiPath, prefix))) return isReadMethod(upperMethod);
   if (["/risks", "/risk-users", "/risk-management"].some(prefix => matchesPath(apiPath, prefix))) {

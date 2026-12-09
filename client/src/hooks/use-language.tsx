@@ -529,6 +529,8 @@ const arabic: Record<string, string> = {
   "Request approved": "تمت الموافقة على الطلب",
   "Request rejected": "تم رفض الطلب",
   "Fulfillment stage changed": "تم تحديث مرحلة التنفيذ",
+  "Catalog request submitted": "تم إرسال طلب الكتالوج",
+  "Consumable delivered": "تم تسليم المادة الاستهلاكية",
   "Approval status changed": "تم تحديث حالة الموافقة",
   "Assets": "الأصول",
   "Employees": "الموظفون",
