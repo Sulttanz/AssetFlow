@@ -56,13 +56,14 @@ import {
   projectRiskReviewReminderLeadDaysSchema,
 } from "@shared/project-management";
 import { db, pool } from "./db";
-import { eq, and, inArray, isNull, isNotNull, sql, or, ilike, desc, asc, gte, lt, lte } from "drizzle-orm";
+import { eq, and, inArray, isNull, isNotNull, sql, or, ilike, desc, asc, gte, lt, lte, ne } from "drizzle-orm";
 import {
   ACCESS_TYPES,
   type AccessType,
 } from "@shared/access-governance";
 import {
   ACCESS_ENTITLEMENT_TIERS,
+  ACCESS_DUPLICATE_BLOCKING_STATUSES,
   ACCESS_APPROVAL_POLICY_KEYS,
   ACCESS_AUTO_APPROVAL_NOTE,
   ACCESS_SELF_APPROVAL_FLAG,
@@ -6274,6 +6275,69 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return resolveAccessApprovalPolicy(rows);
   };
 
+  const findDuplicateAccessGrants = async (
+    executor: any,
+    employeeIds: string[],
+    target: { source: string; id: string | null; accessType: string; name: string },
+    privilegeTier: string,
+    excludeRightId?: string,
+  ) => {
+    if (employeeIds.length === 0) return [];
+    const normalizedTargetName = target.name.trim().toLocaleLowerCase("en-US");
+    const targetIdentity = target.id
+      ? or(
+        and(
+          eq(employeeAccessRights.catalogSource, target.source),
+          eq(employeeAccessRights.catalogItemId, target.id),
+        ),
+        and(
+          eq(employeeAccessRights.catalogSource, "legacy"),
+          isNull(employeeAccessRights.catalogItemId),
+          eq(employeeAccessRights.accessType, target.accessType),
+          sql`lower(btrim(${employeeAccessRights.applicationName})) = ${normalizedTargetName}`,
+        ),
+      )
+      : and(
+        eq(employeeAccessRights.catalogSource, target.source),
+        isNull(employeeAccessRights.catalogItemId),
+        eq(employeeAccessRights.accessType, target.accessType),
+        sql`lower(btrim(${employeeAccessRights.applicationName})) = ${normalizedTargetName}`,
+      );
+    return executor.select({
+      id: employeeAccessRights.id,
+      employeeId: employeeAccessRights.employeeId,
+      status: employeeAccessRights.status,
+    }).from(employeeAccessRights).where(and(
+      inArray(employeeAccessRights.employeeId, employeeIds),
+      inArray(employeeAccessRights.status, [...ACCESS_DUPLICATE_BLOCKING_STATUSES]),
+      sql`lower(btrim(${employeeAccessRights.privilegeLevel})) = ${privilegeTier.trim().toLocaleLowerCase("en-US")}`,
+      targetIdentity,
+      ...(excludeRightId ? [ne(employeeAccessRights.id, excludeRightId)] : []),
+    ));
+  };
+
+  const assertNoDuplicateAccessGrants = async (
+    executor: any,
+    employeeIds: string[],
+    target: { source: string; id: string | null; accessType: string; name: string },
+    privilegeTier: string,
+    excludeRightId?: string,
+  ) => {
+    const duplicates = await findDuplicateAccessGrants(
+      executor,
+      employeeIds,
+      target,
+      privilegeTier,
+      excludeRightId,
+    );
+    if (duplicates.length > 0) {
+      throw Object.assign(
+        new Error("An access grant for this employee, target, and entitlement tier already exists or is awaiting approval"),
+        { status: 409 },
+      );
+    }
+  };
+
   const findAccessSodConflicts = async (
     executor: any,
     employeeIds: string[],
@@ -6340,6 +6404,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     if (disabledEmployee) {
       throw Object.assign(new Error("Access requests can only be submitted for active employees"), { status: 409 });
     }
+
+    // Employee row locks serialize simultaneous submissions for the same employee.
+    // This check runs after those locks are acquired so a waiting request sees any
+    // equivalent grant committed by the transaction that held the lock first.
+    await assertNoDuplicateAccessGrants(
+      executor,
+      employeeIds,
+      catalogItem,
+      input.privilegeTier,
+    );
 
     const requestedTarget = { catalogSource: catalogItem.source, catalogItemId: catalogItem.id };
     const conflicts = await findAccessSodConflicts(executor, employeeIds, input.privilegeTier, requestedTarget);
@@ -7307,6 +7381,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (isSelfApproval && !approvalPolicy.allowSelfApproval) {
           throw Object.assign(new Error("A requester cannot approve their own access request"), { status: 409 });
         }
+        const [employee] = await tx.select({ id: employees.id }).from(employees)
+          .where(eq(employees.id, current.employeeId)).for("update");
+        if (!employee) throw Object.assign(new Error("The access request employee no longer exists"), { status: 409 });
+        await assertNoDuplicateAccessGrants(tx, [current.employeeId], {
+          source: current.catalogSource,
+          id: current.catalogItemId,
+          accessType: current.accessType,
+          name: current.applicationName,
+        }, current.privilegeLevel, current.id);
         const recordedReason = isSelfApproval
           ? `${ACCESS_SELF_APPROVAL_FLAG}: ${reason}`
           : reason;
@@ -7398,6 +7481,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!employee || String(employee.status ?? "").trim().toLowerCase() !== "active") {
           throw Object.assign(new Error("Access cannot be provisioned for an inactive employee"), { status: 409 });
         }
+        await assertNoDuplicateAccessGrants(tx, [current.employeeId], {
+          source: current.catalogSource,
+          id: current.catalogItemId,
+          accessType: current.accessType,
+          name: current.applicationName,
+        }, current.privilegeLevel, current.id);
         const now = new Date();
         const today = toDateInputValue(now);
         if (current.expiresAt && current.expiresAt <= today) {
@@ -7707,6 +7796,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           inArray(employeeAccessRights.status, ["active", "expired"]),
         )).for("update");
         if (!current) throw Object.assign(new Error("Access entitlement is not available to extend"), { status: 404 });
+        // This is the explicitly audited renewal/extension path: it updates the
+        // existing grant in place and records a Renewed event instead of creating
+        // a second grant that would bypass duplicate prevention.
         if (input.businessJustification === "Legacy access record - justification pending review") {
           throw Object.assign(new Error("Enter a current business justification before extending access"), { status: 400 });
         }

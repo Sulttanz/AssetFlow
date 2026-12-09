@@ -3,6 +3,7 @@ import { ACCESS_DROPDOWN_CATEGORIES, classifyAccessAsset } from "@shared/access-
 import { isPersonaApiAllowed, isPersonaPageAllowed } from "@shared/personas";
 import {
   ACCESS_ENTITLEMENT_TIERS,
+  ACCESS_DUPLICATE_BLOCKING_STATUSES,
   ACCESS_AUTO_APPROVAL_NOTE,
   ACCESS_SELF_APPROVAL_FLAG,
   nextAccessReviewDate,
@@ -79,6 +80,14 @@ describe("enterprise access governance validation", () => {
       startDate: "2026-12-01",
       businessJustification: "Approved project work",
     }).success).toBe(false);
+  });
+
+  it("blocks duplicate grants while approval, fulfillment, or active access remains", () => {
+    expect(ACCESS_DUPLICATE_BLOCKING_STATUSES).toEqual([
+      "pending_approval",
+      "pending_provisioning",
+      "active",
+    ]);
   });
 
   it("requires an end date only for time-bound grants", () => {

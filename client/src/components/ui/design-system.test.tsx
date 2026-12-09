@@ -8,6 +8,7 @@ import { Input } from "./input";
 import { Button } from "./button";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./table";
 import Header from "@/components/layout/header";
+import { AuthProvider } from "@/hooks/use-auth";
 import Reports from "@/pages/reports";
 import { ChartContainer } from "./chart";
 
@@ -78,7 +79,7 @@ describe("Shared enterprise design system", () => {
   it("keeps header actions, notification naming and search accessible and functional", () => {
     const add = vi.fn();
     const search = vi.fn();
-    render(<Header title="Assets" description="Inventory" addButtonText="Add Asset" onAddClick={add} onSearch={search} />);
+    render(<AuthProvider><Header title="Assets" description="Inventory" addButtonText="Add Asset" onAddClick={add} onSearch={search} /></AuthProvider>);
     expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Add Asset" }));
     fireEvent.change(screen.getByTestId("search-input"), { target: { value: "laptop" } });

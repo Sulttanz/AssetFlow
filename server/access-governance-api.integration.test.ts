@@ -124,6 +124,15 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     try { data = JSON.parse(text); } catch { data = text; }
     return { response, data };
   };
+  const createActiveEmployee = async (firstName: string, lastName: string) => {
+    const [employee] = await db.insert(employees).values({
+      firstName,
+      lastName,
+      position: "Analyst",
+      status: "active",
+    }).returning();
+    return employee;
+  };
   const setApprovalPolicy = (policy: {
     requireAccessApproval: boolean;
     allowSelfApproval: boolean;
@@ -548,6 +557,233 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     }).where(eq(cmdbApplications.id, applicationId));
   });
 
+  it("rejects duplicate target and tier grants in every blocking status", async () => {
+    await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false, allowSelfFulfillment: false });
+    for (const status of ["pending_approval", "pending_provisioning", "active"] as const) {
+      const [recipient] = await db.insert(employees).values({
+        firstName: "Duplicate",
+        lastName: status,
+        position: "Analyst",
+        status: "active",
+      }).returning();
+      const [existing] = await db.insert(employeeAccessRights).values({
+        employeeId: recipient.id,
+        applicationName: `${prefix} application`,
+        accessType: "application",
+        catalogSource: "application",
+        catalogItemId: applicationId,
+        privilegeLevel: "standard_user",
+        businessJustification: "Existing approved access for duplicate prevention",
+        grantDate: "2026-12-01",
+        expiresAt: status === "active" ? "2027-01-01" : null,
+        grantType: status === "active" ? "time_bound" : "permanent",
+        status,
+      }).returning();
+
+      const duplicate = await request(requesterId, "/api/access-governance/requests", "POST", {
+        employeeIds: [recipient.id],
+        catalogSource: "application",
+        catalogItemId: applicationId,
+        privilegeTier: "standard_user",
+        grantType: "time_bound",
+        startDate: "2026-12-09",
+        endDate: "2027-02-01",
+        businessJustification: "A duplicate entitlement must be rejected",
+      });
+      expect(duplicate.response.status, JSON.stringify(duplicate.data)).toBe(409);
+      expect(duplicate.data.message).toMatch(/already exists or is awaiting approval/i);
+      const unchanged = await db.select().from(employeeAccessRights)
+        .where(eq(employeeAccessRights.id, existing.id));
+      expect(unchanged).toHaveLength(1);
+      expect(unchanged[0].status).toBe(status);
+      expect(await db.select().from(employeeAccessRights)
+        .where(eq(employeeAccessRights.employeeId, recipient.id))).toHaveLength(1);
+
+      if (status === "active") {
+        const extended = await request(approverId, `/api/employees/${recipient.id}/access-rights/${existing.id}/extend`, "POST", {
+          days: 30,
+          businessJustification: "Continue the approved time-bound assignment",
+        });
+        expect(extended.response.status, JSON.stringify(extended.data)).toBe(200);
+        expect(extended.data.id).toBe(existing.id);
+        const renewalEvents = await db.select().from(employeeAccessGovernanceEvents)
+          .where(eq(employeeAccessGovernanceEvents.accessRightId, existing.id));
+        expect(renewalEvents.find(event => event.eventType === "Renewed")).toBeTruthy();
+        expect(await db.select().from(employeeAccessRights).where(eq(employeeAccessRights.employeeId, recipient.id)))
+          .toHaveLength(1);
+      }
+
+      const otherTier = await request(requesterId, "/api/access-governance/requests", "POST", {
+        employeeIds: [recipient.id],
+        catalogSource: "application",
+        catalogItemId: applicationId,
+        privilegeTier: "read_only",
+        grantType: "permanent",
+        startDate: "2026-12-09",
+        businessJustification: "A different entitlement tier is a distinct grant",
+      });
+      expect(otherTier.response.status, JSON.stringify(otherTier.data)).toBe(201);
+
+      if (status === "pending_approval") {
+        const otherTarget = await request(requesterId, "/api/access-governance/requests", "POST", {
+          employeeIds: [recipient.id],
+          catalogSource: "server",
+          catalogItemId: serverId,
+          privilegeTier: "standard_user",
+          grantType: "permanent",
+          startDate: "2026-12-09",
+          businessJustification: "The same tier on a different target is allowed",
+        });
+        expect(otherTarget.response.status, JSON.stringify(otherTarget.data)).toBe(201);
+      }
+    }
+  });
+
+  it("matches legacy grants by target name when their catalog identity is unavailable", async () => {
+    const [recipient] = await db.insert(employees).values({
+      firstName: "Legacy",
+      lastName: "Grant",
+      position: "Analyst",
+      status: "active",
+    }).returning();
+    await db.insert(employeeAccessRights).values({
+      employeeId: recipient.id,
+      applicationName: `${prefix} application`,
+      accessType: "application",
+      catalogSource: "legacy",
+      catalogItemId: null,
+      privilegeLevel: " STANDARD_USER ",
+      businessJustification: "Historical grant with no CMDB identity",
+      status: "active",
+    });
+
+    const duplicate = await request(requesterId, "/api/access-governance/requests", "POST", {
+      employeeIds: [recipient.id],
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeTier: "standard_user",
+      grantType: "permanent",
+      startDate: "2026-12-09",
+      businessJustification: "The matching historical grant must block duplication",
+    });
+    expect(duplicate.response.status, JSON.stringify(duplicate.data)).toBe(409);
+  });
+
+  it("serializes simultaneous duplicate submissions for one employee", async () => {
+    const [recipient] = await db.insert(employees).values({
+      firstName: "Concurrent",
+      lastName: "Requester",
+      position: "Analyst",
+      status: "active",
+    }).returning();
+    const body = {
+      employeeIds: [recipient.id],
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeTier: "read_only",
+      grantType: "permanent",
+      startDate: "2026-12-09",
+      businessJustification: "Concurrent duplicate submissions must serialize safely",
+    };
+    const results = await Promise.all([
+      request(requesterId, "/api/access-governance/requests", "POST", body),
+      request(approverId, "/api/access-governance/requests", "POST", body),
+    ]);
+    expect(results.map(result => result.response.status).sort()).toEqual([201, 409]);
+    const saved = await db.select().from(employeeAccessRights)
+      .where(eq(employeeAccessRights.employeeId, recipient.id));
+    expect(saved).toHaveLength(1);
+  });
+
+  it("rechecks duplicates at approval and leaves the request unchanged on conflict", async () => {
+    const [recipient] = await db.insert(employees).values({
+      firstName: "Approval",
+      lastName: "Recheck",
+      position: "Analyst",
+      status: "active",
+    }).returning();
+    const created = await request(requesterId, "/api/access-governance/requests", "POST", {
+      employeeIds: [recipient.id],
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeTier: "standard_user",
+      grantType: "permanent",
+      startDate: "2026-12-09",
+      businessJustification: "Approval must recheck for intervening grants",
+    });
+    expect(created.response.status, JSON.stringify(created.data)).toBe(201);
+    const currentId = created.data.records[0].id;
+    const [intervening] = await db.insert(employeeAccessRights).values({
+      employeeId: recipient.id,
+      applicationName: `${prefix} application`,
+      accessType: "application",
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeLevel: "standard_user",
+      businessJustification: "An intervening grant created after the request",
+      status: "active",
+    }).returning();
+
+    const approval = await request(approverId, `/api/access-governance/${currentId}/approve`, "POST", {
+      reason: "Approval must not create duplicate access",
+    });
+    expect(approval.response.status).toBe(409);
+    expect(approval.data.message).toMatch(/already exists or is awaiting approval/i);
+    const [unchanged] = await db.select().from(employeeAccessRights).where(eq(employeeAccessRights.id, currentId));
+    expect(unchanged.status).toBe("pending_approval");
+    expect(unchanged.approvedAt).toBeNull();
+    expect(await db.select().from(employeeAccessRights).where(eq(employeeAccessRights.id, intervening.id))).toHaveLength(1);
+    const events = await db.select().from(employeeAccessGovernanceEvents)
+      .where(eq(employeeAccessGovernanceEvents.accessRightId, currentId));
+    expect(events.some(event => event.eventType === "Approved")).toBe(false);
+  });
+
+  it("rechecks duplicates at fulfillment and does not record provisioning evidence on conflict", async () => {
+    const [recipient] = await db.insert(employees).values({
+      firstName: "Fulfillment",
+      lastName: "Recheck",
+      position: "Analyst",
+      status: "active",
+    }).returning();
+    const created = await request(requesterId, "/api/access-governance/requests", "POST", {
+      employeeIds: [recipient.id],
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeTier: "read_only",
+      grantType: "permanent",
+      startDate: "2026-12-09",
+      businessJustification: "Fulfillment must recheck for intervening grants",
+    });
+    expect(created.response.status, JSON.stringify(created.data)).toBe(201);
+    const currentId = created.data.records[0].id;
+    const approval = await request(approverId, `/api/access-governance/${currentId}/approve`, "POST", {
+      reason: "Separate approver confirms the documented request",
+    });
+    expect(approval.response.status, JSON.stringify(approval.data)).toBe(200);
+    await db.insert(employeeAccessRights).values({
+      employeeId: recipient.id,
+      applicationName: `${prefix} application`,
+      accessType: "application",
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeLevel: "read_only",
+      businessJustification: "An intervening grant created before fulfillment",
+      status: "active",
+    });
+
+    const provisioning = await request(provisionerId, `/api/access-governance/${currentId}/provision`, "POST", {
+      evidence: "Provisioning must be blocked by the duplicate",
+    });
+    expect(provisioning.response.status).toBe(409);
+    expect(provisioning.data.message).toMatch(/already exists or is awaiting approval/i);
+    const [unchanged] = await db.select().from(employeeAccessRights).where(eq(employeeAccessRights.id, currentId));
+    expect(unchanged.status).toBe("pending_provisioning");
+    expect(unchanged.provisionedAt).toBeNull();
+    const events = await db.select().from(employeeAccessGovernanceEvents)
+      .where(eq(employeeAccessGovernanceEvents.accessRightId, currentId));
+    expect(events.some(event => event.eventType === "Provisioned")).toBe(false);
+  });
+
   it("bulk-certifies and revokes eligible grants, flags movers, and resolves fresh delegated reviewers", async () => {
     const [lockedEmployee] = await db.insert(employees).values({
       firstName: "Mover",
@@ -677,8 +913,9 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       allowSelfFulfillment: false,
     });
     expect(disabled.response.status).toBe(200);
+    const approverRecipient = await createActiveEmployee("Approver", "Fulfillment Recipient");
     const requested = await request(requesterId, "/api/access-governance/requests", "POST", {
-      employeeIds: [employeeId],
+      employeeIds: [approverRecipient.id],
       catalogSource: "application",
       catalogItemId: applicationId,
       privilegeTier: "read_only",
@@ -723,8 +960,9 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: false, allowSelfFulfillment: false });
     }
 
+    const requesterRecipient = await createActiveEmployee("Requester", "Fulfillment Recipient");
     const requesterCase = await request(requesterId, "/api/access-governance/requests", "POST", {
-      employeeIds: [employeeId],
+      employeeIds: [requesterRecipient.id],
       catalogSource: "application",
       catalogItemId: applicationId,
       privilegeTier: "read_only",
@@ -753,15 +991,26 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   });
 
   it("flags SoD conflicts and accepts them only with a recorded override reason", async () => {
+    const sodEmployee = await createActiveEmployee("SoD", "Override Recipient");
+    await db.insert(employeeAccessRights).values({
+      employeeId: sodEmployee.id,
+      applicationName: `${prefix} application`,
+      accessType: "application",
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeLevel: "standard_user",
+      businessJustification: "Existing standard access creates an SoD conflict",
+      status: "active",
+    });
     const conflicts = await request(requesterId, "/api/access-governance/sod-check", "POST", {
-      employeeIds: [employeeId],
+      employeeIds: [sodEmployee.id],
       privilegeTier: "admin_privileged",
     });
     expect(conflicts.response.status).toBe(200);
     expect(conflicts.data.conflicts).toHaveLength(1);
 
     const denied = await request(requesterId, "/api/access-governance/requests", "POST", {
-      employeeIds: [employeeId],
+      employeeIds: [sodEmployee.id],
       catalogSource: "server",
       catalogItemId: serverId,
       privilegeTier: "admin_privileged",
@@ -773,7 +1022,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
     expect(denied.data.conflicts).toHaveLength(1);
 
     const overridden = await request(requesterId, "/api/access-governance/requests", "POST", {
-      employeeIds: [employeeId],
+      employeeIds: [sodEmployee.id],
       catalogSource: "server",
       catalogItemId: serverId,
       privilegeTier: "admin_privileged",
@@ -799,9 +1048,20 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   it("keeps the SoD override requirement when approval is disabled and records auto-approval", async () => {
     const saved = await setApprovalPolicy({ requireAccessApproval: false, allowSelfApproval: false, allowSelfFulfillment: false });
     expect(saved.response.status).toBe(200);
+    const sodEmployee = await createActiveEmployee("Auto Approval", "SoD Recipient");
+    await db.insert(employeeAccessRights).values({
+      employeeId: sodEmployee.id,
+      applicationName: `${prefix} application`,
+      accessType: "application",
+      catalogSource: "application",
+      catalogItemId: applicationId,
+      privilegeLevel: "standard_user",
+      businessJustification: "Existing standard access creates an SoD conflict",
+      status: "active",
+    });
     try {
       const denied = await request(requesterId, "/api/access-governance/requests", "POST", {
-        employeeIds: [employeeId],
+        employeeIds: [sodEmployee.id],
         catalogSource: "server",
         catalogItemId: serverId,
         privilegeTier: "admin_privileged",
@@ -813,7 +1073,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       expect(denied.data.conflicts).toHaveLength(1);
 
       const approved = await request(requesterId, "/api/access-governance/requests", "POST", {
-        employeeIds: [employeeId],
+        employeeIds: [sodEmployee.id],
         catalogSource: "server",
         catalogItemId: serverId,
         privilegeTier: "admin_privileged",
@@ -856,9 +1116,10 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   it("allows self-approval only under policy and records the policy flag in grant history", async () => {
     const saved = await setApprovalPolicy({ requireAccessApproval: true, allowSelfApproval: true, allowSelfFulfillment: false });
     expect(saved.response.status).toBe(200);
+    const selfApprovalRecipient = await createActiveEmployee("Self", "Approval Recipient");
     try {
       const requested = await request(requesterId, "/api/access-governance/requests", "POST", {
-        employeeIds: [employeeId],
+        employeeIds: [selfApprovalRecipient.id],
         catalogSource: "application",
         catalogItemId: applicationId,
         privilegeTier: "read_only",

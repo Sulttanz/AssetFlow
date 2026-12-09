@@ -25,6 +25,16 @@ export const ACCESS_GOVERNANCE_STATUSES = [
   "rejected",
 ] as const;
 
+/**
+ * A grant blocks an equivalent new grant while it is waiting for approval,
+ * waiting for technical fulfillment, or active.
+ */
+export const ACCESS_DUPLICATE_BLOCKING_STATUSES = [
+  "pending_approval",
+  "pending_provisioning",
+  "active",
+] as const;
+
 export const ACCESS_GOVERNANCE_CATALOG_SOURCES = ["application", "server"] as const;
 
 export const ACCESS_REVIEW_CADENCES = ["quarterly", "semi_annual", "annual", "manual"] as const;

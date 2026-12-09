@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { exportToExcel, exportToPDF } from "@/lib/report-utils";
+import { AuthProvider } from "@/hooks/use-auth";
 import ServiceCatalogFulfillmentReport from "./service-catalog-fulfillment";
 
 vi.mock("@/lib/report-utils", async importOriginal => {
@@ -53,7 +54,7 @@ describe("service catalog fulfillment report page", () => {
   });
 
   function renderReport() {
-    return render(<QueryClientProvider client={queryClient}><ServiceCatalogFulfillmentReport /></QueryClientProvider>);
+    return render(<QueryClientProvider client={queryClient}><AuthProvider><ServiceCatalogFulfillmentReport /></AuthProvider></QueryClientProvider>);
   }
 
   it("shows request, fulfillment, approval, and SLA results and exports the filtered groups", async () => {
