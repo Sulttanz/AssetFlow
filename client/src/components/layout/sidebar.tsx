@@ -70,6 +70,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { activeNavigationHref } from "@/lib/navigation-active";
 import { appearanceThemes, useAppearance } from "@/hooks/use-appearance";
 import { useLanguage } from "@/hooks/use-language";
+import { SYSTEM_SETTINGS_SECTIONS } from "@/lib/system-settings-navigation";
 
 function NavContent({ onNavigate }: { onNavigate?: () => void }) {
   const [location, navigate] = useLocation();
@@ -101,6 +102,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
   const [reportsExpanded, setReportsExpanded] = useState(location.startsWith('/reports'));
   const [expandedReportCategories, setExpandedReportCategories] = useState<Record<string, boolean>>({});
   const [catalogsExpanded, setCatalogsExpanded] = useState(location.startsWith("/service-catalog") || location.startsWith("/incident-catalog"));
+  const [systemSettingsExpanded, setSystemSettingsExpanded] = useState(location.startsWith("/system-settings/"));
 
   const toggleSection = (title: string) => {
     setExpandedSections((prev) => ({ ...prev, [title]: !prev[title] }));
@@ -386,7 +388,27 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
         { name: "Permissions", href: "/permissions", icon: Lock, current: location === "/permissions" },
         { name: "Dropdowns", href: "/system/dropdowns", icon: Settings, current: location === "/system/dropdowns" || location === "/dropdowns" },
         { name: "Audit Logs", href: "/audit-logs", icon: FileText, current: location === "/audit-logs" },
-        { name: "System Settings", href: "/system-settings", icon: Settings, current: location === "/system-settings" },
+        {
+          name: "System Settings",
+          href: "/system-settings",
+          icon: Settings,
+          current: location === "/system-settings" || location.startsWith("/system-settings/"),
+          systemSettingsGroup: true,
+          systemSettingsChildren: SYSTEM_SETTINGS_SECTIONS.map(section => ({
+            name: section.title,
+            href: section.href,
+            icon: ({
+              general: Building2,
+              security: Shield,
+              "risk-reminders": AlertTriangle,
+              "kpi-targets": Gauge,
+              "outbound-email": FileText,
+              storage: DatabaseBackup,
+              updates: RotateCcw,
+              "data-operations": Trash2,
+            } as const)[section.key],
+          })),
+        },
         { name: "SLA Policies", href: "/sla-policies", icon: Clock, current: location === "/sla-policies", moduleKey: "itsm" },
       ]
     }
@@ -398,12 +420,17 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
       item.href,
       ...(item.hasSubmenu ? reportLeafHrefs : item.submenu?.map((sub: any) => sub.href) ?? []),
       ...(item.catalogChildren?.map((child: any) => child.href) ?? []),
+      ...(item.systemSettingsChildren?.map((child: any) => child.href) ?? []),
     ]),
   ));
   const navigationSections = sectionDefinitions.map(section => ({
     ...section,
     items: section.items.map((item: any) => {
       const catalogChildren = item.catalogChildren?.map((child: any) => ({
+        ...child,
+        current: child.href === activeHref,
+      }));
+      const systemSettingsChildren = item.systemSettingsChildren?.map((child: any) => ({
         ...child,
         current: child.href === activeHref,
       }));
@@ -418,7 +445,8 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
         ...item,
         submenu,
         catalogChildren,
-        current: item.href === activeHref || submenu?.some((sub: any) => sub.current) || catalogChildren?.some((child: any) => child.current),
+        systemSettingsChildren,
+        current: item.href === activeHref || submenu?.some((sub: any) => sub.current) || catalogChildren?.some((child: any) => child.current) || systemSettingsChildren?.some((child: any) => child.current),
       };
     }),
   }));
@@ -437,6 +465,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
     const activeSection = navigationSections.find(section => section.items.some((item: any) => item.current));
     if (activeSection) setExpandedSections(previous => previous[activeSection.title] ? previous : { ...previous, [activeSection.title]: true });
     if (activeHref === "/service-catalog" || activeHref === "/incident-catalog") setCatalogsExpanded(true);
+    if (activeHref?.startsWith("/system-settings")) setSystemSettingsExpanded(true);
     if (activeHref?.startsWith("/reports/") && activeHref !== "/reports/hardware-inventory") setReportsExpanded(true);
     const activeReportCategory = reportCategories.find(category => category.items.some(item => item.href === activeHref));
     if (activeReportCategory) setExpandedReportCategories(previous => ({ ...previous, [activeReportCategory.key]: true }));
@@ -448,6 +477,13 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
     if (!hasPermission(item.permission) || item.visible === false) return false;
     if (item.moduleKey && !isModuleEnabled(item.moduleKey)) return false;
     if (item.name === "Approval Queue") return Boolean(catalogAccess?.canApprove);
+    if (item.systemSettingsGroup) {
+      if (!personaScoped && !isDemoViewer(roleNames)) return Boolean(item.systemSettingsChildren?.length);
+      return isPersonaPageAllowed(roleNames, permissions, item.href, user?.employeeId, user?.assignedProjectIds ?? []) ||
+        item.systemSettingsChildren?.some((child: any) =>
+          isPersonaPageAllowed(roleNames, permissions, child.href, user?.employeeId, user?.assignedProjectIds ?? [])
+        ) === true;
+    }
     if (item.catalogGroup) return item.catalogChildren?.some((child: any) => isItemAllowed(child)) ?? false;
     if (!personaScoped && !isDemoViewer(roleNames)) return true;
     if (item.hasSubmenu) {
@@ -524,6 +560,70 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
                   <div className="space-y-0.5">
                     {section.items.map((item: any) => {
                       const Icon = item.icon;
+
+                      if (item.systemSettingsGroup) {
+                        const children = (item.systemSettingsChildren ?? []).filter(isItemAllowed);
+                        return (
+                          <div key={item.name}>
+                            <div className="flex items-center gap-1">
+                              <Link
+                                href={item.href}
+                                aria-current={location === item.href ? "page" : undefined}
+                                onClick={onNavigate}
+                                className={cn(
+                                  "sidebar-nav-link flex min-w-0 flex-1 items-center gap-3 rounded-lg border-s-2 px-3 py-2.5 text-sm font-medium transition-colors",
+                                  item.current
+                                    ? "border-sidebar-primary bg-sidebar-primary/15 text-sidebar-primary"
+                                    : "border-transparent text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                                )}
+                                data-testid="nav-system-settings"
+                              >
+                                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                                <span>{t(item.name)}</span>
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => setSystemSettingsExpanded(value => !value)}
+                                className="grid min-h-11 min-w-11 place-items-center rounded-lg text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+                                data-testid="nav-system-settings-toggle"
+                                aria-label={t("Toggle system settings sections")}
+                                aria-expanded={systemSettingsExpanded}
+                                aria-controls="system-settings-navigation"
+                              >
+                                {systemSettingsExpanded
+                                  ? <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                                  : <ChevronRight className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />}
+                              </button>
+                            </div>
+                            {systemSettingsExpanded && (
+                              <div id="system-settings-navigation" className="ms-4 mt-0.5 space-y-0.5 border-s border-sidebar-border ps-2">
+                                {children.map((child: any) => {
+                                  const ChildIcon = child.icon;
+                                  const slug = child.href.slice("/system-settings/".length);
+                                  return (
+                                    <Link
+                                      key={child.href}
+                                      href={child.href}
+                                      aria-current={child.current ? "page" : undefined}
+                                      onClick={onNavigate}
+                                      className={cn(
+                                        "sidebar-nav-link flex items-center gap-3 rounded-lg border-s-2 px-3 py-2 text-sm transition-colors",
+                                        child.current
+                                          ? "border-sidebar-primary bg-sidebar-primary/15 text-sidebar-primary"
+                                          : "border-transparent text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                                      )}
+                                      data-testid={`nav-system-settings-${slug}`}
+                                    >
+                                      <ChildIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                                      <span>{t(child.name)}</span>
+                                    </Link>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
 
                       if (item.catalogGroup) {
                         const children = (item.catalogChildren ?? []).filter(isItemAllowed);

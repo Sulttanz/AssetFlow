@@ -166,6 +166,14 @@ function Router() {
                   <ProtectedRoute path="/admin/assignment-groups" component={AssignmentGroups} requiredModule="itsm" requiresItsmWorkbench />
                   <ProtectedRoute path="/dropdowns" component={DropdownManagement} requiredPermission="system_admin" />
                   <ProtectedRoute path="/system/dropdowns" component={DropdownManagement} requiredPermission="system_admin" />
+                  <ProtectedRoute path="/system-settings/general" component={SystemSettings} />
+                  <ProtectedRoute path="/system-settings/security" component={SystemSettings} />
+                  <ProtectedRoute path="/system-settings/project-risk-reminders" component={SystemSettings} />
+                  <ProtectedRoute path="/system-settings/kpi-targets" component={SystemSettings} />
+                  <ProtectedRoute path="/system-settings/outbound-email-alerts" component={SystemSettings} />
+                  <ProtectedRoute path="/system-settings/storage-backup-evidence" component={SystemSettings} />
+                  <ProtectedRoute path="/system-settings/updates-maintenance" component={SystemSettings} />
+                  <ProtectedRoute path="/system-settings/data-operations" component={SystemSettings} />
                   <ProtectedRoute path="/system-settings" component={SystemSettings} />
                   <ProtectedRoute path="/audit-logs" component={AuditLogs} requiredAnyPermission={["audit_view", "system_admin"]} />
                   <ProtectedRoute path="/assignments" component={Assignments} requiredModule="asset_management" />

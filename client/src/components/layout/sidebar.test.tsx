@@ -124,6 +124,7 @@ describe("Enterprise sidebar navigation", () => {
       if (categoryToggle) fireEvent.click(categoryToggle);
     }
     fireEvent.click(button("Catalogs"));
+    fireEvent.click(button("Toggle system settings sections"));
     const source = readFileSync(`${process.cwd()}/client/src/App.tsx`, "utf8");
     const registered = new Set(Array.from(source.matchAll(/<(?:ProtectedRoute|Route)\s+path="([^"]+)"/g), match => match[1]));
     const links = Array.from(document.querySelectorAll("nav a"));
@@ -143,6 +144,18 @@ describe("Enterprise sidebar navigation", () => {
     const tools = button("Tools").parentElement!;
     expect(Array.from(tools.querySelectorAll("a")).map(link => link.textContent))
       .toEqual(["Knowledge Base / System Manual", "Data Migration Center", "Settings"]);
+  });
+
+  it("opens the System Settings submenu on direct routes and highlights the active section", () => {
+    path("/system-settings/security");
+    render(<Sidebar />);
+    expect(screen.getByRole("link", { name: "System Settings" }).getAttribute("href")).toBe("/system-settings");
+    const activeLink = screen.getByRole("link", { name: "Security & Access Governance" });
+    expect(activeLink.getAttribute("href")).toBe("/system-settings/security");
+    expect(activeLink.getAttribute("aria-current")).toBe("page");
+    expect(screen.getByTestId("nav-system-settings-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("link", { name: "General & Organization" }).getAttribute("href"))
+      .toBe("/system-settings/general");
   });
 
   it("keeps operational navigation while hiding administration from the Demo Viewer", () => {

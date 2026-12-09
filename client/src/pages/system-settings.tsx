@@ -1,5 +1,6 @@
 import { formatDateTime as appFormatDateTime } from "@/lib/date-utils";
 import { useState, useEffect } from "react";
+import { Link, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -25,6 +26,7 @@ import { DocumentStorageCard } from "@/components/system-settings/document-stora
 import { OutboundEmailSettingsCard } from "@/components/system-settings/outbound-email-settings-card";
 import { KpiTargetsSettingsCard } from "@/components/system-settings/kpi-targets-card";
 import { Switch } from "@/components/ui/switch";
+import { getSystemSettingsSection, SYSTEM_SETTINGS_SECTIONS } from "@/lib/system-settings-navigation";
 
 const systemSettingsSchema = z.object({
   assetIdPrefix: z.string().min(1, "Asset ID prefix is required").max(10, "Prefix must be 10 characters or less"),
@@ -49,6 +51,12 @@ interface SystemSettings {
 }
 
 export default function SystemSettings() {
+  const [location] = useLocation();
+  const section = getSystemSettingsSection(location);
+  const isOverview = !section;
+  const isCoreSettingsSection = section?.key === "general" ||
+    section?.key === "security" ||
+    section?.key === "risk-reminders";
   const { t, language } = useLanguage();
   const { toast } = useToast();
   const [clearDataPassword, setClearDataPassword] = useState("");
@@ -82,6 +90,7 @@ export default function SystemSettings() {
     }>;
   }>({
     queryKey: ["/api/system/version"],
+    enabled: section?.key === "updates",
   });
 
   const updateCheckMutation = useMutation({
@@ -109,6 +118,7 @@ export default function SystemSettings() {
     updatedAt: string;
   }>({
     queryKey: ["/api/system/update/status"],
+    enabled: section?.key === "updates",
     refetchInterval: query => {
       const status = query.state.data?.status;
       return status === "running" || status === "restarting" ? 2000 : false;
@@ -149,6 +159,7 @@ export default function SystemSettings() {
 
   const { data: settings, isLoading } = useQuery<SystemSettings>({
     queryKey: ["/api/system-settings"],
+    enabled: isCoreSettingsSection,
   });
 
   const form = useForm<SystemSettingsFormData>({
@@ -258,7 +269,7 @@ export default function SystemSettings() {
     clearDataMutation.mutate(clearDataPassword);
   };
 
-  if (isLoading) {
+  if (isLoading && isCoreSettingsSection) {
     return (
       <div className="p-8">
         <div className="animate-pulse space-y-4">
@@ -273,18 +284,44 @@ export default function SystemSettings() {
   return (
     <div className="p-4 md:p-6 space-y-6" data-testid="system-settings-page">
       <div className="space-y-2">
+        {section && (
+          <Link
+            href="/system-settings"
+            className="text-sm font-medium text-primary hover:underline"
+            data-testid="link-settings-overview"
+          >
+            {t("All settings")}
+          </Link>
+        )}
         <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-3" data-testid="page-title">
           <Settings className="h-10 w-10 rounded-xl bg-blue-50 p-2 text-primary dark:bg-blue-950" />
-          System Settings
+          {section ? t(section.title) : t("System Settings")}
         </h1>
         <p className="text-muted-foreground" data-testid="page-description">
-          Configure system-wide settings for asset management and data formatting
+          {section
+            ? t(section.description)
+            : t("Choose a settings section to manage organization, security, service, storage, and maintenance options.")}
         </p>
       </div>
 
-      <Form {...form}>
+      {isOverview ? (
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3" data-testid="system-settings-overview">
+          {SYSTEM_SETTINGS_SECTIONS.map(item => (
+            <Link key={item.key} href={item.href} className="block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <Card className="h-full transition-colors hover:border-primary/50">
+                <CardHeader>
+                  <CardTitle className="text-base">{t(item.title)}</CardTitle>
+                  <CardDescription>{t(item.description)}</CardDescription>
+                </CardHeader>
+              </Card>
+            </Link>
+          ))}
+        </div>
+      ) : null}
+
+      {isCoreSettingsSection && <Form {...form}>
         <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
-          <Card data-testid="card-asset-settings">
+          {section?.key === "general" && <Card data-testid="card-asset-settings">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <Info className="h-5 w-5" />
@@ -360,9 +397,9 @@ export default function SystemSettings() {
                 </div>
               </div>
             </CardContent>
-          </Card>
+          </Card>}
 
-          <Card data-testid="card-project-risk-reminders" dir={language === "ar" ? "rtl" : "ltr"}>
+          {section?.key === "risk-reminders" && <Card data-testid="card-project-risk-reminders" dir={language === "ar" ? "rtl" : "ltr"}>
             <CardHeader>
               <CardTitle>{t("Project risk review reminders")}</CardTitle>
               <CardDescription>{t("Choose how many days before a risk review it appears in reminders and the shared queue. Overdue reviews remain visible.")}</CardDescription>
@@ -391,9 +428,9 @@ export default function SystemSettings() {
                 )}
               />
             </CardContent>
-          </Card>
+          </Card>}
 
-          <Card data-testid="card-access-governance-settings" dir={language === "ar" ? "rtl" : "ltr"}>
+          {section?.key === "security" && <Card data-testid="card-access-governance-settings" dir={language === "ar" ? "rtl" : "ltr"}>
             <CardHeader>
               <CardTitle>{t("Access Governance")}</CardTitle>
               <CardDescription>{t("Approval policy settings are administrator-only. Defaults require approval and prohibit self-approval.")}</CardDescription>
@@ -460,9 +497,9 @@ export default function SystemSettings() {
                 )}
               />
             </CardContent>
-          </Card>
+          </Card>}
 
-          <Card data-testid="card-system-settings">
+          {section?.key === "general" && <Card data-testid="card-system-settings">
             <CardHeader>
               <CardTitle>System Configuration</CardTitle>
               <CardDescription>
@@ -494,7 +531,7 @@ export default function SystemSettings() {
                 )}
               />
             </CardContent>
-          </Card>
+          </Card>}
 
           <div className="flex gap-3">
             <Button
@@ -507,25 +544,27 @@ export default function SystemSettings() {
               {updateMutation.isPending ? "Saving..." : "Save Settings"}
             </Button>
             
-            <Button
-              type="button"
-              variant="outline"
-              onClick={resetToDefaults}
-              data-testid="button-reset-defaults"
-              className="flex items-center gap-2"
-            >
-              <RotateCcw className="h-4 w-4" />
-              Reset to Defaults
-            </Button>
+            {section?.key === "general" && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={resetToDefaults}
+                data-testid="button-reset-defaults"
+                className="flex items-center gap-2"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Reset all settings to defaults
+              </Button>
+            )}
           </div>
         </form>
-      </Form>
+      </Form>}
 
-      <KpiTargetsSettingsCard />
-      <DocumentStorageCard />
-      <OutboundEmailSettingsCard />
+      {section?.key === "kpi-targets" && <KpiTargetsSettingsCard />}
+      {section?.key === "storage" && <DocumentStorageCard />}
+      {section?.key === "outbound-email" && <OutboundEmailSettingsCard />}
 
-      <Card data-testid="card-system-update">
+      {section?.key === "updates" && <Card data-testid="card-system-update">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <RefreshCw className="h-5 w-5" />
@@ -692,10 +731,10 @@ export default function SystemSettings() {
             )}
           </div>
         </CardContent>
-      </Card>
+      </Card>}
 
       {/* Dangerous Operations Card */}
-      <Card data-testid="card-dangerous-operations" className="border-destructive/50 bg-destructive/5 dark:bg-destructive/10">
+      {section?.key === "data-operations" && <Card data-testid="card-dangerous-operations" className="border-destructive/50 bg-destructive/5 dark:bg-destructive/10">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-destructive">
             <AlertTriangle className="h-5 w-5" />
@@ -809,7 +848,7 @@ export default function SystemSettings() {
             </AlertDialog>
           </div>
         </CardContent>
-      </Card>
+      </Card>}
     </div>
   );
 }
