@@ -20,10 +20,11 @@ type TabValue = "services" | "manage" | "approvals";
 export default function ServiceCatalog() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const isApprovalWorkspace = new URLSearchParams(window.location.search).get("tab") === "approvals";
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
   const [tab, setTab] = useState<TabValue>(
-    new URLSearchParams(window.location.search).get("tab") === "approvals" ? "approvals" : "services",
+    isApprovalWorkspace ? "approvals" : "services",
   );
   const [requestItem, setRequestItem] = useState<CatalogItem | null>(null);
   const [editingItem, setEditingItem] = useState<CatalogItem | null>(null);
@@ -38,10 +39,13 @@ export default function ServiceCatalog() {
   const canManage = Boolean(options?.canManage);
   const canApprove = Boolean(options?.canApprove);
   const canRequest = isPersonaApiAllowed(user?.roles?.map(role => role.name) ?? [], user?.permissions ?? [], "/service-catalog/items/item/request", "POST");
+  const activeTab: TabValue = isApprovalWorkspace
+    ? tab === "approvals" && canApprove ? "approvals" : "services"
+    : tab === "manage" && canManage ? "manage" : "services";
   const itemsQuery = useQuery<CatalogItem[]>({
     queryKey: ["/api/service-catalog/items", user?.id, Boolean(options?.canManage)],
     queryFn: async () => checkedResponse<CatalogItem[]>(await apiRequest("GET", `/api/service-catalog/items${options?.canManage ? "?includeInactive=true" : ""}`)),
-    enabled: Boolean(options) && tab !== "approvals",
+    enabled: Boolean(options) && activeTab !== "approvals",
   });
   const approvalsQuery = useQuery<ApprovalRow[]>({
     queryKey: ["/api/service-catalog/approvals", user?.id],
@@ -61,6 +65,11 @@ export default function ServiceCatalog() {
     return Array.from(groups.entries()).sort((a, b) => (options?.categories.findIndex(entry => entry.value === a[0]) ?? 999) - (options?.categories.findIndex(entry => entry.value === b[0]) ?? 999));
   }, [filteredItems, options?.categories]);
 
+  useEffect(() => {
+    if (isApprovalWorkspace) setTab(canApprove ? "approvals" : "services");
+    else setTab(current => current === "approvals" ? "services" : current);
+  }, [isApprovalWorkspace, canApprove]);
+
   const saveItem = useMutation({
     mutationFn: async (payload: Omit<CatalogItem, "id" | "createdAt" | "updatedAt">) => checkedResponse<CatalogItem>(await apiRequest(editingItem ? "PUT" : "POST", editingItem ? `/api/service-catalog/items/${editingItem.id}` : "/api/service-catalog/items", payload)),
     onSuccess: async () => {
@@ -74,7 +83,6 @@ export default function ServiceCatalog() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get("tab") === "approvals") setTab(canApprove ? "approvals" : "services");
     const selected = params.get("item");
     const catalogItems = itemsQuery.data ?? [];
     if (!selected || !catalogItems.length || !canRequest) return;
@@ -85,23 +93,10 @@ export default function ServiceCatalog() {
       const next = `${window.location.pathname}${params.toString() ? `?${params}` : ""}`;
       window.history.replaceState(null, "", next);
     }
-  }, [itemsQuery.data, canApprove, canRequest]);
+  }, [itemsQuery.data, canRequest]);
 
   if (optionsQuery.isLoading) return <main className="min-h-[70dvh] space-y-5 p-4 sm:p-7"><div className="h-28 animate-pulse rounded-2xl bg-muted/40" /><div className="space-y-2">{[1, 2, 3].map(index => <div key={index} className="h-16 animate-pulse rounded-lg bg-muted/40" />)}</div></main>;
   if (optionsQuery.isError || !options) return <main className="p-6"><Card><CardContent className="p-10 text-center"><h1 className="text-lg font-semibold">Service catalog unavailable</h1><p className="mt-1 text-sm text-muted-foreground">We could not confirm your catalog access.</p><Button className="mt-4" variant="outline" onClick={() => void optionsQuery.refetch()}>Try again</Button></CardContent></Card></main>;
-
-  if (tab === "approvals" && canApprove) {
-    return <main className="min-h-[100dvh] bg-background p-4 text-foreground sm:p-7">
-      <div className="mx-auto max-w-7xl space-y-6">
-        <header className="rounded-2xl border bg-card px-5 py-6 sm:px-8 sm:py-8">
-          <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-[.16em] text-primary"><ShieldCheck className="h-4 w-4" /> Request review</div>
-          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Approval Queue</h1>
-          <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground sm:text-base">Review submitted requests and record a reason before fulfillment begins.</p>
-        </header>
-        <ApprovalQueue rows={approvalsQuery.data ?? []} loading={approvalsQuery.isLoading} error={approvalsQuery.isError} retry={() => void approvalsQuery.refetch()} />
-      </div>
-    </main>;
-  }
 
   return <main className="min-h-[100dvh] bg-background p-4 text-foreground sm:p-7">
     <div className="mx-auto max-w-7xl space-y-6">
@@ -109,18 +104,26 @@ export default function ServiceCatalog() {
         <div className="absolute -right-10 -top-16 h-56 w-56 rounded-full bg-primary/5" aria-hidden="true" />
         <div className="relative flex flex-wrap items-end justify-between gap-5">
           <div className="max-w-2xl">
-            <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-[.16em] text-primary"><ShoppingBag className="h-4 w-4" /> Employee services</div>
-            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Service Catalog</h1>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground sm:text-base">Choose a governed service. The right questions and approval path are built into every request.</p>
+            <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-[.16em] text-primary">
+              {activeTab === "approvals" ? <ShieldCheck className="h-4 w-4" /> : <ShoppingBag className="h-4 w-4" />}
+              {activeTab === "approvals" ? "Request review" : "Employee services"}
+            </div>
+            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{activeTab === "approvals" ? "Approval Queue" : "Service Catalog"}</h1>
+            <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground sm:text-base">
+              {activeTab === "approvals"
+                ? "Review submitted requests and record a reason before fulfillment begins."
+                : "Choose a governed service. The right questions and approval path are built into every request."}
+            </p>
           </div>
-          {canManage && tab === "manage" && <Button onClick={() => { setEditingItem(null); setEditorOpen(true); }}><Plus className="mr-2 h-4 w-4" />Create service</Button>}
+          {!isApprovalWorkspace && canManage && activeTab === "manage" && <Button onClick={() => { setEditingItem(null); setEditorOpen(true); }}><Plus className="mr-2 h-4 w-4" />Create service</Button>}
         </div>
       </header>
 
-      <Tabs value={tab} onValueChange={value => setTab(value as TabValue)}>
+      <Tabs value={activeTab} onValueChange={value => setTab(value as TabValue)}>
         <TabsList className="h-auto flex-wrap justify-start">
           <TabsTrigger value="services">Browse services</TabsTrigger>
-          {canManage && <TabsTrigger value="manage">Catalog management</TabsTrigger>}
+          {isApprovalWorkspace && canApprove && <TabsTrigger value="approvals">Approval Queue</TabsTrigger>}
+          {!isApprovalWorkspace && canManage && <TabsTrigger value="manage">Catalog management</TabsTrigger>}
         </TabsList>
         <TabsContent value="services" className="mt-5 space-y-6">
           <div className="flex flex-col gap-3 rounded-xl border bg-card p-3 sm:flex-row sm:items-center">
@@ -145,7 +148,10 @@ export default function ServiceCatalog() {
               </div>)}</div>
             </section>)}
         </TabsContent>
-        {canManage && <TabsContent value="manage" className="mt-5">
+        {isApprovalWorkspace && canApprove && <TabsContent value="approvals" className="mt-5">
+          <ApprovalQueue rows={approvalsQuery.data ?? []} loading={approvalsQuery.isLoading} error={approvalsQuery.isError} retry={() => void approvalsQuery.refetch()} />
+        </TabsContent>}
+        {!isApprovalWorkspace && canManage && <TabsContent value="manage" className="mt-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold">Governed service definitions</h2><p className="text-sm text-muted-foreground">Control availability, questions, service targets, and approval gates.</p></div><Button onClick={() => { setEditingItem(null); setEditorOpen(true); }}><Plus className="mr-2 h-4 w-4" />Create service</Button></div>
            {itemsQuery.isLoading ? <div className="h-24 animate-pulse rounded-lg border bg-card" /> : itemsQuery.isError ? <Card><CardContent className="p-8 text-center"><p>Catalog records could not be loaded.</p><Button variant="outline" className="mt-3" onClick={() => void itemsQuery.refetch()}>Retry</Button></CardContent></Card> : items.length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center"><p className="font-semibold">No service definitions yet</p><p className="mt-1 text-sm text-muted-foreground">Create the first governed service.</p><Button className="mt-4" onClick={() => { setEditingItem(null); setEditorOpen(true); }}>Create service</Button></div> : <div data-testid="service-catalog-management-list" className="overflow-hidden rounded-lg border bg-card">{items.map(item => <div key={item.id} data-testid={`service-catalog-management-row-${item.id}`} className="flex flex-col gap-3 border-b p-3 last:border-b-0 sm:flex-row sm:items-center sm:justify-between sm:px-4"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{item.title}</h3><Badge variant={item.status === "Active" ? "default" : "secondary"}>{item.status}</Badge><Badge variant="outline">{options.categories.find(entry => entry.value === item.category)?.label ?? item.category}</Badge></div><p className="mt-1 break-words text-sm text-muted-foreground md:line-clamp-1">{item.description || "No description provided."}</p><p className="mt-1 break-words text-xs text-muted-foreground">{item.customFieldsSchema.length} form questions · {item.requiresApproval ? `Approval: ${item.approverRole ?? "role not set"}` : "No approval gate"} · {item.slaHours != null ? `${item.slaHours}h target` : "No SLA target"}</p></div><Button variant="outline" className="w-full shrink-0 sm:w-auto" onClick={() => { setEditingItem(item); setEditorOpen(true); }}>Edit service</Button></div>)}</div>}
         </TabsContent>}

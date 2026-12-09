@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ServiceCatalog from "./service-catalog";
 
@@ -96,7 +97,8 @@ describe("service catalog", () => {
     expect(screen.queryByRole("button", { name: "Create service" })).toBeNull();
   });
 
-  it("shows the approval queue without catalog browsing or management controls", async () => {
+  it("shows Browse services beside the approval queue without catalog management controls", async () => {
+    const user = userEvent.setup();
     testState.user = { id: "manager-1", roles: [{ name: "it_manager" }], permissions: [] };
     testState.options = { ...testState.options, canManage: true, canApprove: true };
     testState.approvals = [{
@@ -118,10 +120,16 @@ describe("service catalog", () => {
     expect(screen.getByText("SR-PENDING-1")).toBeTruthy();
     expect(screen.getByText(/requested by A. Requester/)).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Catalog management" })).toBeNull();
-    expect(screen.queryByRole("tab", { name: "Browse services" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "Browse services" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Approval Queue" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Create service" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit service" })).toBeNull();
     expect(screen.queryByTestId("service-catalog-management-list")).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "Browse services" }));
+    expect(await screen.findByTestId("service-catalog-list")).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Catalog management" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create service" })).toBeNull();
   });
 
   it("keeps catalog management available from the service catalog route", () => {
@@ -153,5 +161,25 @@ describe("service catalog", () => {
     fireEvent.click(within(confirmation).getByRole("button", { name: "Return to services" }));
     await waitFor(() => expect(screen.getByTestId("service-catalog-list")).toBeTruthy());
     expect(window.location.pathname).toBe("/service-catalog");
+  });
+
+  it("keeps an approver on Browse services after submitting from the approval workspace", async () => {
+    const user = userEvent.setup();
+    testState.options = { ...testState.options, canApprove: true };
+    window.history.replaceState({}, "", "/service-catalog?tab=approvals");
+    render(<ServiceCatalog />);
+
+    await user.click(await screen.findByRole("tab", { name: "Browse services" }));
+    await user.click(await screen.findByRole("button", { name: "Request" }));
+    await user.click(screen.getByRole("button", { name: "Submit request" }));
+
+    expect((await screen.findByRole("status")).textContent).toContain("Request received");
+    expect(window.location.pathname).toBe("/service-catalog");
+    expect(window.location.search).toBe("?tab=approvals");
+
+    await user.click(screen.getByRole("button", { name: "Return to services" }));
+    expect(await screen.findByTestId("service-catalog-list")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Browse services" }).getAttribute("data-state")).toBe("active");
+    expect(screen.queryByRole("tab", { name: "Catalog management" })).toBeNull();
   });
 });
