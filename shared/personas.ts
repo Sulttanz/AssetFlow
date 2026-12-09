@@ -92,6 +92,9 @@ export function isPersonaPageAllowed(
   const readOnlyMutationPath = /\/(?:new|create|edit|manage)(?:\/|$)/i.test(path);
   if (isDemoViewer(roleNames)) return !readOnlyMutationPath && isDemoPageAllowed(requestedPath);
   if (permissions.includes("system_admin") || roleNames.some(name => getStandardRoleKey(name) === "system_admin")) return true;
+  if (path === "/my-access") {
+    return Boolean(employeeId) || permissions.includes("my_assets_view");
+  }
   if (path === "/risks" || path === "/risk-management") {
     return permissions.some(permission => ["risk_manage", "change_manage", "compliance_view", "audit_view"].includes(permission));
   }

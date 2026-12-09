@@ -100,6 +100,7 @@ const ServiceRequestTracker = lazy(() => import("@/pages/service-request-tracker
 const KpiDashboard = lazy(() => import("@/pages/kpis"));
 const PortalPage = lazy(() => import("@/pages/portal"));
 const MyAssignedAssets = lazy(() => import("@/pages/my-assigned-assets"));
+const MyAccess = lazy(() => import("@/pages/my-access"));
 const NewIncidentPage = lazy(() => import("@/pages/new-incident"));
 const NewServiceRequestPage = lazy(() => import("@/pages/new-service-request"));
 const NewChangePage = lazy(() => import("@/pages/new-change"));
@@ -151,6 +152,7 @@ function Router() {
                   <ProtectedRoute path="/portal" component={PortalPage} requiredModule="itsm" />
                   <ProtectedRoute path="/assets" component={Assets} requiredModule="asset_management" requiredAnyPermission={["asset_view", "asset_update", "asset_create", "compliance_view"]} />
                   <ProtectedRoute path="/my-assets" component={MyAssignedAssets} requiredModule="asset_management" requiredPermission="my_assets_view" allowLinkedEmployee />
+                  <ProtectedRoute path="/my-access" component={MyAccess} requiredModule="asset_management" requiredPermission="my_assets_view" allowLinkedEmployee />
                   <ProtectedRoute path="/employees" component={Employees} requiredModule="asset_management" requiredAnyPermission={["employee_update", "offboarding_approve", "system_admin"]} />
                   <ProtectedRoute path="/access-governance" component={AccessGovernance} requiredModule="asset_management" requiredAnyPermission={["employee_update", "access_governance_view", "access_request_create", "access_request_approve", "access_request_provision", "access_request_revoke", "access_review_certify", "access_sod_rule_manage", "system_admin"]} />
                   <ProtectedRoute path="/applications" component={Applications} requiredModule="cmdb" requiredAnyPermission={["asset_update", "cmdb_view", "system_admin"]} />

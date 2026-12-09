@@ -147,8 +147,19 @@ describe.runIf(enabled)("Project-scoped incident portal over HTTP", () => {
     });
     expect(created.body.resolveDueAt).not.toContain("2099");
     expect((await request(`/api/incidents/${created.body.id}/comments`, "POST", { message: "Additional troubleshooting details" })).status).toBe(201);
+    await db.insert(s.incidentActivities).values({
+      incidentId: created.body.id,
+      actorId: outsiderId,
+      action: "Assignment updated",
+      details: "Private assignment group and staff-only details",
+    });
     const activity = await request(`/api/incidents/${created.body.id}/activity`);
-    expect(activity.body).toEqual(expect.arrayContaining([expect.objectContaining({ action: "Comment", details: "Additional troubleshooting details" })]));
+    expect(activity.body).toEqual(expect.arrayContaining([expect.objectContaining({ action: "Comment" })]));
+    expect(JSON.stringify(activity.body)).not.toContain("Additional troubleshooting details");
+    expect(JSON.stringify(activity.body)).not.toContain("Private assignment group");
+    expect(activity.body.some((entry: { action: string }) => entry.action === "Assignment updated")).toBe(false);
+    expect((await request(`/api/incidents/${created.body.id}`, "GET", undefined, outsiderCookie)).status).toBe(403);
+    expect((await request(`/api/incidents/${created.body.id}/activity`, "GET", undefined, outsiderCookie)).status).toBe(403);
     const form = new FormData();
     form.append("file", new Blob(["VPN connection failed"], { type: "text/plain" }), "vpn.log");
     const upload = await fetch(`${base}/api/incidents/${created.body.id}/attachments`, { method: "POST", headers: { cookie }, body: form });

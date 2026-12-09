@@ -2370,7 +2370,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         actorName: users.username,
       }).from(incidentActivities).leftJoin(users, eq(users.id, incidentActivities.actorId))
         .where(eq(incidentActivities.incidentId, incident.id));
-      res.json(rows);
+      const permissions = await storage.getUserPermissions(req.user.id);
+      const canViewStaffActivity = permissions.some(permission =>
+        ["ticket_manage", "ticket_view_all", "system_admin"].includes(permission),
+      );
+      if (canViewStaffActivity) return res.json(rows);
+      const requesterVisibleActions = new Set(["Incident created", "Status changed", "Comment"]);
+      res.json(rows
+        .filter(row => requesterVisibleActions.has(row.action))
+        .map(({ id, action, createdAt }) => ({ id, action, createdAt })));
     } catch (error) {
       respondWithApiError(res, error, "Failed to fetch incident activity");
     }
@@ -2869,11 +2877,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const entries = await db.select({
         id: serviceRequestActivities.id, action: serviceRequestActivities.action,
         details: serviceRequestActivities.details, createdAt: serviceRequestActivities.createdAt,
+        actorId: serviceRequestActivities.actorId,
         actorName: users.username,
       }).from(serviceRequestActivities)
         .leftJoin(users, eq(users.id, serviceRequestActivities.actorId))
         .where(eq(serviceRequestActivities.serviceRequestId, request.id));
-      res.json(entries);
+      const permissions = await storage.getUserPermissions(req.user.id);
+      const canViewStaffActivity = permissions.some(permission =>
+        ["ticket_manage", "ticket_view_all", "system_admin"].includes(permission),
+      );
+      if (canViewStaffActivity) return res.json(entries);
+      const requesterVisibleActions = new Set([
+        "Request submitted", "Request closed", "Request approved", "Request rejected",
+        "Fulfillment stage changed", "Approval status changed",
+      ]);
+      res.json(entries
+        .filter(entry => requesterVisibleActions.has(entry.action))
+        .map(({ id, action, createdAt }) => ({ id, action, createdAt })));
     } catch (error) {
       respondWithApiError(res, error, "Failed to fetch service request activity");
     }
@@ -7384,6 +7404,59 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(rows.map(row => ({ ...row, expiryState: getAccessExpiryState(row.status, row.expiresAt) })));
     } catch (error) {
       respondWithApiError(res, error, "Failed to fetch employee access rights");
+    }
+  });
+
+  app.get("/api/my/access-rights", requireAuth, requireModule("asset_management"), async (req: any, res) => {
+    try {
+      const [account] = await db.select({ employeeId: users.employeeId })
+        .from(users)
+        .where(eq(users.id, req.user.id))
+        .limit(1);
+      if (!account?.employeeId) return res.json([]);
+
+      const [rows, catalog] = await Promise.all([
+        db.select({
+          id: employeeAccessRights.id,
+          applicationName: employeeAccessRights.applicationName,
+          accessType: employeeAccessRights.accessType,
+          catalogSource: employeeAccessRights.catalogSource,
+          catalogItemId: employeeAccessRights.catalogItemId,
+          privilegeLevel: employeeAccessRights.privilegeLevel,
+          status: employeeAccessRights.status,
+          grantDate: employeeAccessRights.grantDate,
+          expiresAt: employeeAccessRights.expiresAt,
+          grantType: employeeAccessRights.grantType,
+          requestedAt: employeeAccessRights.requestedAt,
+          ticketReference: employeeAccessRights.ticketReference,
+        }).from(employeeAccessRights)
+          .where(eq(employeeAccessRights.employeeId, account.employeeId)),
+        getAccessSystemCatalog(db),
+      ]);
+
+      res.json(rows.map(row => {
+        const catalogTarget = catalog.find(target =>
+          target.source === row.catalogSource && target.id === row.catalogItemId,
+        );
+        const expiryState = getAccessExpiryState(row.status, row.expiresAt);
+        return {
+          id: row.id,
+          targetName: catalogTarget?.name ?? row.applicationName,
+          targetType: row.catalogSource === "application"
+            ? "application"
+            : row.catalogSource === "server"
+              ? "server"
+              : "system",
+          entitlement: row.privilegeLevel,
+          status: row.status === "active" ? expiryState : row.status,
+          grantDate: row.grantDate,
+          expiresAt: row.expiresAt,
+          grantType: !row.requestedAt && row.expiresAt ? "time_bound" : row.grantType,
+          ticketReference: row.ticketReference,
+        };
+      }));
+    } catch (error) {
+      respondWithApiError(res, error, "Failed to fetch your access rights");
     }
   });
 

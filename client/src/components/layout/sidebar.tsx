@@ -212,6 +212,15 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
             ? Boolean(user?.employeeId)
             : Boolean(user?.employeeId || user?.permissions?.some(permission => ["my_assets_view", "system_admin"].includes(permission))),
         },
+        {
+          name: "My Access",
+          href: "/my-access",
+          icon: Key,
+          current: location === "/my-access",
+          visible: personaRoles.includes("end_user")
+            ? Boolean(user?.employeeId)
+            : Boolean(user?.employeeId || user?.permissions?.some(permission => ["my_assets_view", "system_admin"].includes(permission))),
+        },
       ],
     },
     {

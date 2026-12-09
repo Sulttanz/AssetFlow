@@ -177,6 +177,8 @@ describe("Enterprise sidebar navigation", () => {
     expect(isPersonaPageAllowed(["end_user"], [], "/incident-catalog")).toBe(false);
     expect(isPersonaPageAllowed(["end_user"], [], "/my-assets")).toBe(false);
     expect(isPersonaPageAllowed(["end_user"], [], "/my-assets", "employee-linked")).toBe(true);
+    expect(isPersonaPageAllowed(["end_user"], [], "/my-access")).toBe(false);
+    expect(isPersonaPageAllowed(["end_user"], [], "/my-access", "employee-linked")).toBe(true);
     state.user = user("it_manager");
     render(<Sidebar />);
     fireEvent.click(button("IT Service Management"));
@@ -188,6 +190,7 @@ describe("Enterprise sidebar navigation", () => {
     render(<Sidebar />);
     fireEvent.click(button("My Assets"));
     expect(screen.getByRole("link", { name: "My Assigned Assets" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "My Access" })).toBeTruthy();
   });
 
   it("shows persona-specific sidebar workspaces and keeps unlinked End Users out of internal assets", () => {

@@ -81,6 +81,8 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   const auditorId = randomUUID();
   const readOnlyId = randomUUID();
   const adminId = randomUUID();
+  const personalAccessUserId = randomUUID();
+  const otherAccessUserId = randomUUID();
   const permissions = [
     "access_governance_view",
     "access_request_create",
@@ -98,6 +100,7 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
   let baseUrl: string;
   let employeeId: string;
   let ownerEmployeeId: string;
+  let personalAccessEmployeeId: string;
   let applicationId: string;
   let serverId: string;
 
@@ -175,6 +178,8 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       { id: auditorId, username: `${prefix}-auditor`, password: "not-a-login-credential", firstName: "Access", lastName: "Auditor" },
       { id: readOnlyId, username: `${prefix}-reader`, password: "not-a-login-credential", firstName: "Access", lastName: "Reader" },
       { id: adminId, username: `${prefix}-admin`, password: "not-a-login-credential", firstName: "Access", lastName: "Administrator" },
+      { id: personalAccessUserId, username: `${prefix}-personal`, password: "not-a-login-credential", firstName: "Personal", lastName: "Access" },
+      { id: otherAccessUserId, username: `${prefix}-other-personal`, password: "not-a-login-credential", firstName: "Other", lastName: "Access" },
     ]);
     await db.insert(systemSettings).values([
       { key: "asset_id_prefix", value: "AST", description: "Asset ID prefix", category: "asset_management" },
@@ -197,6 +202,16 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       status: "active",
     }).returning();
     ownerEmployeeId = ownerEmployee.id;
+    const [personalEmployee] = await db.insert(employees).values({
+      firstName: "Personal",
+      lastName: "Access",
+      position: "Analyst",
+      department: `${prefix}-department`,
+      status: "active",
+    }).returning();
+    personalAccessEmployeeId = personalEmployee.id;
+    await db.update(users).set({ employeeId: personalAccessEmployeeId }).where(eq(users.id, personalAccessUserId));
+    await db.update(users).set({ employeeId: ownerEmployeeId }).where(eq(users.id, otherAccessUserId));
     const [application] = await db.insert(cmdbApplications).values({
       name: `${prefix} application`,
       category: "business",
@@ -311,6 +326,64 @@ describe.runIf(integrationEnabled)("enterprise access governance API", () => {
       businessJustification: "Dropdown values are not approved targets",
     });
     expect(dropdown.response.status).toBe(400);
+  });
+
+  it("returns only the signed-in employee's allowlisted access details", async () => {
+    await db.insert(employeeAccessRights).values([
+      {
+        employeeId: personalAccessEmployeeId,
+        applicationName: `${prefix} application`,
+        accessType: "application",
+        catalogSource: "application",
+        catalogItemId: applicationId,
+        privilegeLevel: "read_only",
+        status: "active",
+        grantDate: "2026-11-01",
+        expiresAt: "2027-01-01",
+        grantType: "time_bound",
+        ticketReference: `${prefix}-own-ticket`,
+        businessJustification: `${prefix}-private-justification`,
+        accountUsername: `${prefix}-private-account`,
+      },
+      {
+        employeeId: ownerEmployeeId,
+        applicationName: `${prefix} private system`,
+        accessType: "cloud_tenant",
+        catalogSource: "legacy",
+        privilegeLevel: "administrator",
+        status: "active",
+        grantDate: "2026-10-01",
+        grantType: "permanent",
+        ticketReference: `${prefix}-other-ticket`,
+        businessJustification: `${prefix}-other-private-justification`,
+      },
+    ]);
+
+    const own = await request(personalAccessUserId, "/api/my/access-rights", "GET", undefined, "");
+    expect(own.response.status, JSON.stringify(own.data)).toBe(200);
+    expect(own.data).toEqual([expect.objectContaining({
+      targetName: `${prefix} application`,
+      targetType: "application",
+      entitlement: "read_only",
+      status: "expiring",
+      grantDate: "2026-11-01",
+      expiresAt: "2027-01-01",
+      grantType: "time_bound",
+      ticketReference: `${prefix}-own-ticket`,
+    })]);
+    expect(JSON.stringify(own.data)).not.toContain("private-justification");
+    expect(JSON.stringify(own.data)).not.toContain("private-account");
+    expect(JSON.stringify(own.data)).not.toContain("other-ticket");
+
+    const other = await request(otherAccessUserId, "/api/my/access-rights", "GET", undefined, "");
+    expect(other.response.status, JSON.stringify(other.data)).toBe(200);
+    expect(other.data).toEqual([expect.objectContaining({
+      targetName: `${prefix} private system`,
+      targetType: "system",
+      entitlement: "administrator",
+      ticketReference: `${prefix}-other-ticket`,
+    })]);
+    expect(JSON.stringify(other.data)).not.toContain("own-ticket");
   });
 
   it("uses strict default approval policy and restricts policy changes to administrators", async () => {

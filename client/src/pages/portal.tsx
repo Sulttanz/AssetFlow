@@ -2,7 +2,7 @@ import { formatDateDisplay as appFormatDate } from "@/lib/date-utils";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
-import { Activity, ArrowRight, BookOpen, Check, ChevronRight, CircleHelp, Clock3, FileText, Headphones, Laptop, LifeBuoy, Search, ShieldAlert, Sparkles, Wrench, X } from "lucide-react";
+import { Activity, ArrowRight, BookOpen, Check, ChevronRight, CircleHelp, Clock3, FileText, Headphones, Key, Laptop, LifeBuoy, Search, ShieldAlert, Sparkles, Wrench, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,14 +14,17 @@ import { checkedResponse } from "@/components/service-catalog/types";
 import { formatDateTimeMinute } from "@/lib/date-utils";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { useLanguage } from "@/hooks/use-language";
+import { ticketCompletionDates } from "@/lib/ticket-completion";
 
 type CatalogItem = {
   id: string; title: string; description?: string | null; category?: string;
   slaHours?: number | null; requiresApproval?: boolean; status?: string;
 };
 type Article = { id: string; title: string; summary?: string | null; content?: string | null; excerpt?: string | null; category?: string | null; updatedAt?: string | null };
-type Incident = { id: string; incidentNumber: string; title: string; status: string; creatorId?: string | null; requesterId?: string | null; createdAt?: string | null; responseDueAt?: string | null; resolveDueAt?: string | null };
-type ServiceRequest = { id: string; requestNumber: string; title: string; requesterId: string; fulfillmentStage?: string | null; fulfillmentStatus?: string | null; approvalStatus?: string | null; createdAt?: string | null; targetFulfillmentDate?: string | null };
+type Incident = { id: string; incidentNumber: string; title: string; status: string; creatorId?: string | null; requesterId?: string | null; createdAt?: string | null; resolvedAt?: string | null; closedAt?: string | null; responseDueAt?: string | null; resolveDueAt?: string | null };
+type ServiceRequest = { id: string; requestNumber: string; title: string; requesterId: string; fulfillmentStage?: string | null; fulfillmentStatus?: string | null; approvalStatus?: string | null; createdAt?: string | null; completedAt?: string | null; targetFulfillmentDate?: string | null };
+type ServiceRequestDetail = ServiceRequest & { description?: string | null };
 type ProjectChange = { id: string; changeNumber: string; title: string; status: string; createdAt?: string | null; scheduledEnd?: string | null };
 type ChangePage = { changes: ProjectChange[]; total: number };
 type ProjectChangeDetail = ProjectChange & {
@@ -30,7 +33,9 @@ type ProjectChangeDetail = ProjectChange & {
   scheduledStart?: string | null;
   linkedProjectTask?: { id: string; title: string } | null;
 };
-type ActivityRow = { id: string; ticket: string; title: string; type: string; status: string; createdAt?: string | null; target?: string | null };
+type ActivityRow = { id: string; ticket: string; title: string; type: string; status: string; createdAt?: string | null; target?: string | null; resolvedAt?: string | null; completedAt?: string | null; closedAt?: string | null };
+type TicketActivity = { id: string; action: string; details?: string | null; actorName?: string | null; createdAt?: string | null };
+
 type CustodyReceipt = {
   id: string; handoverNumber: string; type: string; employeeId: string; employeeNumber: string; employeeName: string;
   employeeEmail: string; assetId: string; assetName: string; assetTag: string; assetType: string;
@@ -62,9 +67,11 @@ function StatusPill({ status }: { status: string }) {
 
 export default function PortalPage() {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const [search, setSearch] = useState("");
   const [articleId, setArticleId] = useState<string | null>(null);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
+  const [selectedServiceRequestId, setSelectedServiceRequestId] = useState<string | null>(null);
   const [selectedChangeId, setSelectedChangeId] = useState<string | null>(null);
   const [incidentComment, setIncidentComment] = useState("");
   const [incidentDetailError, setIncidentDetailError] = useState("");
@@ -89,10 +96,20 @@ export default function PortalPage() {
     queryFn: async () => checkedResponse<Incident & { description?: string; projectName?: string | null }>(await apiRequest("GET", `/api/incidents/${selectedIncidentId}`)),
     enabled: Boolean(selectedIncidentId),
   });
-  const incidentActivityQuery = useQuery<{ id: string; action: string; details: string | null; actorName: string | null; createdAt: string }[]>({
+  const incidentActivityQuery = useQuery<TicketActivity[]>({
     queryKey: ["/api/incidents", selectedIncidentId, "activity"],
     queryFn: async () => checkedResponse(await apiRequest("GET", `/api/incidents/${selectedIncidentId}/activity`)),
     enabled: Boolean(selectedIncidentId),
+  });
+  const serviceRequestDetailQuery = useQuery<ServiceRequestDetail>({
+    queryKey: ["/api/service-requests", selectedServiceRequestId],
+    queryFn: async () => checkedResponse(await apiRequest("GET", `/api/service-requests/${selectedServiceRequestId}`)),
+    enabled: Boolean(selectedServiceRequestId),
+  });
+  const serviceRequestActivityQuery = useQuery<TicketActivity[]>({
+    queryKey: ["/api/service-requests", selectedServiceRequestId, "activity"],
+    queryFn: async () => checkedResponse(await apiRequest("GET", `/api/service-requests/${selectedServiceRequestId}/activity`)),
+    enabled: Boolean(selectedServiceRequestId),
   });
   const incidentAttachmentsQuery = useQuery<{ id: string; originalName: string; fileSize: number | null; fileType: string | null }[]>({
     queryKey: ["/api/incidents", selectedIncidentId, "attachments"],
@@ -161,8 +178,8 @@ export default function PortalPage() {
     return catalog.filter(item => `${item.title} ${item.description ?? ""} ${item.category ?? ""}`.toLowerCase().includes(term)).slice(0, 4);
   }, [catalog, queryTerm]);
   const rows: ActivityRow[] = useMemo(() => [
-    ...(incidentsQuery.data ?? []).map(row => ({ id: row.id, ticket: row.incidentNumber, title: row.title, type: "Incident", status: row.status, createdAt: row.createdAt, target: row.resolveDueAt ?? row.responseDueAt })),
-    ...(requestsQuery.data ?? []).map(row => ({ id: row.id, ticket: row.requestNumber, title: row.title, type: "Service request", status: row.fulfillmentStage ?? row.fulfillmentStatus ?? row.approvalStatus ?? "Submitted", createdAt: row.createdAt, target: row.targetFulfillmentDate })),
+    ...(incidentsQuery.data ?? []).map(row => ({ id: row.id, ticket: row.incidentNumber, title: row.title, type: "Incident", status: row.status, createdAt: row.createdAt, target: row.resolveDueAt ?? row.responseDueAt, resolvedAt: row.resolvedAt, closedAt: row.closedAt })),
+    ...(requestsQuery.data ?? []).map(row => ({ id: row.id, ticket: row.requestNumber, title: row.title, type: "Service request", status: row.fulfillmentStage ?? row.fulfillmentStatus ?? row.approvalStatus ?? "Submitted", createdAt: row.createdAt, target: row.targetFulfillmentDate, completedAt: row.completedAt })),
     ...(changesQuery.data?.changes ?? []).map(row => ({ id: row.id, ticket: row.changeNumber, title: row.title, type: "Change", status: row.status, createdAt: row.createdAt, target: row.scheduledEnd })),
   ].sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime()), [incidentsQuery.data, requestsQuery.data, changesQuery.data]);
 
@@ -241,9 +258,10 @@ export default function PortalPage() {
 
       <section className="mt-10">
         <div className="mb-4 flex items-end justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-[.16em] text-[#68827f]">Take the next step</p><h2 className="mt-1 text-2xl font-semibold tracking-[-.04em]">How can we help?</h2></div><span className="hidden text-sm text-[#829491] sm:block">Choose a starting point</span></div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <ActionTile icon={<ShieldAlert />} title="Report an incident" description="Something is broken or disrupting your work." href="/incidents/new" accent="coral" />
           <ActionTile icon={<Wrench />} title="Request a service" description="Ask for equipment, access, or IT help." href="/service-requests/new" accent="teal" />
+           {user?.employeeId && <ActionTile icon={<Key />} title={t("My Access")} description={t("Review the applications, servers, and systems granted to you.")} href="/my-access" accent="gold" />}
           {!!user?.assignedProjectIds?.length && <ActionTile icon={<FileText />} title="Project change request" description="Propose a change to one of your assigned projects." href="/changes/new" accent="gold" />}
           <Link href="/knowledge-base" className="group flex min-h-[142px] flex-col justify-between rounded-[20px] border border-[#d8e3df] bg-[#f9fbf9] p-5 transition-transform hover:-translate-y-0.5 hover:border-[#b7cec5] hover:bg-white">
             <div className="flex items-start justify-between"><span className="grid h-10 w-10 place-items-center rounded-[13px] bg-[#e7eee5] text-[#55755b]"><BookOpen className="h-5 w-5" /></span><ArrowRight className="h-4 w-4 text-[#9bab9f] transition-transform group-hover:translate-x-1" /></div>
@@ -260,18 +278,27 @@ export default function PortalPage() {
         {activityLoading ? <div className="space-y-3 p-6" aria-label="Loading activity">{[0, 1, 2].map(index => <div key={index} className="h-12 animate-pulse rounded-xl bg-[#f0f4f1]" />)}</div>
           : activityError ? <div className="p-10 text-center"><CircleHelp className="mx-auto h-8 w-8 text-[#a1b3ae]" /><p className="mt-3 font-semibold">Your activity could not load</p><p className="mt-1 text-sm text-[#7c908d]">Check your connection and try again.</p><Button variant="outline" className="mt-4 rounded-full" onClick={refetchActivity}>Try again</Button></div>
            : rows.length === 0 ? <div className="px-6 py-14 text-center"><div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-[#edf4ef] text-[#64847b]"><FileText className="h-5 w-5" /></div><h3 className="mt-4 font-semibold">Nothing here just yet</h3><p className="mx-auto mt-1 max-w-sm text-sm text-[#7a8e8b]">When you report an issue or submit a request, you can follow it here.</p><Button asChild className="mt-5 rounded-full bg-[#285f5d] hover:bg-[#1f514f]"><Link href="/incidents/new">Report an incident <ArrowRight className="ml-2 h-4 w-4" /></Link></Button></div>
-          : <div className="overflow-x-auto"><Table><TableHeader><TableRow className="border-[#e6ece9] hover:bg-transparent"><TableHead className="pl-6 text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Ticket ID</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Title</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Type</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Status</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Submitted</TableHead><TableHead className="pr-6 text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Target date</TableHead></TableRow></TableHeader><TableBody>
+           : <div className="overflow-x-auto"><Table><TableHeader><TableRow className="border-[#e6ece9] hover:bg-transparent"><TableHead className="pl-6 text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Ticket ID</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Title</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Type</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Status</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Submitted</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">{t("Resolved / completed")}</TableHead><TableHead className="text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">{t("Closed")}</TableHead><TableHead className="pr-6 text-[11px] font-semibold uppercase tracking-[.11em] text-[#839592]">Target date</TableHead></TableRow></TableHeader><TableBody>
             {rows.map(row => <TableRow key={`${row.type}-${row.id}`} className="border-[#edf1ee]">
               <TableCell className="whitespace-nowrap pl-6 font-mono text-xs font-semibold text-[#56716e]">
                 {row.type === "Incident"
                   ? <button type="button" className="rounded underline-offset-4 hover:text-[#285f5d] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#327a78]" onClick={() => { setIncidentDetailError(""); setSelectedIncidentId(row.id); }}>{row.ticket || "Open"}</button>
                   : row.type === "Change"
                     ? <button type="button" className="rounded underline-offset-4 hover:text-[#285f5d] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#327a78]" onClick={() => setSelectedChangeId(row.id)}>{row.ticket || "Open"}</button>
-                  : row.ticket || "—"}
+                  : <button type="button" className="rounded underline-offset-4 hover:text-[#285f5d] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#327a78]" onClick={() => setSelectedServiceRequestId(row.id)}>{row.ticket || "—"}</button>}
               </TableCell>
               <TableCell className="min-w-[200px] font-medium text-[#2b4848]">{row.title}</TableCell>
               <TableCell><span className="inline-flex items-center gap-2 text-sm text-[#708481]"><span className={`h-1.5 w-1.5 rounded-full ${row.type === "Incident" ? "bg-[#c47a60]" : row.type === "Change" ? "bg-[#b5944d]" : "bg-[#639388]"}`} />{row.type}</span></TableCell>
-              <TableCell><StatusPill status={row.status} /></TableCell><TableCell className="whitespace-nowrap text-sm text-[#768985]">{dateLabel(row.createdAt)}</TableCell><TableCell className="whitespace-nowrap pr-6 text-sm text-[#768985]">{dateLabel(row.target)}</TableCell>
+              {(() => {
+                const completionDates = ticketCompletionDates(row);
+                return <>
+                  <TableCell><StatusPill status={row.status} /></TableCell>
+                  <TableCell className="whitespace-nowrap text-sm text-[#768985]">{dateLabel(row.createdAt)}</TableCell>
+                  <TableCell className="whitespace-nowrap text-sm text-[#768985]">{dateLabel(completionDates.resolvedOrCompletedAt)}</TableCell>
+                  <TableCell className="whitespace-nowrap text-sm text-[#768985]">{dateLabel(completionDates.closedAt)}</TableCell>
+                  <TableCell className="whitespace-nowrap pr-6 text-sm text-[#768985]">{dateLabel(row.target)}</TableCell>
+                </>;
+              })()}
             </TableRow>)}
           </TableBody></Table></div>}
         <div className="flex items-center justify-between border-t border-[#e8eeeb] bg-[#fbfcfa] px-5 py-3 text-xs text-[#899a97] sm:px-7"><span>{rows.length ? `${rows.length} item${rows.length === 1 ? "" : "s"} · newest first` : "Your requests and assigned-project work appear here"}</span><span className="inline-flex items-center gap-1"><Clock3 className="h-3.5 w-3.5" /> Updated just now</span></div>
@@ -289,8 +316,8 @@ export default function PortalPage() {
          {incidentDetailQuery.isLoading ? <p className="py-8 text-sm text-muted-foreground">Loading incident details…</p>
            : incidentDetailQuery.isError ? <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm">Incident details could not be loaded. Close this dialog and try again.</div>
              : incidentDetailQuery.data && <div className="space-y-5">
-                <section className="rounded-lg border bg-muted/20 p-4"><div className="mb-2 flex flex-wrap items-center gap-2"><StatusPill status={incidentDetailQuery.data.status} />{incidentDetailQuery.data.projectName && <Badge variant="outline">{incidentDetailQuery.data.projectName}</Badge>}</div><p className="whitespace-pre-wrap text-sm leading-6 text-muted-foreground">{incidentDetailQuery.data.description || "No additional description."}</p><p className="mt-3 text-xs text-muted-foreground">Opened {dateLabel(incidentDetailQuery.data.createdAt)}</p></section>
-               <section><h3 className="text-sm font-semibold">Status and activity</h3>{incidentActivityQuery.isLoading ? <p className="mt-2 text-sm text-muted-foreground">Loading activity…</p> : (incidentActivityQuery.data ?? []).length === 0 ? <p className="mt-2 text-sm text-muted-foreground">No updates yet.</p> : <div className="mt-2 max-h-48 space-y-3 overflow-y-auto border-l pl-4">{(incidentActivityQuery.data ?? []).map(entry => <div key={entry.id}><p className="text-sm font-medium">{entry.action}</p><p className="whitespace-pre-wrap text-sm text-muted-foreground">{entry.details}</p><p className="text-xs text-muted-foreground">{entry.actorName ?? "Support"} · {entry.createdAt ? formatDateTimeMinute(entry.createdAt) : ""}</p></div>)}</div>}</section>
+                 <section className="rounded-lg border bg-muted/20 p-4"><div className="mb-2 flex flex-wrap items-center gap-2"><StatusPill status={incidentDetailQuery.data.status} />{incidentDetailQuery.data.projectName && <Badge variant="outline">{incidentDetailQuery.data.projectName}</Badge>}</div><p className="whitespace-pre-wrap text-sm leading-6 text-muted-foreground">{incidentDetailQuery.data.description || "No additional description."}</p><div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"><span>Opened {dateLabel(incidentDetailQuery.data.createdAt)}</span><span>{t("Resolved / completed")} {dateLabel(incidentDetailQuery.data.resolvedAt)}</span><span>{t("Closed")} {dateLabel(incidentDetailQuery.data.closedAt)}</span></div></section>
+                <section><h3 className="text-sm font-semibold">Status and activity</h3>{incidentActivityQuery.isLoading ? <p className="mt-2 text-sm text-muted-foreground">Loading activity…</p> : (incidentActivityQuery.data ?? []).length === 0 ? <p className="mt-2 text-sm text-muted-foreground">No updates yet.</p> : <div className="mt-2 max-h-48 space-y-3 overflow-y-auto border-l pl-4">{(incidentActivityQuery.data ?? []).map(entry => <div key={entry.id}><p className="text-sm font-medium">{t(entry.action)}</p>{entry.details && <p className="whitespace-pre-wrap text-sm text-muted-foreground">{entry.details}</p>}<p className="text-xs text-muted-foreground">{entry.actorName ?? "Support"} · {entry.createdAt ? formatDateTimeMinute(entry.createdAt) : ""}</p></div>)}</div>}</section>
                <section><h3 className="text-sm font-semibold">Attachments</h3>{incidentAttachmentsQuery.isLoading ? <p className="mt-2 text-sm text-muted-foreground">Loading files…</p> : (incidentAttachmentsQuery.data ?? []).length === 0 ? <p className="mt-2 text-sm text-muted-foreground">No attachments yet.</p> : <ul className="mt-2 space-y-2">{(incidentAttachmentsQuery.data ?? []).map(file => <li key={file.id} className="flex items-center justify-between gap-3 rounded-md border p-2 text-sm"><span className="min-w-0 truncate">{file.originalName}</span><a className="shrink-0 text-primary underline" href={`/api/incidents/${selectedIncidentId}/attachments/${file.id}`}>Download</a></li>)}</ul>}</section>
                <form className="space-y-3" onSubmit={event => { event.preventDefault(); if (incidentComment.trim()) addIncidentComment.mutate(); }}>
                  <label className="grid gap-2 text-sm font-medium">Add a comment<Textarea value={incidentComment} onChange={event => setIncidentComment(event.target.value)} maxLength={4000} placeholder="Add information for the support team…" /></label>
@@ -324,6 +351,36 @@ export default function PortalPage() {
                 </div>}
               </div>}
           <DialogFooter><Button type="button" variant="outline" onClick={() => setSelectedChangeId(null)}>Close</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(selectedServiceRequestId)} onOpenChange={open => { if (!open) setSelectedServiceRequestId(null); }}>
+        <DialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{serviceRequestDetailQuery.data?.title ?? "Service request details"}</DialogTitle>
+            <DialogDescription>{serviceRequestDetailQuery.data?.requestNumber ?? "Loading request"} · {serviceRequestDetailQuery.data?.fulfillmentStage ?? serviceRequestDetailQuery.data?.fulfillmentStatus ?? "—"}</DialogDescription>
+          </DialogHeader>
+          {serviceRequestDetailQuery.isLoading ? <p className="py-8 text-sm text-muted-foreground">Loading request details…</p>
+            : serviceRequestDetailQuery.isError ? <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm">Request details could not be loaded. Close this dialog and try again.</p>
+              : serviceRequestDetailQuery.data && <div className="space-y-5">
+                <section className="rounded-lg border bg-muted/20 p-4">
+                  <p className="whitespace-pre-wrap text-sm leading-6 text-muted-foreground">{serviceRequestDetailQuery.data.description || "No additional description."}</p>
+                  <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                    <span>Opened {dateLabel(serviceRequestDetailQuery.data.createdAt)}</span>
+                    <span>{t("Resolved / completed")} {dateLabel(serviceRequestDetailQuery.data.completedAt)}</span>
+                  </div>
+                </section>
+                <section>
+                  <h3 className="text-sm font-semibold">Status and activity</h3>
+                  {serviceRequestActivityQuery.isLoading ? <p className="mt-2 text-sm text-muted-foreground">Loading activity…</p>
+                    : serviceRequestActivityQuery.isError ? <p role="alert" className="mt-2 text-sm text-destructive">Activity could not be loaded.</p>
+                      : (serviceRequestActivityQuery.data ?? []).length === 0 ? <p className="mt-2 text-sm text-muted-foreground">No updates yet.</p>
+                        : <div className="mt-2 max-h-48 space-y-3 overflow-y-auto border-l pl-4">{(serviceRequestActivityQuery.data ?? []).map(entry => <div key={entry.id}>
+                          <p className="text-sm font-medium">{t(entry.action)}</p>
+                          <p className="text-xs text-muted-foreground">{entry.createdAt ? formatDateTimeMinute(entry.createdAt) : ""}</p>
+                        </div>)}</div>}
+                </section>
+              </div>}
+          <DialogFooter><Button type="button" variant="outline" onClick={() => setSelectedServiceRequestId(null)}>Close</Button></DialogFooter>
         </DialogContent>
       </Dialog>
     <Dialog open={Boolean(receiptToAcknowledge)} onOpenChange={open => { if (!open) setReceiptToAcknowledge(null); }}>
