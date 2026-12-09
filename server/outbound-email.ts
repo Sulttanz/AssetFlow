@@ -1,15 +1,22 @@
-import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import nodemailer from "nodemailer";
-import { and, eq, isNotNull, lt, lte, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, lt, lte, or, sql } from "drizzle-orm";
 import {
   auditLogs,
+  departments,
+  employees,
   outboundEmailDeliveries,
   outboundEmailSettings,
   permissions,
   rolePermissions,
+  roles,
   userRoles,
   users,
   type OutboundEmailAlertCategories,
+  type OutboundEmailOffboardingGroup,
+  type OutboundEmailOffboardingRecipients,
+  DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS,
+  OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS,
 } from "@shared/schema";
 import { db } from "./db";
 
@@ -27,6 +34,7 @@ export type OutboundEmailSettingsInput = {
   replyToEmail: string;
   applicationBaseUrl: string;
   alertCategories: OutboundEmailAlertCategories;
+  offboardingRecipients: OutboundEmailOffboardingRecipients;
 };
 
 type EffectiveSettings = OutboundEmailSettingsInput & {
@@ -102,6 +110,33 @@ function parseCategories(value: unknown): OutboundEmailAlertCategories {
   };
 }
 
+function isValidRecipientEmail(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 254 || /[\s,;]/.test(value)) return false;
+  const at = value.lastIndexOf("@");
+  return at > 0 && at < value.length - 3 && value.slice(at + 1).includes(".") &&
+    !value.slice(at + 1).startsWith(".") && !value.endsWith(".");
+}
+
+function parseOffboardingRecipients(value: unknown): OutboundEmailOffboardingRecipients {
+  const source = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  return Object.fromEntries(OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.map(group => {
+    const configured = source[group] && typeof source[group] === "object"
+      ? source[group] as Record<string, unknown>
+      : {};
+    const emails = Array.isArray(configured.emails)
+      ? Array.from(new Set(configured.emails
+          .filter(isValidRecipientEmail)
+          .map(email => normalizedEmail(email))))
+      : DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS[group].emails;
+    return [group, {
+      enabled: typeof configured.enabled === "boolean"
+        ? configured.enabled
+        : DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS[group].enabled,
+      emails,
+    }];
+  })) as OutboundEmailOffboardingRecipients;
+}
+
 function environmentSettings(): EffectiveSettings {
   const configuredPort = Number(process.env.SMTP_PORT);
   const securityMode = parseSecurityMode(process.env.SMTP_SECURITY_MODE);
@@ -118,6 +153,7 @@ function environmentSettings(): EffectiveSettings {
     replyToEmail: process.env.SMTP_REPLY_TO_EMAIL?.trim() ?? "",
     applicationBaseUrl: process.env.APP_BASE_URL?.trim() || process.env.PUBLIC_APP_URL?.trim() || "",
     alertCategories: defaultAlertCategories,
+    offboardingRecipients: DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS,
     lastTestAt: null,
     lastTestStatus: "never",
     lastTestMessage: null,
@@ -148,6 +184,7 @@ async function getEffectiveSettings(): Promise<EffectiveSettings> {
     replyToEmail: saved.replyToEmail,
     applicationBaseUrl: saved.applicationBaseUrl || process.env.APP_BASE_URL?.trim() || process.env.PUBLIC_APP_URL?.trim() || "",
     alertCategories: parseCategories(saved.alertCategories),
+    offboardingRecipients: parseOffboardingRecipients(saved.offboardingRecipients),
     lastTestAt: saved.lastTestAt,
     lastTestStatus: saved.lastTestStatus === "success" || saved.lastTestStatus === "failed" ? saved.lastTestStatus : "never",
     lastTestMessage: saved.lastTestMessage,
@@ -214,6 +251,7 @@ export async function getPublicOutboundEmailSettings() {
     lastTestStatus: settings.lastTestStatus,
     lastTestMessage: settings.lastTestMessage,
     alertCategories: settings.alertCategories,
+    offboardingRecipients: settings.offboardingRecipients,
     source: (await hasSavedSettings()) ? "database" : "environment",
   };
 }
@@ -225,7 +263,11 @@ async function hasSavedSettings(): Promise<boolean> {
 }
 
 export async function saveOutboundEmailSettings(
-  input: OutboundEmailSettingsInput & { password?: string; clearPassword?: boolean },
+  input: Omit<OutboundEmailSettingsInput, "offboardingRecipients"> & {
+    offboardingRecipients?: OutboundEmailOffboardingRecipients;
+    password?: string;
+    clearPassword?: boolean;
+  },
   actor: { id: string; ipAddress?: string | null; userAgent?: string | null },
 ) {
   const existingRows = await db.select().from(outboundEmailSettings)
@@ -244,6 +286,7 @@ export async function saveOutboundEmailSettings(
   if (input.enabled) {
     const validationSettings: EffectiveSettings = {
       ...input,
+      offboardingRecipients: parseOffboardingRecipients(input.offboardingRecipients),
       password: passwordCiphertext ? decryptSmtpPassword(passwordCiphertext) : "",
       hasPasswordStored: Boolean(passwordCiphertext),
       applicationBaseUrl: baseUrl,
@@ -272,6 +315,9 @@ export async function saveOutboundEmailSettings(
     replyToEmail: input.replyToEmail.trim() ? normalizedEmail(input.replyToEmail) : "",
     applicationBaseUrl: baseUrl.replace(/\/$/, ""),
     alertCategories: parseCategories(input.alertCategories),
+    offboardingRecipients: parseOffboardingRecipients(
+      input.offboardingRecipients ?? existing?.offboardingRecipients ?? DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS,
+    ),
     updatedAt: timestamp,
     updatedByUserId: actor.id,
   };
@@ -297,6 +343,7 @@ export async function saveOutboundEmailSettings(
       replyToEmail: existing.replyToEmail,
       applicationBaseUrl: existing.applicationBaseUrl,
       alertCategories: existing.alertCategories,
+      offboardingRecipients: parseOffboardingRecipients(existing.offboardingRecipients),
       hasPassword: Boolean(existing.passwordCiphertext),
     } : null),
     newValues: JSON.stringify({
@@ -310,6 +357,7 @@ export async function saveOutboundEmailSettings(
       replyToEmail: data.replyToEmail,
       applicationBaseUrl: data.applicationBaseUrl,
       alertCategories: data.alertCategories,
+      offboardingRecipients: data.offboardingRecipients,
       hasPassword: Boolean(data.passwordCiphertext),
       passwordChanged: Boolean(input.password || input.clearPassword),
     }),
@@ -498,8 +546,9 @@ async function persistTestResult(
 
 export async function sendOperationalAlertEmail(input: {
   category: OutboundEmailCategory;
-  recipientUserId: string;
+  recipientUserId?: string | null;
   recipientEmail: string;
+  recipientGroup?: string | null;
   dedupeKey: string;
   title: string;
   message: string;
@@ -515,7 +564,9 @@ export async function sendOperationalAlertEmail(input: {
   const inserted = await db.insert(outboundEmailDeliveries).values({
     dedupeKey: input.dedupeKey,
     category: input.category,
-    recipientUserId: input.recipientUserId,
+    recipientUserId: input.recipientUserId ?? null,
+    recipientEmail: input.recipientGroup ? normalizedEmail(input.recipientEmail) : null,
+    recipientGroup: input.recipientGroup ?? null,
     status: "sending",
     attemptCount: 1,
   }).onConflictDoNothing().returning({ id: outboundEmailDeliveries.id });
@@ -578,17 +629,44 @@ export async function sendOffboardingClearanceAlert(input: {
   employeeName: string;
   offboardingDate: string;
   clearances: Array<{ clearanceType: string; status: string }>;
+  actorId?: string | null;
 }) {
-  const admins = await db.selectDistinct({ id: users.id, email: users.email })
-    .from(users)
-    .innerJoin(userRoles, eq(userRoles.userId, users.id))
-    .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoles.roleId))
-    .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
-    .where(and(
-      eq(permissions.name, "system_admin"),
-      eq(users.isActive, true),
-      isNotNull(users.email),
-    ));
+  const settings = await getEffectiveSettings();
+  const [employee] = await db.select({
+    email: employees.email,
+    managerId: employees.managerId,
+    departmentId: employees.departmentId,
+    legacyDepartment: employees.department,
+  }).from(employees).where(eq(employees.id, input.employeeId)).limit(1);
+  const [department] = employee?.departmentId
+    ? await db.select({ name: departments.name, managerId: departments.managerId })
+      .from(departments).where(eq(departments.id, employee.departmentId)).limit(1)
+    : employee?.legacyDepartment
+      ? await db.select({ name: departments.name, managerId: departments.managerId })
+        .from(departments).where(eq(departments.name, employee.legacyDepartment)).limit(1)
+      : [];
+  const managerIds = Array.from(new Set([
+    employee?.managerId,
+    department?.managerId,
+  ].filter((id): id is string => Boolean(id))));
+  const managerRows = managerIds.length
+    ? await db.select({ id: employees.id, email: employees.email })
+      .from(employees).where(inArray(employees.id, managerIds))
+    : [];
+  const managementUsers = settings.offboardingRecipients.itManagement.enabled
+    ? await db.selectDistinct({ id: users.id, email: users.email })
+      .from(users)
+      .leftJoin(userRoles, eq(userRoles.userId, users.id))
+      .leftJoin(roles, eq(roles.id, userRoles.roleId))
+      .leftJoin(rolePermissions, eq(rolePermissions.roleId, userRoles.roleId))
+      .leftJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+      .where(and(
+        eq(users.isActive, true),
+        isNotNull(users.email),
+        or(eq(roles.name, "it_manager"), eq(permissions.name, "system_admin")),
+      ))
+    : [];
+  const managerEmailById = new Map(managerRows.map(row => [row.id, row.email]));
   const labels: Record<string, [string, string]> = {
     physical_asset_return: ["Asset return", "إعادة الأصول"],
     credential_vpn_revocation: ["Account and VPN access", "حسابات المستخدمين والوصول عبر VPN"],
@@ -609,19 +687,95 @@ export async function sendOffboardingClearanceAlert(input: {
   const titleAr = waivedCount
     ? `تم إنهاء الخدمة مع ${waivedCount} إعفاء من إجراءات الإخلاء`
     : `اكتملت إجراءات إنهاء الخدمة: ${input.employeeName}`;
-  const message = `${input.employeeName} was offboarded on ${input.offboardingDate}. ${summary || "No clearance details were recorded."}`;
-  const messageAr = `تم إنهاء خدمة ${input.employeeName} بتاريخ ${input.offboardingDate}. ${summaryAr || "لم تُسجل تفاصيل إجراءات الإخلاء."}`;
-  await Promise.all(admins.flatMap(admin => admin.email ? [sendOperationalAlertEmail({
-    category: "offboarding",
-    recipientUserId: admin.id,
-    recipientEmail: admin.email,
-    dedupeKey: `offboarding:${input.employeeId}:${input.offboardingDate}:${admin.id}`,
-    title,
-    titleAr,
-    message,
-    messageAr,
-    link: "/employees",
-  })] : []));
+  const departmentName = department?.name ?? employee?.legacyDepartment ?? null;
+  const message = `${input.employeeName} was offboarded on ${input.offboardingDate}.${departmentName ? ` Department: ${departmentName}.` : ""} ${summary || "No clearance details were recorded."}`;
+  const messageAr = `تم إنهاء خدمة ${input.employeeName} بتاريخ ${input.offboardingDate}.${departmentName ? ` القسم: ${departmentName}.` : ""} ${summaryAr || "لم تُسجل تفاصيل إجراءات الإخلاء."}`;
+  const configured = settings.offboardingRecipients;
+  type Recipient = { email: string; userId: string | null; groups: Set<OutboundEmailOffboardingGroup> };
+  const recipients = new Map<string, Recipient>();
+  const addRecipient = (group: OutboundEmailOffboardingGroup, email: string | null | undefined, userId: string | null = null) => {
+    if (!email || !isValidRecipientEmail(email)) return;
+    const normalized = normalizedEmail(email);
+    let recipient = recipients.get(normalized);
+    if (!recipient) {
+      recipient = { email: normalized, userId, groups: new Set() };
+      recipients.set(normalized, recipient);
+    } else if (!recipient.userId && userId) {
+      recipient.userId = userId;
+    }
+    recipient.groups.add(group);
+  };
+  const groupDynamicRecipients: Record<OutboundEmailOffboardingGroup, Array<{ email: string | null; userId?: string | null }>> = {
+    employee: [{ email: employee?.email ?? null }],
+    hr: [],
+    manager: [{ email: employee?.managerId ? managerEmailById.get(employee.managerId) ?? null : null }],
+    itManagement: managementUsers.map(user => ({ email: user.email, userId: user.id })),
+    department: [{ email: department?.managerId ? managerEmailById.get(department.managerId) ?? null : null }],
+  };
+  const auditRows: Array<typeof auditLogs.$inferInsert> = [];
+  for (const group of OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS) {
+    const groupConfig = configured[group];
+    if (!groupConfig.enabled) {
+      auditRows.push({
+        userId: input.actorId ?? null,
+        action: "EMAIL_SKIPPED",
+        tableName: "employee_offboarding_email_deliveries",
+        recordId: input.employeeId,
+        recordName: `${input.employeeName} · offboarding ${group} recipients`,
+        newValues: JSON.stringify({ outcome: "group_disabled", group, offboardingDate: input.offboardingDate }),
+        timestamp: new Date(),
+      });
+      continue;
+    }
+    const beforeCount = recipients.size;
+    for (const row of groupDynamicRecipients[group]) addRecipient(group, row.email, row.userId ?? null);
+    for (const email of groupConfig.emails) addRecipient(group, email);
+    if (recipients.size === beforeCount && !Array.from(recipients.values()).some(row => row.groups.has(group))) {
+      auditRows.push({
+        userId: input.actorId ?? null,
+        action: "EMAIL_SKIPPED",
+        tableName: "employee_offboarding_email_deliveries",
+        recordId: input.employeeId,
+        recordName: `${input.employeeName} · offboarding ${group} recipients`,
+        newValues: JSON.stringify({ outcome: "no_recipients", group, offboardingDate: input.offboardingDate }),
+        timestamp: new Date(),
+      });
+    }
+  }
+
+  const results = await Promise.all(Array.from(recipients.values()).map(async recipient => {
+    const groups = Array.from(recipient.groups).sort();
+    const recipientGroup = groups.join(",");
+    const emailHash = createHash("sha256").update(recipient.email).digest("hex");
+    const outcome = await sendOperationalAlertEmail({
+      category: "offboarding",
+      recipientUserId: recipient.userId,
+      recipientEmail: recipient.email,
+      recipientGroup,
+      dedupeKey: `offboarding:${input.employeeId}:${input.offboardingDate}:${emailHash}`,
+      title,
+      titleAr,
+      message,
+      messageAr,
+      link: "/employees",
+    });
+    return { recipientGroup, outcome };
+  }));
+  auditRows.push(...results.map(({ recipientGroup, outcome }) => ({
+    userId: input.actorId ?? null,
+    action: outcome === "sent" ? "EMAIL_SENT" : outcome === "failed" ? "EMAIL_FAILED" : "EMAIL_SKIPPED",
+    tableName: "employee_offboarding_email_deliveries",
+    recordId: input.employeeId,
+    recordName: `${input.employeeName} · offboarding ${recipientGroup}`,
+    newValues: JSON.stringify({
+      outcome,
+      groups: recipientGroup.split(","),
+      offboardingDate: input.offboardingDate,
+      department: departmentName,
+    }),
+    timestamp: new Date(),
+  })));
+  if (auditRows.length) await db.insert(auditLogs).values(auditRows);
 }
 
 export function outboundEmailTestMessage() {

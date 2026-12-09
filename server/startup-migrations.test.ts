@@ -883,6 +883,16 @@ describe("on-prem startup migrations", () => {
     });
   });
 
+  it("adds offboarding email recipients and delivery evidence without changing existing records", async () => {
+    const filename = "20270121_offboarding_email_recipient_groups.sql";
+    const migration = await readFile(`migrations/onprem/${filename}`, "utf8");
+    expect(() => assertAdditiveMigration(migration, filename)).not.toThrow();
+    expect(migration).toMatch(/ADD COLUMN IF NOT EXISTS offboarding_recipients jsonb NOT NULL/i);
+    expect(migration).toMatch(/ADD COLUMN IF NOT EXISTS recipient_email text/i);
+    expect(migration).toMatch(/ADD COLUMN IF NOT EXISTS recipient_group text/i);
+    expect(migration).not.toMatch(/^\s*(?:DROP|DELETE\s+FROM|TRUNCATE)\b/im);
+  });
+
   it("compares configured release versions numerically", () => {
     expect(compareAppVersions("v2.3.0", "v2.2.0")).toBe(1);
     expect(compareAppVersions("2.1.9", "v2.2.0")).toBe(-1);

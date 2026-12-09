@@ -3,12 +3,12 @@ import express, { type RequestHandler } from "express";
 import type { Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, like } from "drizzle-orm";
 import * as s from "@shared/schema";
 import { requirePermission } from "./auth";
 import { db, pool } from "./db";
 import { registerOutboundEmailRoutes } from "./outbound-email-routes";
-import { sendOperationalAlertEmail } from "./outbound-email";
+import { sendOffboardingClearanceAlert, sendOperationalAlertEmail } from "./outbound-email";
 import { runOperationalEmailAlertCheck } from "./services/operational-email-alert-checker";
 
 const mailer = vi.hoisted(() => ({
@@ -40,6 +40,17 @@ describe.runIf(enabled)("Outbound email configuration and delivery", () => {
   const dedupeKey = `smtp-integration-${randomUUID()}`;
   const overdueRequestId = randomUUID();
   const overdueApprovalId = randomUUID();
+  const offboardingEmployeeId = randomUUID();
+  const managerEmployeeId = randomUUID();
+  const departmentManagerEmployeeId = randomUUID();
+  const departmentId = randomUUID();
+  const offboardingEmployeeEmail = `offboarding-${offboardingEmployeeId}@example.test`;
+  const managerEmployeeEmail = `manager-${managerEmployeeId}@example.test`;
+  const departmentManagerEmail = `department-manager-${departmentManagerEmployeeId}@example.test`;
+  const employeeExtraEmail = "employee-extra@example.test";
+  const hrFirstEmail = "hr-first@example.test";
+  const hrFailureEmail = "hr-failure@example.test";
+  const itExtraEmail = "it-extra@example.test";
   let permissionId: string | undefined;
   let createdPermission = false;
   let server: Server | undefined;
@@ -72,6 +83,13 @@ describe.runIf(enabled)("Outbound email configuration and delivery", () => {
       offboarding: false,
     },
     ...overrides,
+  });
+  const offboardingRecipients = (enabled = true) => ({
+    employee: { enabled, emails: [employeeExtraEmail] },
+    hr: { enabled, emails: [hrFirstEmail, hrFailureEmail] },
+    manager: { enabled, emails: [] },
+    itManagement: { enabled, emails: [itExtraEmail] },
+    department: { enabled, emails: [] },
   });
 
   beforeAll(async () => {
@@ -107,6 +125,39 @@ describe.runIf(enabled)("Outbound email configuration and delivery", () => {
     await db.insert(s.roles).values({ id: roleId, name: roleName });
     await db.insert(s.rolePermissions).values({ roleId, permissionId });
     await db.insert(s.userRoles).values({ userId: administratorId, roleId });
+    await db.insert(s.departments).values({
+      id: departmentId,
+      name: `SMTP offboarding ${departmentId}`,
+      managerId: departmentManagerEmployeeId,
+    });
+    await db.insert(s.employees).values([
+      {
+        id: offboardingEmployeeId,
+        firstName: "Offboarding",
+        lastName: "Employee",
+        email: offboardingEmployeeEmail,
+        position: "Test Engineer",
+        departmentId,
+        department: `SMTP offboarding ${departmentId}`,
+        managerId: managerEmployeeId,
+        salary: "999999.99",
+        offboardedReason: "private reason not for notification",
+      },
+      {
+        id: managerEmployeeId,
+        firstName: "Employee",
+        lastName: "Manager",
+        email: managerEmployeeEmail,
+        position: "Test Manager",
+      },
+      {
+        id: departmentManagerEmployeeId,
+        firstName: "Department",
+        lastName: "Manager",
+        email: departmentManagerEmail,
+        position: "Department Manager",
+      },
+    ]);
   }, 60_000);
 
   beforeEach(() => {
@@ -121,6 +172,16 @@ describe.runIf(enabled)("Outbound email configuration and delivery", () => {
       await db.delete(s.serviceRequests).where(eq(s.serviceRequests.id, overdueRequestId));
       await db.delete(s.outboundEmailDeliveries).where(eq(s.outboundEmailDeliveries.dedupeKey, dedupeKey));
       await db.delete(s.outboundEmailDeliveries).where(eq(s.outboundEmailDeliveries.recipientUserId, administratorId));
+      await db.delete(s.outboundEmailDeliveries).where(like(
+        s.outboundEmailDeliveries.dedupeKey,
+        `offboarding:${offboardingEmployeeId}:%`,
+      ));
+      await db.delete(s.employees).where(inArray(s.employees.id, [
+        offboardingEmployeeId,
+        managerEmployeeId,
+        departmentManagerEmployeeId,
+      ]));
+      await db.delete(s.departments).where(eq(s.departments.id, departmentId));
       if (createdSettings) await db.delete(s.outboundEmailSettings).where(eq(s.outboundEmailSettings.id, "primary"));
       await db.delete(s.auditLogs).where(eq(s.auditLogs.userId, administratorId));
       await db.delete(s.userRoles).where(inArray(s.userRoles.userId, [administratorId, ordinaryUserId]));
@@ -237,7 +298,121 @@ describe.runIf(enabled)("Outbound email configuration and delivery", () => {
     expect(mailer.sendMail.mock.calls[0][0].subject).not.toMatch(/[\r\n]/);
   });
 
+  it("validates multiple offboarding addresses and preserves groups for legacy updates", async () => {
+    const configured = offboardingRecipients(false);
+    const saved = await request("/api/system-settings/email", administratorId, "PUT", settingsPayload({
+      offboardingRecipients: configured,
+    }));
+    expect(saved.status).toBe(200);
+
+    const invalid = await request("/api/system-settings/email", administratorId, "PUT", settingsPayload({
+      password: "",
+      offboardingRecipients: {
+        ...configured,
+        hr: { enabled: true, emails: [hrFirstEmail, "not-an-email"] },
+      },
+    }));
+    expect(invalid.status).toBe(400);
+
+    // Payloads from older clients omit this field and must not erase it.
+    const legacyUpdate = await request("/api/system-settings/email", administratorId, "PUT", settingsPayload({
+      password: "",
+    }));
+    expect(legacyUpdate.status).toBe(200);
+    const visible = await request("/api/system-settings/email");
+    expect((await visible.json()).offboardingRecipients).toEqual(configured);
+  });
+
+  it("routes offboarding notices to enabled groups and audits sent and failed outcomes", async () => {
+    const configured = offboardingRecipients(true);
+    const saved = await request("/api/system-settings/email", administratorId, "PUT", settingsPayload({
+      alertCategories: { incidentSla: false, serviceRequests: false, criticalOverdue: false, offboarding: true },
+      offboardingRecipients: configured,
+    }));
+    expect(saved.status).toBe(200);
+    mailer.sendMail.mockImplementation(async (message: { to: string }) => {
+      if (message.to === hrFailureEmail) throw new Error("provider rejected message");
+      return { messageId: "offboarding-test-message" };
+    });
+
+    await sendOffboardingClearanceAlert({
+      employeeId: offboardingEmployeeId,
+      employeeName: "Offboarding Employee",
+      offboardingDate: "2027-01-21",
+      actorId: administratorId,
+      clearances: [{ clearanceType: "physical_asset_return", status: "verified" }],
+    });
+
+    const messages = mailer.sendMail.mock.calls.map(([message]) => message);
+    const recipients = messages.map(message => message.to);
+    expect(recipients.length).toBeGreaterThanOrEqual(8);
+    expect(new Set(recipients).size).toBe(recipients.length);
+    expect(recipients).toEqual(expect.arrayContaining([
+      offboardingEmployeeEmail,
+      employeeExtraEmail,
+      hrFirstEmail,
+      hrFailureEmail,
+      managerEmployeeEmail,
+      `${administratorId}@example.test`,
+      itExtraEmail,
+      departmentManagerEmail,
+    ]));
+    expect(messages.every(message => message.text.includes("Department: SMTP offboarding"))).toBe(true);
+    expect(messages.every(message => !message.text.includes("private reason") && !message.text.includes("999999.99"))).toBe(true);
+
+    const deliveries = await db.select().from(s.outboundEmailDeliveries).where(like(
+      s.outboundEmailDeliveries.dedupeKey,
+      `offboarding:${offboardingEmployeeId}:%`,
+    ));
+    expect(deliveries).toHaveLength(recipients.length);
+    expect(deliveries.find(row => row.recipientEmail === hrFailureEmail)).toMatchObject({
+      status: "failed",
+      recipientGroup: "hr",
+      recipientUserId: null,
+    });
+    expect(deliveries.filter(row => row.status === "sent")).toHaveLength(deliveries.length - 1);
+
+    const auditEntries = await db.select().from(s.auditLogs).where(and(
+      eq(s.auditLogs.userId, administratorId),
+      eq(s.auditLogs.tableName, "employee_offboarding_email_deliveries"),
+      eq(s.auditLogs.recordId, offboardingEmployeeId),
+    ));
+    expect(auditEntries.map(entry => JSON.parse(entry.newValues ?? "{}").outcome)).toContain("failed");
+    expect(auditEntries.map(entry => JSON.parse(entry.newValues ?? "{}").outcome)).toContain("sent");
+    expect(auditEntries.every(entry => !entry.newValues?.includes(hrFailureEmail))).toBe(true);
+  });
+
+  it("does not send to disabled offboarding groups and records the skip", async () => {
+    const configured = offboardingRecipients(false);
+    const saved = await request("/api/system-settings/email", administratorId, "PUT", settingsPayload({
+      alertCategories: { incidentSla: false, serviceRequests: false, criticalOverdue: false, offboarding: true },
+      offboardingRecipients: configured,
+    }));
+    expect(saved.status).toBe(200);
+    await sendOffboardingClearanceAlert({
+      employeeId: offboardingEmployeeId,
+      employeeName: "Offboarding Employee",
+      offboardingDate: "2027-01-22",
+      actorId: administratorId,
+      clearances: [],
+    });
+    expect(mailer.sendMail).not.toHaveBeenCalled();
+    const skipped = await db.select().from(s.auditLogs).where(and(
+      eq(s.auditLogs.userId, administratorId),
+      eq(s.auditLogs.tableName, "employee_offboarding_email_deliveries"),
+      eq(s.auditLogs.recordId, offboardingEmployeeId),
+      like(s.auditLogs.newValues, '%"offboardingDate":"2027-01-22"%'),
+    ));
+    expect(skipped).toHaveLength(5);
+    expect(skipped.every(entry => JSON.parse(entry.newValues ?? "{}").outcome === "group_disabled")).toBe(true);
+  });
+
   it("sends deduplicated reminders for overdue service requests and approvals", async () => {
+    const enabledCategories = await request("/api/system-settings/email", administratorId, "PUT", settingsPayload({
+      password: "",
+      alertCategories: { incidentSla: false, serviceRequests: true, criticalOverdue: false, offboarding: false },
+    }));
+    expect(enabledCategories.status).toBe(200);
     const requestId = overdueRequestId;
     const now = new Date();
     const dueAt = new Date(now.getTime() - 3 * 60 * 60 * 1000);

@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Activity, AlertCircle, Check, Mail, Send, ShieldCheck } from "lucide-react";
+import {
+  DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS,
+  OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS,
+  type OutboundEmailOffboardingGroup,
+  type OutboundEmailOffboardingRecipients,
+} from "@shared/schema";
 import { useHasPermission } from "@/hooks/use-auth";
 import { useLanguage } from "@/hooks/use-language";
 import { useToast } from "@/hooks/use-toast";
@@ -13,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 
 type SecurityMode = "starttls" | "ssl" | "none";
 type EmailSettings = {
@@ -36,6 +43,7 @@ type EmailSettings = {
     criticalOverdue: boolean;
     offboarding: boolean;
   };
+  offboardingRecipients: OutboundEmailOffboardingRecipients;
 };
 
 type SettingsDraft = Omit<EmailSettings, "hasPassword" | "status" | "lastTestAt" | "lastTestStatus" | "lastTestMessage">;
@@ -59,7 +67,38 @@ const EMPTY_SETTINGS: SettingsDraft = {
     criticalOverdue: false,
     offboarding: false,
   },
+  offboardingRecipients: DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS,
 };
+
+const OFFBOARDING_GROUP_LABELS: Record<OutboundEmailOffboardingGroup, string> = {
+  employee: "Departing employee",
+  hr: "Human Resources",
+  manager: "Employee manager",
+  itManagement: "IT management",
+  department: "Department contact",
+};
+const OFFBOARDING_GROUP_HELP: Record<OutboundEmailOffboardingGroup, string> = {
+  employee: "The employee email on their profile is included when this group is enabled.",
+  hr: "Add the HR email addresses that should receive offboarding notices.",
+  manager: "The employee manager email on their profile is included when this group is enabled.",
+  itManagement: "Active system administrators and IT managers are included automatically.",
+  department: "The department manager email is included when this group is enabled.",
+};
+const OFFBOARDING_GROUP_EMAIL_LABELS: Record<OutboundEmailOffboardingGroup, string> = {
+  employee: "Additional email addresses",
+  hr: "HR email addresses",
+  manager: "Additional email addresses",
+  itManagement: "Additional email addresses",
+  department: "Additional email addresses",
+};
+
+function parseAddressList(value: string): string[] {
+  return Array.from(new Set(value.split(/[\n,;]+/).map(email => email.trim()).filter(Boolean)));
+}
+
+function isValidEmailAddress(value: string): boolean {
+  return value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
 
 function editableSettings(settings: EmailSettings): SettingsDraft {
   return {
@@ -73,6 +112,15 @@ function editableSettings(settings: EmailSettings): SettingsDraft {
     replyToEmail: settings.replyToEmail,
     applicationBaseUrl: settings.applicationBaseUrl,
     alertCategories: { ...settings.alertCategories },
+    offboardingRecipients: Object.fromEntries(OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.map(group => [
+      group,
+      {
+        enabled: settings.offboardingRecipients?.[group]?.enabled ??
+          DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS[group].enabled,
+        emails: [...(settings.offboardingRecipients?.[group]?.emails ??
+          DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS[group].emails)],
+      },
+    ])) as OutboundEmailOffboardingRecipients,
   };
 }
 
@@ -108,6 +156,18 @@ function OutboundEmailSettingsContent() {
     setDraft(current => ({
       ...current,
       alertCategories: { ...current.alertCategories, [key]: checked },
+    }));
+  };
+  const updateOffboardingGroup = (
+    key: OutboundEmailOffboardingGroup,
+    update: Partial<OutboundEmailOffboardingRecipients[OutboundEmailOffboardingGroup]>,
+  ) => {
+    setDraft(current => ({
+      ...current,
+      offboardingRecipients: {
+        ...current.offboardingRecipients,
+        [key]: { ...current.offboardingRecipients[key], ...update },
+      },
     }));
   };
 
@@ -153,6 +213,9 @@ function OutboundEmailSettingsContent() {
     return JSON.stringify(draft) !== JSON.stringify(editableSettings(status)) || !!password || clearPassword;
   }, [draft, status, password, clearPassword]);
   const isBusy = saveMutation.isPending || testMutation.isPending;
+  const hasInvalidRecipientEmail = OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.some(group =>
+    draft.offboardingRecipients[group].emails.some(email => !isValidEmailAddress(email)),
+  );
   const statusTone = status?.status === "configured"
     ? "border-teal-300 bg-teal-50/70 text-teal-950 dark:border-teal-800 dark:bg-teal-950/30 dark:text-teal-100"
     : status?.status === "last_test_failed"
@@ -165,7 +228,17 @@ function OutboundEmailSettingsContent() {
       : translate("Not configured");
 
   const handleSave = () => {
-    const payload: SavePayload = { ...draft, alertCategories: { ...draft.alertCategories } };
+    const payload: SavePayload = {
+      ...draft,
+      alertCategories: { ...draft.alertCategories },
+      offboardingRecipients: Object.fromEntries(OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.map(group => [
+        group,
+        {
+          ...draft.offboardingRecipients[group],
+          emails: draft.offboardingRecipients[group].emails.map(email => email.trim()),
+        },
+      ])) as OutboundEmailOffboardingRecipients,
+    };
     if (password) payload.password = password;
     if (clearPassword) payload.clearPassword = true;
     saveMutation.mutate(payload);
@@ -331,6 +404,50 @@ function OutboundEmailSettingsContent() {
               </div>
             </section>
 
+            <section className="space-y-4" aria-labelledby="offboarding-recipients-heading">
+              <div className={`border-b pb-2 ${isArabic ? "text-right" : ""}`}>
+                <h3 id="offboarding-recipients-heading" className="text-sm font-semibold">{translate("Offboarding recipient groups")}</h3>
+                <p className="mt-1 text-xs text-muted-foreground">{translate("Choose who receives offboarding notices. The offboarding alert category must also be enabled.")}</p>
+              </div>
+              <div className="grid gap-3 lg:grid-cols-2">
+                {OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS.map(group => {
+                  const groupSettings = draft.offboardingRecipients[group];
+                  const hasInvalidEmail = groupSettings.emails.some(email => !isValidEmailAddress(email));
+                  const label = translate(OFFBOARDING_GROUP_LABELS[group]);
+                  const emailFieldId = `offboarding-recipients-${group}`;
+                  return (
+                    <div key={group} className="space-y-3 rounded-lg border bg-background/70 p-4">
+                      <div className={`flex items-start justify-between gap-3 ${isArabic ? "flex-row-reverse" : ""}`}>
+                        <div className={isArabic ? "text-right" : ""}>
+                          <Label htmlFor={emailFieldId} className="font-semibold">{label}</Label>
+                          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{translate(OFFBOARDING_GROUP_HELP[group])}</p>
+                        </div>
+                        <Switch
+                          checked={groupSettings.enabled}
+                          onCheckedChange={enabled => updateOffboardingGroup(group, { enabled })}
+                          aria-label={`${translate("Enable recipient group")}: ${label}`}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor={emailFieldId} className="text-xs">{translate(OFFBOARDING_GROUP_EMAIL_LABELS[group])}</Label>
+                        <Textarea
+                          id={emailFieldId}
+                          value={groupSettings.emails.join("\n")}
+                          onChange={event => updateOffboardingGroup(group, { emails: parseAddressList(event.target.value) })}
+                          placeholder={translate("Enter one email address per line")}
+                          dir="ltr"
+                          rows={3}
+                          aria-invalid={hasInvalidEmail}
+                          aria-describedby={hasInvalidEmail ? `${emailFieldId}-error` : undefined}
+                        />
+                        {hasInvalidEmail && <p id={`${emailFieldId}-error`} role="alert" className="text-xs text-destructive">{translate("Enter valid email addresses, one per line.")}</p>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
             <section className="rounded-xl border border-dashed bg-muted/20 p-4">
               <div className={`grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end ${isArabic ? "sm:[direction:rtl]" : ""}`}>
                 <div className="space-y-2">
@@ -349,7 +466,7 @@ function OutboundEmailSettingsContent() {
 
             <div className={`flex flex-col-reverse gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between ${isArabic ? "sm:flex-row-reverse" : ""}`}>
               <p className="text-xs text-muted-foreground">{isDirty ? translate("Unsaved changes") : translate("Settings are up to date")}</p>
-              <Button type="button" onClick={handleSave} disabled={!isDirty || isBusy} data-testid="button-save-outbound-email">
+              <Button type="button" onClick={handleSave} disabled={!isDirty || isBusy || hasInvalidRecipientEmail} data-testid="button-save-outbound-email">
                 {saveMutation.isPending ? translate("Saving…") : translate("Save email settings")}
               </Button>
             </div>

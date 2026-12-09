@@ -8,7 +8,24 @@ import {
   testOutboundEmail,
   type SmtpSecurityMode,
 } from "./outbound-email";
-
+const recipientGroupSchema = z.object({
+  enabled: z.boolean(),
+  emails: z.array(z.string().trim().email().max(254)).max(25),
+}).strict();
+const offboardingRecipientsSchema = z.object({
+  employee: recipientGroupSchema,
+  hr: recipientGroupSchema,
+  manager: recipientGroupSchema,
+  itManagement: recipientGroupSchema,
+  department: recipientGroupSchema,
+}).strict().superRefine((groups, context) => {
+  const total = Object.values(groups).reduce((count, group) => count + group.emails.length, 0);
+  if (total > 100) context.addIssue({
+    code: "custom",
+    message: "Use no more than 100 offboarding recipient addresses across all groups.",
+    path: [],
+  });
+});
 const emailSettingsSchema = z.object({
   enabled: z.boolean(),
   host: z.string().trim().max(255),
@@ -27,6 +44,9 @@ const emailSettingsSchema = z.object({
     criticalOverdue: z.boolean(),
     offboarding: z.boolean(),
   }).strict(),
+  // Older clients can keep saving their existing SMTP settings without
+  // replacing the separately configured offboarding recipient groups.
+  offboardingRecipients: offboardingRecipientsSchema.optional(),
 }).strict().refine(value => !(value.password && value.clearPassword), {
   message: "Choose either a new password or clear the saved password.",
   path: ["password"],

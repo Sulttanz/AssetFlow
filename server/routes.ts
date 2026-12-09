@@ -6751,6 +6751,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         employeeId: result.employee.id,
         employeeName: `${result.employee.firstName} ${result.employee.lastName}`,
         offboardingDate: input.offboardedDate,
+        actorId: req.user?.id ?? null,
         clearances: ["physical_asset_return", "credential_vpn_revocation", "license_reallocation"]
           .map(clearanceType => ({ clearanceType, status: "verified", note: "Verified from completed offboarding checklist." })),
       }).catch(() => console.error("Failed to queue an offboarding email alert."));

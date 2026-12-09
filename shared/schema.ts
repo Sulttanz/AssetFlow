@@ -1439,6 +1439,32 @@ export type OutboundEmailAlertCategories = {
   offboarding: boolean;
 };
 
+export const OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS = [
+  "employee",
+  "hr",
+  "manager",
+  "itManagement",
+  "department",
+] as const;
+export type OutboundEmailOffboardingGroup = (typeof OUTBOUND_EMAIL_OFFBOARDING_GROUP_KEYS)[number];
+export type OutboundEmailRecipientGroupSettings = {
+  enabled: boolean;
+  emails: string[];
+};
+export type OutboundEmailOffboardingRecipients = Record<
+  OutboundEmailOffboardingGroup,
+  OutboundEmailRecipientGroupSettings
+>;
+// Keep the existing administrator notifications enabled for installations
+// that already have offboarding alerts turned on. Other groups are opt-in.
+export const DEFAULT_OUTBOUND_EMAIL_OFFBOARDING_RECIPIENTS: OutboundEmailOffboardingRecipients = {
+  employee: { enabled: false, emails: [] },
+  hr: { enabled: false, emails: [] },
+  manager: { enabled: false, emails: [] },
+  itManagement: { enabled: true, emails: [] },
+  department: { enabled: false, emails: [] },
+};
+
 export const outboundEmailSettings = pgTable("outbound_email_settings", {
   id: varchar("id").primaryKey().default("primary"),
   enabled: boolean("enabled").notNull().default(false),
@@ -1452,6 +1478,7 @@ export const outboundEmailSettings = pgTable("outbound_email_settings", {
   replyToEmail: text("reply_to_email").notNull().default(""),
   applicationBaseUrl: text("application_base_url").notNull().default(""),
   alertCategories: jsonb("alert_categories").$type<OutboundEmailAlertCategories>().notNull().default(sql`'{"incidentSla":false,"serviceRequests":false,"criticalOverdue":false,"offboarding":false}'::jsonb`),
+  offboardingRecipients: jsonb("offboarding_recipients").$type<OutboundEmailOffboardingRecipients>().notNull().default(sql`'{"employee":{"enabled":false,"emails":[]},"hr":{"enabled":false,"emails":[]},"manager":{"enabled":false,"emails":[]},"itManagement":{"enabled":true,"emails":[]},"department":{"enabled":false,"emails":[]}}'::jsonb`),
   lastTestAt: timestamp("last_test_at", { withTimezone: true }),
   lastTestStatus: text("last_test_status").notNull().default("never"),
   lastTestMessage: text("last_test_message"),
@@ -1464,6 +1491,8 @@ export const outboundEmailDeliveries = pgTable("outbound_email_deliveries", {
   dedupeKey: text("dedupe_key").notNull().unique(),
   category: text("category").notNull(),
   recipientUserId: varchar("recipient_user_id").references(() => users.id, { onDelete: "set null" }),
+  recipientEmail: text("recipient_email"),
+  recipientGroup: text("recipient_group"),
   status: text("status").notNull().default("sending"),
   attemptCount: integer("attempt_count").notNull().default(1),
   lastError: text("last_error"),
