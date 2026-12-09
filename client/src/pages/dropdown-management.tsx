@@ -39,6 +39,9 @@ const categories = [
   { value: "os_platform", label: "Operating System Platform", group: "Service & configuration" },
   { value: "server_purpose", label: "Server Purpose / Role", group: "Service & configuration" },
   { value: "infrastructure_ci_type", label: "Infrastructure CI Type", group: "Service & configuration" },
+  { value: "network_device_type", label: "Network Device Type", group: "Network governance" },
+  { value: "network_rule_type", label: "Security Rule Type", group: "Network governance" },
+  { value: "network_zone_security_level", label: "Network Zone Security Level", group: "Network governance" },
   { value: "offline_reason_category", label: "Server Offline Reason", group: "Service & configuration" },
   { value: "server_backup_method", label: "Server Backup Method", group: "Service & configuration" },
   { value: "configuration_document_type", label: "Configuration Document Type", group: "Service & configuration" },
@@ -326,7 +329,7 @@ export default function DropdownManagement() {
             <DialogDescription id="option-dialog-description">{t("Maintain the stable value and the label administrators see in this workspace.")}</DialogDescription>
           </DialogHeader>
           {editing?.isSystem && <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">{t(canToggleBuiltinDropdownAvailability(editing.category)
-            ? "The built-in value and category cannot be renamed or deleted. You can disable it only when no server record or history refers to it."
+            ? "The built-in value and category cannot be renamed or deleted. You can disable it only when no linked operational record or history uses it."
             : "Built-in protection is managed by the system. This entry cannot be deactivated, deleted, or moved to another value or parent.")}</div>}
           <Form {...form}>
             <form onSubmit={form.handleSubmit(submit)} className="space-y-4">

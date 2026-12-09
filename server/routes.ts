@@ -42,6 +42,7 @@ import {
   insertVendorQuotationSchema, insertPurchaseInvoiceSchema, insertPurchaseInvoicePaymentSchema, insertPurchaseReturnSchema,
   insertWarehouseLocationSchema, insertConsumableSchema, insertCatalogItemSchema, purchaseOrderItems,
   cmdbApplications, servers, applicationServerLinks, serverStatusHistory, serverPortServices, changeCiLinks, changeAssetLinks, assetRelationships,
+  networkDevices,
   systemSettings,
   configurationDocuments, insertCmdbApplicationSchema, updateCmdbApplicationSchema, insertServerSchema, insertServerPortServiceSchema,
   employeeOffboardingSubmissionSchema
@@ -4478,9 +4479,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         id: contracts.id, name: contracts.name, assetId: vendorContractAssets.assetId, endDate: contracts.endDate,
       }).from(vendorContractAssets).innerJoin(contracts, eq(contracts.id, vendorContractAssets.contractId))
         .where(and(inArray(vendorContractAssets.assetId, assets.map(asset => asset.id)), sql`${contracts.status} <> 'terminated'`)) : [];
-      res.json(assets.map(asset => ({ ...asset, linkedContracts: Array.from(new Map(
-        [...linked, ...slaLinks].filter(contract => contract.assetId === asset.id).map(contract => [contract.id, contract]),
-      ).values()) })));
+      const linkedNetworkDevices = assets.length ? await db.select({
+        id: networkDevices.id, name: networkDevices.name, assetId: networkDevices.assetId,
+      }).from(networkDevices).where(inArray(networkDevices.assetId, assets.map(asset => asset.id))) : [];
+      const deviceByAsset = new Map(linkedNetworkDevices.filter(device => device.assetId).map(device => [device.assetId!, device]));
+      res.json(assets.map(asset => ({
+        ...asset,
+        linkedNetworkDevice: deviceByAsset.get(asset.id) ?? null,
+        linkedContracts: Array.from(new Map(
+          [...linked, ...slaLinks].filter(contract => contract.assetId === asset.id).map(contract => [contract.id, contract]),
+        ).values()),
+      })));
     } catch (error) {
       respondWithApiError(res, error, "Failed to fetch assets");
     }

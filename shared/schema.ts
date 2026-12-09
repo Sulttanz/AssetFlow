@@ -1748,6 +1748,11 @@ export const networkDevices = pgTable("network_devices", {
   firmwareVersion: text("firmware_version"),
   zoneId: varchar("zone_id").references(() => networkZones.id, { onDelete: "set null" }),
   assetId: varchar("asset_id").references(() => assets.id, { onDelete: "set null" }),
+  locationId: varchar("location_id").references(() => locations.id, { onDelete: "set null" }),
+  departmentId: varchar("department_id").references(() => departments.id, { onDelete: "set null" }),
+  floor: text("floor"),
+  rack: text("rack"),
+  closet: text("closet"),
   status: text("status").notNull().default("active"),
   notes: text("notes"),
   createdById: varchar("created_by_id").references(() => users.id, { onDelete: "set null" }),
@@ -1758,7 +1763,6 @@ export const networkDevices = pgTable("network_devices", {
     .where(sql`${table.hostname} IS NOT NULL AND btrim(${table.hostname}) <> ''`),
   index("network_devices_zone_status_idx").on(table.zoneId, table.status),
   index("network_devices_type_status_idx").on(table.deviceType, table.status),
-  check("network_devices_type_check", sql`${table.deviceType} IN ('firewall', 'router', 'switch', 'access_point', 'load_balancer', 'other')`),
   check("network_devices_status_check", sql`${table.status} IN ('active', 'maintenance', 'retired')`),
 ]);
 export const insertNetworkDeviceSchema = createInsertSchema(networkDevices).omit({
@@ -1790,6 +1794,7 @@ export const firewallRules = pgTable("firewall_rules", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   ruleReference: text("rule_reference"),
   name: text("name").notNull(),
+  ruleType: text("rule_type").notNull().default("acl"),
   firewallDeviceId: varchar("firewall_device_id").notNull().references(() => networkDevices.id, { onDelete: "restrict" }),
   sourceZoneId: varchar("source_zone_id").references(() => networkZones.id, { onDelete: "set null" }),
   sourceAddresses: text("source_addresses").notNull().default("any"),

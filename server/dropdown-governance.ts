@@ -53,6 +53,9 @@ export const DROPDOWN_REFERENCES: Record<string, Array<[string, string]>> = {
   contract_type: [["vendor_contracts", "contract_type"]],
   ticketcategory: [["tickets", "category"]],
   access_privilege_level: [["employee_access_rights", "privilege_level"]],
+  network_device_type: [["network_devices", "device_type"]],
+  network_rule_type: [["firewall_rules", "rule_type"]],
+  network_zone_security_level: [["network_zones", "security_level"]],
 };
 
 export function assertBuiltinMutation(current: DropdownOption, patch?: Partial<InsertDropdownOption>) {

@@ -1,5 +1,10 @@
 import { STANDARD_SERVER_PURPOSES } from "./server-purpose";
 import { normalizeLookupKey } from "./dropdown-utils";
+import {
+  NETWORK_DEVICE_TYPE_DROPDOWN,
+  NETWORK_RULE_TYPE_DROPDOWN,
+  NETWORK_ZONE_SECURITY_DROPDOWN,
+} from "./network-governance";
 
 /** Stable value keys are persisted by domain records. Never rename them to improve a label. */
 export interface BuiltinDropdown {
@@ -13,7 +18,8 @@ export interface BuiltinDropdown {
 
 const BUILTIN_AVAILABILITY_TOGGLE_CATEGORIES = new Set([
   "os_platform", "server_purpose", "infrastructure_ci_type", "offline_reason_category",
-  "server_backup_method",
+  "server_backup_method", NETWORK_DEVICE_TYPE_DROPDOWN, NETWORK_RULE_TYPE_DROPDOWN,
+  NETWORK_ZONE_SECURITY_DROPDOWN,
 ]);
 
 export const canToggleBuiltinDropdownAvailability = (category: string) =>
@@ -96,6 +102,17 @@ export const BUILTIN_DROPDOWNS: BuiltinDropdown[] = [
     ["database_dump", "Database Dump"], ["file_sync", "File / Sync"], ["none", "None"],
   ]),
   ...group("configuration_document_type", [["architecture", "Architecture"], ["runbook", "Runbook"], ["network_diagram", "Network Diagram"], ["configuration", "Configuration"], ["backup", "Backup"], ["license", "License"], ["security_assessment", "Security Assessment"], ["other", "Other"]]),
+  ...group(NETWORK_DEVICE_TYPE_DROPDOWN, [
+    ["firewall", "Firewall"], ["router", "Router"], ["switch", "Switch"],
+    ["access_point", "Wireless access point"], ["load_balancer", "Load balancer"], ["other", "Other"],
+  ]),
+  ...group(NETWORK_RULE_TYPE_DROPDOWN, [
+    ["acl", "Access control list"], ["security_policy", "Security policy"],
+    ["wireless_access_policy", "Wireless access policy"], ["nat", "Network address translation"],
+  ]),
+  ...group(NETWORK_ZONE_SECURITY_DROPDOWN, [
+    ["public", "Public"], ["internal", "Internal"], ["restricted", "Restricted"], ["dmz", "DMZ"],
+  ]),
   ...group("vendor_category", ["Hardware Supplier", "Software Vendor", "Telecom/ISP", "Cloud Provider", "Managed Services"]),
   ...group("contract_type", ["SLA Support", "Software License", "Hardware Warranty", "ISP Link"]),
   ...group("service_category", ["Hardware", "Software", "Access", "Infrastructure"]),

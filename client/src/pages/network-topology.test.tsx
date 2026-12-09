@@ -21,6 +21,9 @@ const fixtures = vi.hoisted(() => ({
       managementIp: "10.0.0.1", manufacturer: "NetCo", model: "R-1",
       serialNumber: null, firmwareVersion: "4.2", zoneId: "zone-edge",
       zoneName: "Edge network", status: "active", notes: null,
+      assetId: "asset-network-1", locationId: "location-hq", departmentId: "department-it",
+      floor: "3", rack: "R-14", closet: null, locationName: "Head Office", departmentName: "IT",
+      assetName: "Edge Router Hardware", assetTag: "AST-100", assetStatus: "maintenance", assetLifecycleStatus: "production",
     },
     {
       id: "switch-1", name: "Core Switch", deviceType: "switch", hostname: "core-01",
@@ -69,8 +72,54 @@ const fixtures = vi.hoisted(() => ({
       targetHostname: "app-01",
     },
   ],
-  rules: [],
-  options: { zones: [], devices: [], owners: [] },
+  rules: [
+    {
+      id: "rule-acl", ruleReference: "ACL-1", name: "Office ACL", ruleType: "acl",
+      firewallDeviceId: "router-1", firewallDeviceName: "Edge Router", firewallHostname: "edge-01",
+      sourceZoneId: "zone-edge", sourceZoneName: "Edge network", sourceAddresses: "10.0.0.0/24",
+      destinationZoneId: null, destinationZoneName: null, destinationAddresses: "any", protocol: "tcp",
+      ports: "443", action: "allow", businessJustification: "Required for secure office access",
+      ownerId: null, changeId: null, reviewIntervalDays: 90, nextReviewDueAt: "2027-03-01",
+      lastReviewedAt: null, status: "active", latestReview: null,
+    },
+    {
+      id: "rule-wireless", ruleReference: "WIFI-1", name: "Guest wireless", ruleType: "wireless_access_policy",
+      firewallDeviceId: "ap-1", firewallDeviceName: "Lobby Access Point", firewallHostname: "lobby-ap",
+      sourceZoneId: null, sourceZoneName: null, sourceAddresses: "any", destinationZoneId: null,
+      destinationZoneName: null, destinationAddresses: "any", protocol: "any", ports: null,
+      action: "deny", businessJustification: "Separate guest wireless from protected systems",
+      ownerId: null, changeId: null, reviewIntervalDays: 90, nextReviewDueAt: "2027-03-01",
+      lastReviewedAt: null, status: "active", latestReview: null,
+    },
+  ],
+  options: {
+    zones: [{ id: "zone-edge", name: "Edge network", code: "EDGE" }],
+    devices: [
+      { id: "router-1", name: "Edge Router", deviceType: "router", status: "active" },
+      { id: "ap-1", name: "Lobby Access Point", deviceType: "access_point", status: "active" },
+    ],
+    owners: [],
+    locations: [{ id: "location-hq", name: "Head Office", code: "HQ" }],
+    departments: [{ id: "department-it", name: "IT" }],
+    assets: [{
+      id: "asset-network-1", name: "Edge Router Hardware", assetTag: "AST-100", type: "network-device",
+      category: "Network & Security Infrastructure", status: "maintenance", lifecycleStatus: "production",
+      manufacturer: "NetCo", model: "R-1", serialNumber: "NW-001", ipAddress: "10.0.0.1",
+      locationId: "location-hq", departmentId: "department-it",
+    }],
+    deviceTypes: [
+      { value: "firewall", label: "Firewall" }, { value: "router", label: "Router" },
+      { value: "switch", label: "Switch" }, { value: "access_point", label: "Wireless access point" },
+    ],
+    ruleTypes: [
+      { value: "acl", label: "Access control list" },
+      { value: "wireless_access_policy", label: "Wireless access policy" },
+    ],
+    securityLevels: [
+      { value: "public", label: "Public" }, { value: "internal", label: "Internal" },
+      { value: "restricted", label: "Restricted" }, { value: "dmz", label: "DMZ" },
+    ],
+  },
 }));
 
 vi.mock("@tanstack/react-query", async importOriginal => {
@@ -81,7 +130,7 @@ vi.mock("@tanstack/react-query", async importOriginal => {
       data: queryKey[0] === "/api/network-topology/zones" ? fixtures.zones
         : queryKey[0] === "/api/network-topology/devices" ? fixtures.devices
           : queryKey[0] === "/api/network-topology/links" ? fixtures.links
-            : queryKey[0] === "/api/network-topology/firewall-rules" ? fixtures.rules
+            : queryKey[0] === "/api/network-topology/security-rules" ? fixtures.rules
               : fixtures.options,
       isLoading: false,
       isError: false,
@@ -98,6 +147,7 @@ vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 import NetworkTopologyPage from "./network-topology";
 
 beforeEach(() => {
+  window.history.replaceState({}, "", "/");
   HTMLElement.prototype.hasPointerCapture = () => false;
   HTMLElement.prototype.setPointerCapture = () => undefined;
   HTMLElement.prototype.releasePointerCapture = () => undefined;
@@ -133,6 +183,39 @@ describe("network topology inventory", () => {
     expect(screen.getByText(/not traffic/)).toBeTruthy();
     expect(screen.getByText(/zero recorded links does not prove physical disconnection/)).toBeTruthy();
     expect(screen.getByText("No links documented: 1")).toBeTruthy();
+    expect(within(routerRow).getByText("Head Office")).toBeTruthy();
+    expect(within(routerRow).getByText(/Floor 3 · Rack R-14/)).toBeTruthy();
+    expect(within(routerRow).getByText("IT")).toBeTruthy();
+    expect(within(routerRow).getByRole("link", { name: "AST-100" }).getAttribute("href"))
+      .toBe("/assets?assetId=asset-network-1");
+  });
+
+  it("filters security rules by governed rule type and shows the enforcing device class", async () => {
+    const user = userEvent.setup();
+    render(<NetworkTopologyPage />);
+
+    await user.click(screen.getByRole("tab", { name: "Security & ACL rules (2)" }));
+    expect(screen.getByText(/Office ACL/)).toBeTruthy();
+    expect(screen.getByText(/Guest wireless/)).toBeTruthy();
+    expect(screen.getByText("Edge Router")).toBeTruthy();
+    expect(screen.getByText("Lobby Access Point")).toBeTruthy();
+
+    await user.click(screen.getByRole("combobox", { name: "Filter by rule type" }));
+    await user.click(screen.getByRole("option", { name: "Wireless access policy" }));
+    expect(screen.queryByText(/Office ACL/)).toBeNull();
+    expect(screen.getByText(/Guest wireless/)).toBeTruthy();
+  });
+
+  it("offers searchable master data and eligible assets when adding a network device", async () => {
+    const user = userEvent.setup();
+    render(<NetworkTopologyPage />);
+
+    await user.click(screen.getByRole("button", { name: "Add device" }));
+    expect(screen.getByRole("combobox", { name: "Device type" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Master location" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Department" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Eligible hardware asset" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Fill blank device details from this asset when saved" })).toBeTruthy();
   });
 
   it("filters devices without documented links and updates the count with search", async () => {

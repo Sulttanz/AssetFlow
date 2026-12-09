@@ -9,6 +9,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as schema from "@shared/schema";
 import { BUILTIN_ASSET_TYPES, BUILTIN_DROPDOWNS } from "@shared/builtin-dropdowns";
 import { ACCESS_DROPDOWN_CATEGORIES } from "@shared/access-governance";
+import {
+  NETWORK_DEVICE_TYPE_DROPDOWN,
+  NETWORK_ENFORCING_DEVICE_TYPES,
+  NETWORK_RULE_TYPE_DROPDOWN,
+  NETWORK_ZONE_SECURITY_DROPDOWN,
+} from "@shared/network-governance";
 import { dropdownIdentity } from "@shared/dropdown-utils";
 import { ensureBuiltinDropdowns } from "./builtin-dropdowns";
 import { createGovernedDropdown, mutateGovernedDropdown, DROPDOWN_REFERENCES } from "./dropdown-governance";
@@ -30,6 +36,13 @@ describe("built-in reference-data definitions", () => {
       .toEqual(["unspecified", "database", "application", "file", "proxy", "monitoring", "backup", "other", "soc"]);
     expect(BUILTIN_DROPDOWNS.filter(row => row.category === "infrastructure_ci_type").map(row => row.value))
       .toEqual(["physical_host", "virtual_machine", "cloud_instance", "firewall", "core_switch", "access_switch", "access_point", "nvr", "pbx", "ups", "workstation", "other"]);
+    expect(BUILTIN_DROPDOWNS.filter(row => row.category === NETWORK_DEVICE_TYPE_DROPDOWN).map(row => row.value))
+      .toEqual(["firewall", "router", "switch", "access_point", "load_balancer", "other"]);
+    expect(BUILTIN_DROPDOWNS.filter(row => row.category === NETWORK_RULE_TYPE_DROPDOWN).map(row => row.value))
+      .toEqual(["acl", "security_policy", "wireless_access_policy", "nat"]);
+    expect(BUILTIN_DROPDOWNS.filter(row => row.category === NETWORK_ZONE_SECURITY_DROPDOWN).map(row => row.value))
+      .toEqual(["public", "internal", "restricted", "dmz"]);
+    expect(NETWORK_ENFORCING_DEVICE_TYPES).toEqual(["firewall", "router", "switch", "access_point"]);
   });
 
   it("checks only real schema tables and columns for in-use protection", () => {
@@ -45,6 +58,16 @@ describe("built-in reference-data definitions", () => {
     const text = await readFile("migrations/onprem/20261219_protected_dropdowns.sql", "utf8");
     expect(() => assertAdditiveMigration(text, "20261219_protected_dropdowns.sql")).not.toThrow();
     expect(text.match(/ADD COLUMN IF NOT EXISTS/g)).toHaveLength(3);
+  });
+
+  it("adds network governance fields through an idempotent upgrade without rewriting rows", async () => {
+    const text = await readFile("migrations/onprem/20270120_network_device_governance.sql", "utf8");
+    expect(() => assertAdditiveMigration(text, "20270120_network_device_governance.sql")).not.toThrow();
+    expect(text.match(/ADD COLUMN IF NOT EXISTS/g)).toHaveLength(6);
+    expect(text).not.toMatch(/^\s*(?:UPDATE|DELETE|TRUNCATE)\b/im);
+    expect(DROPDOWN_REFERENCES[NETWORK_DEVICE_TYPE_DROPDOWN]).toContainEqual(["network_devices", "device_type"]);
+    expect(DROPDOWN_REFERENCES[NETWORK_RULE_TYPE_DROPDOWN]).toContainEqual(["firewall_rules", "rule_type"]);
+    expect(DROPDOWN_REFERENCES[NETWORK_ZONE_SECURITY_DROPDOWN]).toContainEqual(["network_zones", "security_level"]);
   });
 });
 
@@ -90,6 +113,35 @@ describe.runIf(integrationEnabled)("built-in defaults and guards in isolated Pos
       ]);
       await client.query("ROLLBACK");
     } finally { client.release(); }
+  });
+
+  it("applies network governance upgrades twice and keeps existing devices and rules", async () => {
+    const client = await appPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query('CREATE SCHEMA "network_migration_test"');
+      await client.query('SET LOCAL search_path TO "network_migration_test"');
+      await client.query("CREATE TABLE locations (id text PRIMARY KEY)");
+      await client.query("CREATE TABLE departments (id text PRIMARY KEY)");
+      await client.query(`CREATE TABLE network_devices (
+        id text PRIMARY KEY, device_type text NOT NULL,
+        CONSTRAINT network_devices_device_type_check CHECK (device_type IN ('firewall','router','switch','access_point','load_balancer','other'))
+      )`);
+      await client.query("CREATE TABLE firewall_rules (id text PRIMARY KEY)");
+      await client.query("INSERT INTO network_devices (id, device_type) VALUES ('legacy-device','router')");
+      await client.query("INSERT INTO firewall_rules (id) VALUES ('legacy-rule')");
+      const migration = await readFile("migrations/onprem/20270120_network_device_governance.sql", "utf8");
+      await client.query(migration);
+      await client.query(migration);
+      expect((await client.query("SELECT id, device_type, location_id, department_id, floor, rack, closet FROM network_devices")).rows)
+        .toEqual([{ id: "legacy-device", device_type: "router", location_id: null, department_id: null, floor: null, rack: null, closet: null }]);
+      expect((await client.query("SELECT id, rule_type FROM firewall_rules")).rows)
+        .toEqual([{ id: "legacy-rule", rule_type: "acl" }]);
+      await client.query("INSERT INTO network_devices (id, device_type) VALUES ('custom-device','custom_edge_gateway')");
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+    }
   });
 
   it("backfills default protection and parents without overwriting customer labels, settings, or custom rows", async () => {

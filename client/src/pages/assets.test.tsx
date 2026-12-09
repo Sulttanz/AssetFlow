@@ -27,13 +27,13 @@ const asset = {
   linkedContracts: [],
 } as unknown as AssetWithAssignment;
 
-function renderAssets() {
+function renderAssets(currentAsset: AssetWithAssignment = asset) {
   const client = new QueryClient({
     defaultOptions: {
       queries: {
         retry: false,
         gcTime: 0,
-        queryFn: async ({ queryKey }) => queryKey[0] === "/api/assets" ? [asset] : [],
+        queryFn: async ({ queryKey }) => queryKey[0] === "/api/assets" ? [currentAsset] : [],
       },
     },
   });
@@ -82,5 +82,16 @@ describe("asset row action accessible names", () => {
     for (const name of hiddenActions) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
+  });
+
+  it("links a network-linked asset back to its device record", async () => {
+    renderAssets({
+      ...asset,
+      linkedNetworkDevice: { id: "network-device-1", name: "Edge Router" },
+    } as unknown as AssetWithAssignment);
+
+    expect(await screen.findByTestId("asset-row-asset-1")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Edge Router" }).getAttribute("href"))
+      .toBe("/network-topology?deviceId=network-device-1");
   });
 });

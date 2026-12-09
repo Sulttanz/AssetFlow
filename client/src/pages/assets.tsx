@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
+import { useLanguage } from "@/hooks/use-language";
 import { apiRequest } from "@/lib/queryClient";
 import { queryClient } from "@/lib/queryClient";
 import Header from "@/components/layout/header";
@@ -32,9 +33,11 @@ import {
 
 const ITEMS_PER_PAGE = 10;
 type LinkedInfrastructure = { id: string; hostname: string; ciType: string | null; status: string; environment: string; location: string | null };
+type AssetWithNetworkDevice = AssetWithAssignment & { linkedNetworkDevice?: { id: string; name: string } | null };
 
 export default function Assets() {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const canManageAssets = !!user?.permissions?.some(permission =>
     ["asset_update", "asset_create", "asset_delete", "system_admin"].includes(permission),
   );
@@ -44,6 +47,7 @@ export default function Assets() {
   const [classificationFilter, setClassificationFilter] = useState("all");
   const [complianceFilter, setComplianceFilter] = useState("all");
   const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
+  const [linkedAssetQueryHandled, setLinkedAssetQueryHandled] = useState(false);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [isQRModalOpen, setIsQRModalOpen] = useState(false);
   const [qrAsset, setQrAsset] = useState<Asset | null>(null);
@@ -54,9 +58,22 @@ export default function Assets() {
   const [bulkLocationId, setBulkLocationId] = useState("");
   const { toast } = useToast();
 
-  const { data: assets, isLoading } = useQuery<AssetWithAssignment[]>({
+  const { data: assets, isLoading } = useQuery<AssetWithNetworkDevice[]>({
     queryKey: ["/api/assets"],
   });
+
+  useEffect(() => {
+    const requestedAssetId = new URLSearchParams(window.location.search).get("assetId");
+    if (!requestedAssetId || !assets || linkedAssetQueryHandled) return;
+    const matchingAsset = assets.find(asset => asset.id === requestedAssetId);
+    if (matchingAsset) {
+      setSelectedAsset(matchingAsset);
+      setLinkedAssetQueryHandled(true);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("assetId");
+      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, [assets, linkedAssetQueryHandled]);
 
   const { data: departments } = useQuery<Department[]>({ queryKey: ["/api/departments"], enabled: canManageAssets });
   const { data: locations } = useQuery<Location[]>({ queryKey: ["/api/locations"], enabled: canManageAssets });
@@ -439,6 +456,7 @@ export default function Assets() {
                       <TableHead>Risk Level</TableHead>
                       <TableHead>Expiry / Coverage</TableHead>
                       <TableHead>Assigned To</TableHead>
+                      <TableHead>{t("Network device")}</TableHead>
                       <TableHead>Actions</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -477,6 +495,16 @@ export default function Assets() {
                         <TableCell className="min-w-[220px]"><AssetExpiryBadges asset={asset} /></TableCell>
                         <TableCell>
                           {asset.assignedTo ? `${asset.assignedTo.firstName} ${asset.assignedTo.lastName}` : "-"}
+                        </TableCell>
+                        <TableCell>
+                          {asset.linkedNetworkDevice
+                            ? <a
+                              href={`/network-topology?deviceId=${encodeURIComponent(asset.linkedNetworkDevice.id)}`}
+                              className="text-primary underline-offset-4 hover:underline"
+                            >
+                              {asset.linkedNetworkDevice.name}
+                            </a>
+                            : <span className="text-muted-foreground">—</span>}
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center space-x-2">
@@ -521,7 +549,7 @@ export default function Assets() {
                       </TableRow>
                     )) || (
                       <TableRow>
-                        <TableCell colSpan={11} className="text-center py-8">
+                        <TableCell colSpan={canManageAssets ? 13 : 12} className="text-center py-8">
                           <div className="text-muted-foreground">
                             <Package className="mx-auto h-12 w-12 mb-4" />
                             <p>No assets found</p>

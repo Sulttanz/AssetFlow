@@ -278,6 +278,13 @@ export function assertAdditiveMigration(sql: string, name: string): void {
         /^ALTER\s+TABLE\s+IF\s+EXISTS\s+audit_logs\s+ADD\s+CONSTRAINT\s+audit_logs_user_id_users_id_fk\s+FOREIGN\s+KEY\s*\(user_id\)\s+REFERENCES\s+users\s*\(id\)\s+ON\s+DELETE\s+SET\s+NULL$/i.test(statement)
       )
     ) continue;
+    // Device type values are validated against active System Dropdowns by the
+    // network API; removing the legacy fixed-value check enables governed custom
+    // types without changing any existing device rows.
+    if (
+      name === "20270120_network_device_governance.sql" &&
+      /^ALTER\s+TABLE\s+network_devices\s+DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+network_devices_(?:device_)?type_check$/i.test(statement)
+    ) continue;
     if (
       /^ALTER TABLE employees ALTER COLUMN email DROP NOT NULL$/i.test(statement) ||
       /^UPDATE employees SET email = NULL WHERE email IS NOT NULL AND email ~ '\^\[\[:space:\]\]\*\$'$/i.test(statement)

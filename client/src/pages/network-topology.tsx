@@ -8,23 +8,46 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableCombobox } from "@/components/ui/searchable-combobox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/hooks/use-auth";
+import { useLanguage } from "@/hooks/use-language";
 import { useToast } from "@/hooks/use-toast";
 import { formatDateDisplay } from "@/lib/date-utils";
 import { getRegisteredConnectionCounts } from "@/lib/network-topology-links";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { getPersonaRoleKeys } from "@shared/personas";
 import NetworkTopologyMap from "@/components/network-topology-map";
+import { NETWORK_ENFORCING_DEVICE_TYPES } from "@shared/network-governance";
 
 type Zone = { id: string; name: string; code: string; cidr: string | null; securityLevel: string; description: string | null; isActive: boolean };
-type Device = { id: string; name: string; deviceType: string; hostname: string | null; managementIp: string | null; manufacturer: string | null; model: string | null; serialNumber: string | null; firmwareVersion: string | null; zoneId: string | null; zoneName: string | null; status: string; notes: string | null };
+type Device = {
+  id: string; name: string; deviceType: string; hostname: string | null; managementIp: string | null;
+  manufacturer: string | null; model: string | null; serialNumber: string | null; firmwareVersion: string | null;
+  zoneId: string | null; zoneName: string | null; status: string; notes: string | null; assetId: string | null;
+  locationId: string | null; departmentId: string | null; floor: string | null; rack: string | null; closet: string | null;
+  locationName: string | null; departmentName: string | null; assetName: string | null; assetTag: string | null;
+  assetStatus: string | null; assetLifecycleStatus: string | null;
+};
 type Link = { id: string; sourceDeviceId: string; targetDeviceId: string; linkType: string; sourceInterface: string | null; targetInterface: string | null; notes: string | null; sourceName: string; sourceHostname: string | null; targetName: string; targetHostname: string | null };
-type Rule = { id: string; ruleReference: string | null; name: string; firewallDeviceId: string; firewallDeviceName: string; firewallHostname: string | null; sourceZoneId: string | null; sourceZoneName: string | null; sourceAddresses: string; destinationZoneId: string | null; destinationZoneName: string | null; destinationAddresses: string; protocol: string; ports: string | null; action: string; businessJustification: string; ownerId: string | null; changeId: string | null; reviewIntervalDays: number; nextReviewDueAt: string | null; lastReviewedAt: string | null; status: string; latestReview: { outcome: string; reviewedAt: string; reviewerName: string | null; notes: string } | null };
-type Options = { zones: Pick<Zone, "id" | "name" | "code">[]; devices: Pick<Device, "id" | "name" | "deviceType" | "status">[]; owners: { id: string; name: string }[] };
+type Rule = { id: string; ruleReference: string | null; name: string; ruleType: string; firewallDeviceId: string; firewallDeviceName: string; firewallHostname: string | null; sourceZoneId: string | null; sourceZoneName: string | null; sourceAddresses: string; destinationZoneId: string | null; destinationZoneName: string | null; destinationAddresses: string; protocol: string; ports: string | null; action: string; businessJustification: string; ownerId: string | null; changeId: string | null; reviewIntervalDays: number; nextReviewDueAt: string | null; lastReviewedAt: string | null; status: string; latestReview: { outcome: string; reviewedAt: string; reviewerName: string | null; notes: string } | null };
+type Option = { value: string; label: string };
+type NetworkAssetOption = { id: string; name: string; assetTag: string | null; type: string; category: string | null; status: string; lifecycleStatus: string | null; manufacturer: string | null; model: string | null; serialNumber: string | null; ipAddress: string | null; locationId: string | null; departmentId: string | null };
+type Options = {
+  zones: Pick<Zone, "id" | "name" | "code">[];
+  devices: Pick<Device, "id" | "name" | "deviceType" | "status">[];
+  owners: { id: string; name: string }[];
+  locations: { id: string; name: string; code: string | null }[];
+  departments: { id: string; name: string }[];
+  assets: NetworkAssetOption[];
+  deviceTypes: Option[];
+  ruleTypes: Option[];
+  securityLevels: Option[];
+};
 type DialogKind = "zone" | "device" | "link" | "rule" | "review";
 type FormState = Record<string, string | boolean>;
 
@@ -45,10 +68,12 @@ const todayIso = () => {
 export default function NetworkTopologyPage() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const { t } = useLanguage();
   const roleKeys = getPersonaRoleKeys(user?.roles?.map(role => role.name) ?? []);
   const canManage = !!user?.permissions?.includes("asset_update") || roleKeys.some(role => ["it_agent", "it_manager", "admin", "system_admin"].includes(role)) || !!user?.permissions?.includes("system_admin");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("deviceId") ?? "");
   const [activeTab, setActiveTab] = useState("devices");
+  const [ruleTypeFilter, setRuleTypeFilter] = useState("all");
   const [deviceLinkFilter, setDeviceLinkFilter] = useState<"all" | "no-links-documented">("all");
   const [deviceCountSort, setDeviceCountSort] = useState<"ascending" | "descending" | null>(null);
   const [selectedTopologyDeviceId, setSelectedTopologyDeviceId] = useState<string | null>(null);
@@ -58,8 +83,8 @@ export default function NetworkTopologyPage() {
   const { data: zones = [], isLoading: zonesLoading } = useQuery<Zone[]>({ queryKey: ["/api/network-topology/zones"] });
   const { data: devices = [], isLoading: devicesLoading } = useQuery<Device[]>({ queryKey: ["/api/network-topology/devices"] });
   const { data: links = [], isLoading: linksLoading, isError: linksError } = useQuery<Link[]>({ queryKey: ["/api/network-topology/links"] });
-  const { data: rules = [], isLoading: rulesLoading } = useQuery<Rule[]>({ queryKey: ["/api/network-topology/firewall-rules"] });
-  const { data: options = { zones: [], devices: [], owners: [] } } = useQuery<Options>({ queryKey: ["/api/network-topology/options"], enabled: canManage });
+  const { data: rules = [], isLoading: rulesLoading } = useQuery<Rule[]>({ queryKey: ["/api/network-topology/security-rules"] });
+  const { data: options = { zones: [], devices: [], owners: [], locations: [], departments: [], assets: [], deviceTypes: [], ruleTypes: [], securityLevels: [] } } = useQuery<Options>({ queryKey: ["/api/network-topology/options"] });
 
   const registeredConnectionCounts = useMemo(() => getRegisteredConnectionCounts(links), [links]);
   const linksReady = !linksLoading && !linksError;
@@ -86,7 +111,10 @@ export default function NetworkTopologyPage() {
   }, [deviceCountSort, filteredDevices, linksReady, registeredConnectionCounts]);
   const filteredZones = useMemo(() => zones.filter(zone => JSON.stringify(zone).toLowerCase().includes(search.toLowerCase())), [zones, search]);
   const filteredLinks = useMemo(() => links.filter(link => JSON.stringify(link).toLowerCase().includes(search.toLowerCase())), [links, search]);
-  const filteredRules = useMemo(() => rules.filter(rule => JSON.stringify(rule).toLowerCase().includes(search.toLowerCase())), [rules, search]);
+  const filteredRules = useMemo(() => rules.filter(rule =>
+    (ruleTypeFilter === "all" || rule.ruleType === ruleTypeFilter) &&
+    JSON.stringify(rule).toLowerCase().includes(search.toLowerCase()),
+  ), [rules, search, ruleTypeFilter]);
   const zoneCodeById = useMemo(() => new Map(zones.map(zone => [zone.id, zone.code])), [zones]);
   const overdueRules = rules.filter(rule => rule.status === "active" && rule.nextReviewDueAt && rule.nextReviewDueAt < todayIso()).length;
   const reviewDueSoon = rules.filter(rule => {
@@ -112,16 +140,20 @@ export default function NetworkTopologyPage() {
         body = {
           name: f.name, deviceType: f.deviceType, hostname: asNullable(String(f.hostname ?? "")), managementIp: asNullable(String(f.managementIp ?? "")),
           manufacturer: asNullable(String(f.manufacturer ?? "")), model: asNullable(String(f.model ?? "")), serialNumber: asNullable(String(f.serialNumber ?? "")), firmwareVersion: asNullable(String(f.firmwareVersion ?? "")),
-          zoneId: asNullable(String(f.zoneId ?? noneValue)), status: f.status, notes: asNullable(String(f.notes ?? "")), assetId: null,
+          zoneId: asNullable(String(f.zoneId ?? noneValue)), locationId: asNullable(String(f.locationId ?? noneValue)),
+          departmentId: asNullable(String(f.departmentId ?? noneValue)), floor: asNullable(String(f.floor ?? "")),
+          rack: asNullable(String(f.rack ?? "")), closet: asNullable(String(f.closet ?? "")),
+          status: f.status, notes: asNullable(String(f.notes ?? "")), assetId: asNullable(String(f.assetId ?? noneValue)),
+          fillFromAsset: f.fillFromAsset === true,
         };
       } else if (dialog.kind === "link") {
         url = "/api/network-topology/links";
         body = { sourceDeviceId: f.sourceDeviceId, targetDeviceId: f.targetDeviceId, linkType: f.linkType, sourceInterface: asNullable(String(f.sourceInterface ?? "")), targetInterface: asNullable(String(f.targetInterface ?? "")), notes: asNullable(String(f.notes ?? "")) };
       } else if (dialog.kind === "rule") {
-        url = dialog.id ? `/api/network-topology/firewall-rules/${dialog.id}` : "/api/network-topology/firewall-rules";
+        url = dialog.id ? `/api/network-topology/security-rules/${dialog.id}` : "/api/network-topology/security-rules";
         method = dialog.id ? "PUT" : "POST";
         body = {
-          ruleReference: asNullable(String(f.ruleReference ?? "")), name: f.name, firewallDeviceId: f.firewallDeviceId,
+          ruleReference: asNullable(String(f.ruleReference ?? "")), name: f.name, ruleType: f.ruleType, firewallDeviceId: f.firewallDeviceId,
           sourceZoneId: asNullable(String(f.sourceZoneId ?? noneValue)), sourceAddresses: f.sourceAddresses || "any",
           destinationZoneId: asNullable(String(f.destinationZoneId ?? noneValue)), destinationAddresses: f.destinationAddresses || "any",
           protocol: f.protocol || "any", ports: asNullable(String(f.ports ?? "")), action: f.action, businessJustification: f.businessJustification,
@@ -129,7 +161,7 @@ export default function NetworkTopologyPage() {
           nextReviewDueAt: asNullable(String(f.nextReviewDueAt ?? "")), status: f.status,
         };
       } else {
-        url = `/api/network-topology/firewall-rules/${dialog.id}/reviews`;
+        url = `/api/network-topology/security-rules/${dialog.id}/reviews`;
         body = { outcome: f.outcome, nextReviewDueAt: f.outcome === "revoked" ? null : asNullable(String(f.nextReviewDueAt ?? "")), notes: f.notes };
       }
       const response = await apiRequest(method, url, body);
@@ -140,7 +172,7 @@ export default function NetworkTopologyPage() {
         queryClient.invalidateQueries({ queryKey: ["/api/network-topology/zones"] }),
         queryClient.invalidateQueries({ queryKey: ["/api/network-topology/devices"] }),
         queryClient.invalidateQueries({ queryKey: ["/api/network-topology/links"] }),
-        queryClient.invalidateQueries({ queryKey: ["/api/network-topology/firewall-rules"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/network-topology/security-rules"] }),
         queryClient.invalidateQueries({ queryKey: ["/api/network-topology/options"] }),
       ]);
       toast({ title: "Network register updated" });
@@ -169,21 +201,28 @@ export default function NetworkTopologyPage() {
       initial = { name: zone.name, code: zone.code, cidr: zone.cidr ?? "", securityLevel: zone.securityLevel, description: zone.description ?? "", isActive: zone.isActive };
     } else if (kind === "device" && record) {
       const device = record as Device;
-      initial = { name: device.name, deviceType: device.deviceType, hostname: device.hostname ?? "", managementIp: device.managementIp ?? "", manufacturer: device.manufacturer ?? "", model: device.model ?? "", serialNumber: device.serialNumber ?? "", firmwareVersion: device.firmwareVersion ?? "", zoneId: device.zoneId ?? noneValue, status: device.status, notes: device.notes ?? "" };
+      initial = {
+        name: device.name, deviceType: device.deviceType, hostname: device.hostname ?? "", managementIp: device.managementIp ?? "",
+        manufacturer: device.manufacturer ?? "", model: device.model ?? "", serialNumber: device.serialNumber ?? "",
+        firmwareVersion: device.firmwareVersion ?? "", zoneId: device.zoneId ?? noneValue,
+        locationId: device.locationId ?? noneValue, departmentId: device.departmentId ?? noneValue,
+        floor: device.floor ?? "", rack: device.rack ?? "", closet: device.closet ?? "",
+        assetId: device.assetId ?? noneValue, fillFromAsset: false, status: device.status, notes: device.notes ?? "",
+      };
     } else if (kind === "rule" && record) {
       const rule = record as Rule;
-      initial = { ruleReference: rule.ruleReference ?? "", name: rule.name, firewallDeviceId: rule.firewallDeviceId, sourceZoneId: rule.sourceZoneId ?? noneValue, sourceAddresses: rule.sourceAddresses, destinationZoneId: rule.destinationZoneId ?? noneValue, destinationAddresses: rule.destinationAddresses, protocol: rule.protocol, ports: rule.ports ?? "", action: rule.action, businessJustification: rule.businessJustification, ownerId: rule.ownerId ?? noneValue, reviewIntervalDays: String(rule.reviewIntervalDays), nextReviewDueAt: rule.nextReviewDueAt ?? "", status: rule.status };
+      initial = { ruleReference: rule.ruleReference ?? "", name: rule.name, ruleType: rule.ruleType ?? "acl", firewallDeviceId: rule.firewallDeviceId, sourceZoneId: rule.sourceZoneId ?? noneValue, sourceAddresses: rule.sourceAddresses, destinationZoneId: rule.destinationZoneId ?? noneValue, destinationAddresses: rule.destinationAddresses, protocol: rule.protocol, ports: rule.ports ?? "", action: rule.action, businessJustification: rule.businessJustification, ownerId: rule.ownerId ?? noneValue, reviewIntervalDays: String(rule.reviewIntervalDays), nextReviewDueAt: rule.nextReviewDueAt ?? "", status: rule.status };
     } else if (kind === "review" && record) {
       const rule = record as Rule;
       initial = { outcome: "approved", nextReviewDueAt: rule.nextReviewDueAt ?? "", notes: "" };
     } else if (kind === "device") {
-      initial = { name: "", deviceType: "firewall", hostname: "", managementIp: "", manufacturer: "", model: "", serialNumber: "", firmwareVersion: "", zoneId: noneValue, status: "active", notes: "" };
+      initial = { name: "", deviceType: options.deviceTypes[0]?.value ?? "", hostname: "", managementIp: "", manufacturer: "", model: "", serialNumber: "", firmwareVersion: "", zoneId: noneValue, locationId: noneValue, departmentId: noneValue, floor: "", rack: "", closet: "", assetId: noneValue, fillFromAsset: false, status: "active", notes: "" };
     } else if (kind === "zone") {
-      initial = { name: "", code: "", cidr: "", securityLevel: "internal", description: "", isActive: true };
+      initial = { name: "", code: "", cidr: "", securityLevel: options.securityLevels.find(option => option.value === "internal")?.value ?? options.securityLevels[0]?.value ?? "", description: "", isActive: true };
     } else if (kind === "link") {
       initial = { sourceDeviceId: "", targetDeviceId: "", linkType: "connection", sourceInterface: "", targetInterface: "", notes: "" };
     } else if (kind === "rule") {
-      initial = { ruleReference: "", name: "", firewallDeviceId: "", sourceZoneId: noneValue, sourceAddresses: "any", destinationZoneId: noneValue, destinationAddresses: "any", protocol: "any", ports: "", action: "allow", businessJustification: "", ownerId: noneValue, reviewIntervalDays: "90", nextReviewDueAt: "", status: "active" };
+      initial = { ruleReference: "", name: "", ruleType: options.ruleTypes.find(option => option.value === "acl")?.value ?? options.ruleTypes[0]?.value ?? "", firewallDeviceId: "", sourceZoneId: noneValue, sourceAddresses: "any", destinationZoneId: noneValue, destinationAddresses: "any", protocol: "any", ports: "", action: "allow", businessJustification: "", ownerId: noneValue, reviewIntervalDays: "90", nextReviewDueAt: "", status: "active" };
     }
     setForm(initial);
     setDialog({ kind, id: record?.id });
@@ -227,95 +266,120 @@ export default function NetworkTopologyPage() {
   };
 
   return <div className="min-h-screen bg-muted/20">
-    <Header title="Network Topology & Firewall Governance" description="Manage network assets, zones, topology links, and firewall review evidence." />
+    <Header title={t("Network Topology & Security Governance")} description={t("Manage network devices, locations, security rules, and review evidence.")} />
     <main className="mx-auto max-w-screen-2xl space-y-6 p-4 md:p-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div><h1 className="text-2xl font-semibold">Network Topology</h1><p className="mt-1 text-sm text-muted-foreground">Inventory network devices and zones, map connections, and keep firewall rules under review.</p></div>
+        <div><h1 className="text-2xl font-semibold">{t("Network Topology")}</h1><p className="mt-1 text-sm text-muted-foreground">{t("Inventory devices and zones, map connections, and review security rules.")}</p></div>
         {canManage && <div className="flex flex-wrap gap-2">
-          {activeTab === "devices" && <Button onClick={() => openDialog("device")}><Plus className="mr-2 h-4 w-4" />Add device</Button>}
-          {activeTab === "zones" && <Button onClick={() => openDialog("zone")}><Plus className="mr-2 h-4 w-4" />Add zone</Button>}
-          {activeTab === "topology" && <Button onClick={() => openDialog("link")}><Plus className="mr-2 h-4 w-4" />Add connection</Button>}
-          {activeTab === "rules" && <Button onClick={() => openDialog("rule")}><Plus className="mr-2 h-4 w-4" />Add firewall rule</Button>}
+          {activeTab === "devices" && <Button onClick={() => openDialog("device")}><Plus className="mr-2 h-4 w-4" />{t("Add device")}</Button>}
+          {activeTab === "zones" && <Button onClick={() => openDialog("zone")}><Plus className="mr-2 h-4 w-4" />{t("Add zone")}</Button>}
+          {activeTab === "topology" && <Button onClick={() => openDialog("link")}><Plus className="mr-2 h-4 w-4" />{t("Add connection")}</Button>}
+          {activeTab === "rules" && <Button onClick={() => openDialog("rule")}><Plus className="mr-2 h-4 w-4" />{t("Add security rule")}</Button>}
         </div>}
       </div>
 
-      {!canManage && <div className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-100">Read-only auditor view. Changes require an IT agent or manager.</div>}
+      {!canManage && <div className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-100">{t("Read-only auditor view. Changes require an IT agent or manager.")}</div>}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric icon={<Network className="h-4 w-4" />} label="Network devices" value={devices.length} />
-        <Metric icon={<GitBranch className="h-4 w-4" />} label="Active zones" value={zones.filter(zone => zone.isActive).length} />
-        <Metric icon={<CircleAlert className="h-4 w-4" />} label="Firewall reviews overdue" value={overdueRules} tone={overdueRules ? "red" : "green"} />
-        <Metric icon={<Shield className="h-4 w-4" />} label="Reviews due in 30 days" value={reviewDueSoon} tone={reviewDueSoon ? "amber" : "green"} />
+        <Metric icon={<Network className="h-4 w-4" />} label={t("Network devices")} value={devices.length} />
+        <Metric icon={<GitBranch className="h-4 w-4" />} label={t("Active zones")} value={zones.filter(zone => zone.isActive).length} />
+        <Metric icon={<CircleAlert className="h-4 w-4" />} label={t("Security reviews overdue")} value={overdueRules} tone={overdueRules ? "red" : "green"} />
+        <Metric icon={<Shield className="h-4 w-4" />} label={t("Reviews due in 30 days")} value={reviewDueSoon} tone={reviewDueSoon ? "amber" : "green"} />
       </div>
 
       {activeTab !== "topology" && <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          <Input className="max-w-sm" aria-label="Search network records" placeholder="Search device, IP, zone, rule, or justification…" value={search} onChange={event => setSearch(event.target.value)} />
+          <Input className="max-w-sm" aria-label={t("Search network records")} placeholder={t("Search device, location, department, asset, IP, rule, or justification…")} value={search} onChange={event => setSearch(event.target.value)} />
           {activeTab === "devices" && <>
             <Select value={deviceLinkFilter} onValueChange={value => setDeviceLinkFilter(value as typeof deviceLinkFilter)}>
-              <SelectTrigger className="w-56" aria-label="Device connection filter" disabled={!linksReady}><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-56" aria-label={t("Device connection filter")} disabled={!linksReady}><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All devices</SelectItem>
-                <SelectItem value="no-links-documented">No links documented</SelectItem>
+                <SelectItem value="all">{t("All devices")}</SelectItem>
+                <SelectItem value="no-links-documented">{t("No links documented")}</SelectItem>
               </SelectContent>
             </Select>
             <div className="flex flex-col text-xs" aria-live="polite">
-              <span className="font-medium">No links documented: {linksReady ? devicesWithoutDocumentedLinks.length : "—"}</span>
-              <span id="device-connection-count-note" className="text-muted-foreground">Counts reflect registered topology records, not traffic; zero recorded links does not prove physical disconnection.</span>
+              <span className="font-medium">{t("No links documented")}: {linksReady ? devicesWithoutDocumentedLinks.length : "—"}</span>
+              <span id="device-connection-count-note" className="text-muted-foreground">{t("Counts reflect registered topology records, not traffic; zero recorded links does not prove physical disconnection.")}</span>
             </div>
             <Button
               type="button"
               variant="outline"
-              aria-label="Export devices with no links documented as CSV"
+              aria-label={t("Export devices with no links documented as CSV")}
               onClick={exportDevicesWithoutDocumentedLinks}
               disabled={!linksReady || devicesWithoutDocumentedLinks.length === 0}
             >
-              <Download className="mr-2 h-4 w-4" />Export CSV
+              <Download className="mr-2 h-4 w-4" />{t("Export CSV")}
             </Button>
           </>}
+          {activeTab === "rules" && <Select value={ruleTypeFilter} onValueChange={setRuleTypeFilter}>
+            <SelectTrigger className="w-60" aria-label={t("Filter by rule type")}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t("All rule types")}</SelectItem>
+              {options.ruleTypes.map(item => <SelectItem key={item.value} value={item.value}>{t(item.label)}</SelectItem>)}
+            </SelectContent>
+          </Select>}
         </div>
-        <span className="text-xs text-muted-foreground">Rule reviews and topology changes are recorded in the audit log.</span>
+        <span className="text-xs text-muted-foreground">{t("Rule reviews and topology changes are recorded in the audit log.")}</span>
       </div>}
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="flex h-auto flex-wrap justify-start">
-          <TabsTrigger value="devices">Devices ({devices.length})</TabsTrigger>
-          <TabsTrigger value="topology">Topology ({links.length})</TabsTrigger>
-          <TabsTrigger value="zones">Zones ({zones.length})</TabsTrigger>
-          <TabsTrigger value="rules">Firewall rules ({rules.length})</TabsTrigger>
+          <TabsTrigger value="devices">{t("Devices")} ({devices.length})</TabsTrigger>
+          <TabsTrigger value="topology">{t("Topology")} ({links.length})</TabsTrigger>
+          <TabsTrigger value="zones">{t("Zones")} ({zones.length})</TabsTrigger>
+          <TabsTrigger value="rules">{t("Security & ACL rules")} ({rules.length})</TabsTrigger>
         </TabsList>
-        <TabsContent value="devices"><DataPanel loading={loading} empty={!filteredDevices.length} emptyText={linksError && deviceLinkFilter === "no-links-documented" ? "Link status is unavailable; no-links devices cannot be identified." : deviceLinkFilter === "no-links-documented" ? "No devices match this search and link filter." : "No network devices found."}>
-          <Table><TableHeader><TableRow><TableHead>Device</TableHead><TableHead>Type</TableHead><TableHead>Management address</TableHead><TableHead>Firmware</TableHead><TableHead>Zone</TableHead><TableHead aria-sort={linksReady ? deviceCountSort ?? "none" : "none"}>
+        <TabsContent value="devices"><DataPanel loading={loading} empty={!filteredDevices.length} emptyText={linksError && deviceLinkFilter === "no-links-documented" ? t("Link status is unavailable; no-links devices cannot be identified.") : deviceLinkFilter === "no-links-documented" ? t("No devices match this search and link filter.") : t("No network devices found.")}>
+          <Table><TableHeader><TableRow><TableHead>{t("Device")}</TableHead><TableHead>{t("Type")}</TableHead><TableHead>{t("Location / floor / rack / closet")}</TableHead><TableHead>{t("Department")}</TableHead><TableHead>{t("Management address")}</TableHead><TableHead>{t("Firmware")}</TableHead><TableHead>{t("Zone")}</TableHead><TableHead>{t("Linked asset")}</TableHead><TableHead aria-sort={linksReady ? deviceCountSort ?? "none" : "none"}>
             <Button
               type="button"
               variant="ghost"
               size="sm"
               className="-ml-3 h-auto px-2 py-1"
-              aria-label={`Sort by registered connection count, ${linksReady ? deviceCountSort ?? "not sorted" : "unavailable"}`}
+              aria-label={`${t("Sort by registered connection count")}, ${linksReady ? t(deviceCountSort ?? "not sorted") : t("unavailable")}`}
               aria-describedby="device-connection-count-note"
               disabled={!linksReady}
               onClick={() => setDeviceCountSort(current => current === "ascending" ? "descending" : "ascending")}
             >
-              Documented connections
+              {t("Documented connections")}
               {deviceCountSort === "ascending" ? <ArrowUp className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
                 : deviceCountSort === "descending" ? <ArrowDown className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
                   : <ArrowUpDown className="ml-1 h-3.5 w-3.5" aria-hidden="true" />}
             </Button>
-          </TableHead><TableHead>Status</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>
+          </TableHead><TableHead>{t("Status")}</TableHead><TableHead className="text-right">{t("Actions")}</TableHead></TableRow></TableHeader><TableBody>
             {sortedDevices.map(device => {
               const connectionCount = registeredConnectionCounts.get(device.id) ?? 0;
+              const assetLifecycleWarning = ["retired", "disposed", "lost"].includes((device.assetStatus ?? "").toLowerCase()) ||
+                (device.assetLifecycleStatus ?? "").toLowerCase() === "retirement";
               return <TableRow key={device.id}>
-              <TableCell><div className="font-medium">{device.name}</div><div className="text-xs text-muted-foreground">{device.hostname || device.serialNumber || "No hostname"}</div></TableCell>
-              <TableCell>{labelize(device.deviceType)}</TableCell><TableCell>{device.managementIp || "—"}</TableCell><TableCell>{device.firmwareVersion || "—"}</TableCell><TableCell>{device.zoneName || "Unassigned"}</TableCell>
+              <TableCell><div className="font-medium">{device.name}</div><div className="text-xs text-muted-foreground">{device.hostname || device.serialNumber || t("No hostname")}</div></TableCell>
+              <TableCell>{t(labelize(device.deviceType))}</TableCell>
+              <TableCell><div>{device.locationName || t("Unassigned")}</div><div className="text-xs text-muted-foreground">
+                {[device.floor && `${t("Floor")} ${device.floor}`, device.rack && `${t("Rack")} ${device.rack}`, device.closet && `${t("Closet")} ${device.closet}`].filter(Boolean).join(" · ") || "—"}
+              </div></TableCell>
+              <TableCell>{device.departmentName || "—"}</TableCell>
+              <TableCell>{device.managementIp || "—"}</TableCell>
+              <TableCell>{device.firmwareVersion || "—"}</TableCell>
+              <TableCell>{device.zoneName || t("Unassigned")}</TableCell>
+              <TableCell>{device.assetId && device.assetName
+                ? <div className="flex flex-col items-start gap-1">
+                  <a className="text-primary underline-offset-4 hover:underline" href={`/assets?assetId=${encodeURIComponent(device.assetId)}`}>
+                    {device.assetTag || device.assetName}
+                  </a>
+                  {assetLifecycleWarning && <Badge variant="destructive">{t("Linked asset needs lifecycle review")}: {t(labelize(device.assetStatus || device.assetLifecycleStatus || ""))}</Badge>}
+                  {!assetLifecycleWarning && <span className="text-xs text-muted-foreground">{device.assetName}</span>}
+                </div>
+                : <span className="text-muted-foreground">—</span>}</TableCell>
               <TableCell>
-                <div className="flex items-center gap-2" role="group" aria-label={linksReady ? `${connectionCount} registered ${connectionCount === 1 ? "connection" : "connections"}` : "Registered connection count unavailable"}>
+                <div className="flex items-center gap-2" role="group" aria-label={linksReady ? `${connectionCount} ${t(connectionCount === 1 ? "registered connection" : "registered connections")}` : t("Registered connection count unavailable")}>
                   <span className="tabular-nums">{linksReady ? connectionCount : "—"}</span>
-                  {linksReady && connectionCount === 0 && <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">No links documented</Badge>}
-                  {linksReady && connectionCount > 0 && <Badge variant="secondary">Links documented</Badge>}
+                  {linksReady && connectionCount === 0 && <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">{t("No links documented")}</Badge>}
+                  {linksReady && connectionCount > 0 && <Badge variant="secondary">{t("Links documented")}</Badge>}
                 </div>
               </TableCell>
-              <TableCell><Badge variant={device.status === "active" ? "secondary" : "outline"}>{labelize(device.status)}</Badge></TableCell>
-              <TableCell className="text-right">{canManage && <Button size="sm" variant="ghost" onClick={() => openDialog("device", device)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Edit</Button>}</TableCell>
+              <TableCell><Badge variant={device.status === "active" ? "secondary" : "outline"}>{t(labelize(device.status))}</Badge></TableCell>
+              <TableCell className="text-right">{canManage && <Button size="sm" variant="ghost" onClick={() => openDialog("device", device)}><Pencil className="mr-1.5 h-3.5 w-3.5" />{t("Edit")}</Button>}</TableCell>
             </TableRow>;
             })}
           </TableBody></Table>
@@ -356,19 +420,21 @@ export default function NetworkTopologyPage() {
           </TableBody></Table>
         </DataPanel></TabsContent>
 
-        <TabsContent value="rules"><DataPanel loading={loading} empty={!filteredRules.length} emptyText="No firewall rules are registered.">
-          <Table><TableHeader><TableRow><TableHead>Rule</TableHead><TableHead>Firewall</TableHead><TableHead>Traffic</TableHead><TableHead>Action</TableHead><TableHead>Next review</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>
+        <TabsContent value="rules"><DataPanel loading={loading} empty={!filteredRules.length} emptyText={t("No security or ACL rules are registered.")}>
+          <Table><TableHeader><TableRow><TableHead>{t("Rule")}</TableHead><TableHead>{t("Rule type")}</TableHead><TableHead>{t("Enforcing device")}</TableHead><TableHead>{t("Traffic")}</TableHead><TableHead>{t("Action")}</TableHead><TableHead>{t("Next review")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead className="text-right">{t("Actions")}</TableHead></TableRow></TableHeader><TableBody>
             {filteredRules.map(rule => {
               const overdue = rule.status === "active" && rule.nextReviewDueAt && rule.nextReviewDueAt < todayIso();
-              const reviewLabel = rule.nextReviewDueAt ? formatDateDisplay(rule.nextReviewDueAt) : "Not scheduled";
+              const reviewLabel = rule.nextReviewDueAt ? formatDateDisplay(rule.nextReviewDueAt) : t("Not scheduled");
+              const ruleTypeLabel = options.ruleTypes.find(option => option.value === rule.ruleType)?.label ?? labelize(rule.ruleType);
               return <TableRow key={rule.id}>
                 <TableCell><div className="font-medium">{rule.ruleReference ? `${rule.ruleReference} · ` : ""}{rule.name}</div><div className="max-w-56 truncate text-xs text-muted-foreground" title={rule.businessJustification}>{rule.businessJustification}</div></TableCell>
-                <TableCell>{rule.firewallDeviceName}</TableCell>
+                <TableCell><Badge variant="outline">{t(ruleTypeLabel)}</Badge></TableCell>
+                <TableCell><div className="font-medium">{rule.firewallDeviceName}</div><div className="text-xs text-muted-foreground">{t(labelize(devices.find(device => device.id === rule.firewallDeviceId)?.deviceType ?? ""))}</div></TableCell>
                 <TableCell className="max-w-64 text-xs"><div>{rule.sourceZoneName || "Any"} · {rule.sourceAddresses}</div><div>→ {rule.destinationZoneName || "Any"} · {rule.destinationAddresses}</div><div>{rule.protocol}{rule.ports ? ` / ${rule.ports}` : ""}</div></TableCell>
-                <TableCell><Badge variant={rule.action === "allow" ? "secondary" : "destructive"}>{rule.action.toUpperCase()}</Badge></TableCell>
-                <TableCell><div className="whitespace-nowrap">{reviewLabel}</div>{overdue && <Badge variant="destructive" className="mt-1">Overdue</Badge>}</TableCell>
-                <TableCell><Badge variant={rule.status === "active" ? "secondary" : "outline"}>{labelize(rule.status)}</Badge></TableCell>
-                <TableCell className="text-right"><div className="flex justify-end gap-1">{canManage && <><Button size="sm" variant="outline" onClick={() => openDialog("review", rule)}><Check className="mr-1 h-3.5 w-3.5" />Review</Button><Button size="icon" variant="ghost" aria-label="Edit firewall rule" onClick={() => openDialog("rule", rule)}><Pencil className="h-4 w-4" /></Button></>}</div></TableCell>
+                <TableCell><Badge variant={rule.action === "allow" ? "secondary" : "destructive"}>{t(rule.action.toUpperCase())}</Badge></TableCell>
+                <TableCell><div className="whitespace-nowrap">{reviewLabel}</div>{overdue && <Badge variant="destructive" className="mt-1">{t("Overdue")}</Badge>}</TableCell>
+                <TableCell><Badge variant={rule.status === "active" ? "secondary" : "outline"}>{t(labelize(rule.status))}</Badge></TableCell>
+                <TableCell className="text-right"><div className="flex justify-end gap-1">{canManage && <><Button size="sm" variant="outline" onClick={() => openDialog("review", rule)}><Check className="mr-1 h-3.5 w-3.5" />{t("Review")}</Button><Button size="icon" variant="ghost" aria-label={t("Edit security rule")} onClick={() => openDialog("rule", rule)}><Pencil className="h-4 w-4" /></Button></>}</div></TableCell>
               </TableRow>;
             })}
           </TableBody></Table>
@@ -379,29 +445,77 @@ export default function NetworkTopologyPage() {
     <Dialog open={Boolean(dialog)} onOpenChange={open => { if (!open) { setDialog(null); setForm(blankForm); } }}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{dialog?.kind === "review" ? "Review firewall rule" : dialog?.id ? `Edit ${dialog.kind}` : `Add ${dialog?.kind}`}</DialogTitle>
-          <DialogDescription>Record changes in the network governance register. Required fields are marked by the form.</DialogDescription>
+          <DialogTitle>{t(dialog?.kind === "review" ? "Review security rule" : dialog?.id ? `Edit ${dialog.kind}` : `Add ${dialog?.kind}`)}</DialogTitle>
+          <DialogDescription>{t("Record changes in the network governance register. Required fields are marked by the form.")}</DialogDescription>
         </DialogHeader>
         {dialog?.kind === "zone" && <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Zone name" name="name" value={field("name")} onChange={setField} required />
           <Field label="Zone code" name="code" value={field("code")} onChange={setField} required />
           <Field label="CIDR / address range" name="cidr" value={field("cidr")} onChange={setField} />
-          <SelectField label="Security level" name="securityLevel" value={field("securityLevel")} onChange={setField} options={["public", "internal", "restricted", "dmz"]} />
+          <SelectField label={t("Security level")} name="securityLevel" value={field("securityLevel")} onChange={setField} options={options.securityLevels.map(option => ({ ...option, label: t(option.label) }))} />
           <div className="sm:col-span-2"><Field label="Description" name="description" value={field("description")} onChange={setField} /></div>
           <SelectField label="Status" name="isActive" value={String(form.isActive)} onChange={(_name, value) => setField("isActive", value === "true")} options={[{ value: "true", label: "Active" }, { value: "false", label: "Disabled" }]} />
         </div>}
         {dialog?.kind === "device" && <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Device name" name="name" value={field("name")} onChange={setField} required />
-          <SelectField label="Device type" name="deviceType" value={field("deviceType")} onChange={setField} options={["firewall", "router", "switch", "access_point", "load_balancer", "other"]} />
-          <Field label="Hostname" name="hostname" value={field("hostname")} onChange={setField} />
-          <Field label="Management IP" name="managementIp" value={field("managementIp")} onChange={setField} />
-          <Field label="Manufacturer" name="manufacturer" value={field("manufacturer")} onChange={setField} />
-          <Field label="Model" name="model" value={field("model")} onChange={setField} />
-          <Field label="Serial number" name="serialNumber" value={field("serialNumber")} onChange={setField} />
-          <Field label="Firmware version" name="firmwareVersion" value={field("firmwareVersion")} onChange={setField} />
-          <SelectField label="Network zone" name="zoneId" value={field("zoneId")} onChange={setField} options={[{ value: noneValue, label: "No zone" }, ...options.zones.map(zone => ({ value: zone.id, label: `${zone.name} (${zone.code})` }))]} />
-          <SelectField label="Status" name="status" value={field("status")} onChange={setField} options={["active", "maintenance", "retired"]} />
-          <div className="sm:col-span-2"><Field label="Notes" name="notes" value={field("notes")} onChange={setField} /></div>
+          <Field label={t("Device name")} name="name" value={field("name")} onChange={setField} required />
+          <SelectField label={t("Device type")} name="deviceType" value={field("deviceType")} onChange={setField} options={options.deviceTypes.map(option => ({ ...option, label: t(option.label) }))} />
+          <Field label={t("Hostname")} name="hostname" value={field("hostname")} onChange={setField} />
+          <Field label={t("Management IP")} name="managementIp" value={field("managementIp")} onChange={setField} />
+          <Field label={t("Manufacturer")} name="manufacturer" value={field("manufacturer")} onChange={setField} />
+          <Field label={t("Model")} name="model" value={field("model")} onChange={setField} />
+          <Field label={t("Serial number")} name="serialNumber" value={field("serialNumber")} onChange={setField} />
+          <Field label={t("Firmware version")} name="firmwareVersion" value={field("firmwareVersion")} onChange={setField} />
+          <SelectField label={t("Network zone")} name="zoneId" value={field("zoneId")} onChange={setField} options={[{ value: noneValue, label: t("No zone") }, ...options.zones.map(zone => ({ value: zone.id, label: `${zone.name} (${zone.code})` }))]} />
+          <div className="space-y-1.5">
+            <Label>{t("Master location")}</Label>
+            <SearchableCombobox
+              ariaLabel={t("Master location")}
+              value={field("locationId")}
+              onChange={value => setField("locationId", value)}
+              placeholder={t("Unassigned")}
+              searchPlaceholder={t("Search locations…")}
+              options={[{ value: noneValue, label: t("Unassigned") }, ...options.locations.map(location => ({ value: location.id, label: `${location.name}${location.code ? ` (${location.code})` : ""}` }))]}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>{t("Department")}</Label>
+            <SearchableCombobox
+              ariaLabel={t("Department")}
+              value={field("departmentId")}
+              onChange={value => setField("departmentId", value)}
+              placeholder={t("Unassigned")}
+              searchPlaceholder={t("Search departments…")}
+              options={[{ value: noneValue, label: t("Unassigned") }, ...options.departments.map(department => ({ value: department.id, label: department.name }))]}
+            />
+          </div>
+          <Field label={t("Floor")} name="floor" value={field("floor")} onChange={setField} />
+          <Field label={t("Rack")} name="rack" value={field("rack")} onChange={setField} />
+          <Field label={t("Closet")} name="closet" value={field("closet")} onChange={setField} />
+          <div className="space-y-1.5 sm:col-span-2">
+            <Label>{t("Eligible hardware asset")}</Label>
+            <SearchableCombobox
+              ariaLabel={t("Eligible hardware asset")}
+              value={field("assetId")}
+              onChange={value => setField("assetId", value)}
+              placeholder={t("No linked asset")}
+              searchPlaceholder={t("Search network hardware assets…")}
+              options={[
+                { value: noneValue, label: t("No linked asset") },
+                ...options.assets.map(asset => ({
+                  value: asset.id,
+                  label: `${asset.assetTag || asset.id.slice(0, 8)} · ${asset.name}`,
+                  description: `${asset.type}${asset.status ? ` · ${asset.status}` : ""}`,
+                  keywords: [asset.name, asset.assetTag ?? "", asset.serialNumber ?? "", asset.model ?? ""],
+                })),
+              ]}
+            />
+            <div className="flex items-center gap-2 pt-1">
+              <Switch id="network-fill-from-asset" checked={form.fillFromAsset === true} onCheckedChange={checked => setField("fillFromAsset", checked)} />
+              <Label htmlFor="network-fill-from-asset" className="font-normal">{t("Fill blank device details from this asset when saved")}</Label>
+            </div>
+          </div>
+          <SelectField label={t("Status")} name="status" value={field("status")} onChange={setField} options={["active", "maintenance", "retired"].map(value => ({ value, label: t(labelize(value)) }))} />
+          <div className="sm:col-span-2"><Field label={t("Notes")} name="notes" value={field("notes")} onChange={setField} /></div>
         </div>}
         {dialog?.kind === "link" && <div className="grid gap-4 sm:grid-cols-2">
           <SelectField label="Source device" name="sourceDeviceId" value={field("sourceDeviceId")} onChange={setField} options={[{ value: noneValue, label: "Select device" }, ...options.devices.map(device => ({ value: device.id, label: device.name }))]} />
@@ -414,7 +528,8 @@ export default function NetworkTopologyPage() {
         {dialog?.kind === "rule" && <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Rule reference" name="ruleReference" value={field("ruleReference")} onChange={setField} />
           <Field label="Rule name" name="name" value={field("name")} onChange={setField} required />
-          <SelectField label="Firewall device" name="firewallDeviceId" value={field("firewallDeviceId")} onChange={setField} options={[{ value: noneValue, label: "Select firewall" }, ...options.devices.filter(device => device.deviceType === "firewall").map(device => ({ value: device.id, label: device.name }))]} />
+          <SelectField label={t("Enforcing device")} name="firewallDeviceId" value={field("firewallDeviceId")} onChange={setField} options={[{ value: noneValue, label: t("Select enforcing device") }, ...options.devices.filter(device => NETWORK_ENFORCING_DEVICE_TYPES.includes(device.deviceType as typeof NETWORK_ENFORCING_DEVICE_TYPES[number])).map(device => ({ value: device.id, label: `${device.name} · ${t(labelize(device.deviceType))}` }))]} />
+          <SelectField label={t("Rule type")} name="ruleType" value={field("ruleType")} onChange={setField} options={options.ruleTypes.map(option => ({ ...option, label: t(option.label) }))} />
           <SelectField label="Status" name="status" value={field("status")} onChange={setField} options={["active", "inactive"]} />
           <SelectField label="Source zone" name="sourceZoneId" value={field("sourceZoneId")} onChange={setField} options={[{ value: noneValue, label: "Any zone" }, ...options.zones.map(zone => ({ value: zone.id, label: zone.name }))]} />
           <Field label="Source addresses" name="sourceAddresses" value={field("sourceAddresses")} onChange={setField} required />
