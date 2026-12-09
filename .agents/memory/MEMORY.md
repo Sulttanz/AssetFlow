@@ -86,3 +86,4 @@
 - [Server backup compliance](server-backup-compliance.md) — require production/critical backup decisions on create or policy changes; unrelated updates must preserve legacy records.
 - [Debounced filter test races](debounced-filter-test-races.md) — wait for the settled request with every filter before acting; identical counts can hide pending debounce refetches.
 - [Real-browser idle logout checks](real-browser-idle-logout-checks.md) — isolate one tab's idle timer with a lagged clock; failed idle logout lets that tab return to private pages.
+- [Replit preview framing](replit-preview-framing.md) — direct loads can work while preview is blank; dev must not send X-Frame-Options SAMEORIGIN.
