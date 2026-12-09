@@ -227,6 +227,14 @@ export function isPersonaApiAllowed(
   }
   if (apiPath === "/profile/password") return upperMethod === "POST";
 
+  const canUseCatalogApprovals = personas.some(persona => persona === "it_manager" || persona === "cab_member");
+  if (apiPath === "/service-catalog/approvals") {
+    return canUseCatalogApprovals && isReadMethod(upperMethod);
+  }
+  if (/^\/service-catalog\/approvals\/[^/]+\/decision$/.test(apiPath)) {
+    return canUseCatalogApprovals && upperMethod === "POST";
+  }
+
   if (apiPath === "/my/access-rights") {
     return isReadMethod(upperMethod) && canViewOwnAccess(roleNames, permissions, employeeId);
   }
@@ -320,8 +328,6 @@ export function isPersonaApiAllowed(
     if (persona === "cab_member") {
       if (apiPath === "/users" || apiPath === "/users/employee-options") return isReadMethod(upperMethod);
       if (isTicketApiAllowed(apiPath, upperMethod)) return true;
-      if (apiPath === "/service-catalog/approvals") return isReadMethod(upperMethod);
-      if (/^\/service-catalog\/approvals\/[^/]+\/decision$/.test(apiPath)) return upperMethod === "POST";
       if (/^\/service-requests\/[^/]+\/catalog-approval$/.test(apiPath)) return isReadMethod(upperMethod);
       if (matchesPath(apiPath, "/changes") && isReadMethod(upperMethod)) return true;
       if (apiPath === "/cmdb/change-options") return isReadMethod(upperMethod);

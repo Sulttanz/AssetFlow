@@ -73,6 +73,12 @@ describe("structured catalog policy", () => {
     expect(isPersonaApiAllowed(["end_user"], [], "/service-catalog/items/i/request", "POST")).toBe(true);
     expect(isPersonaApiAllowed(["end_user"], [], "/service-catalog/items", "POST")).toBe(false);
     expect(isPersonaApiAllowed(["end_user"], [], "/service-catalog/approvals", "GET")).toBe(false);
+    expect(isPersonaApiAllowed(["end_user"], [], "/service-catalog/approvals/approval-1/decision", "POST")).toBe(false);
+    expect(isPersonaApiAllowed(["it_manager"], [], "/service-catalog/approvals", "GET")).toBe(true);
+    expect(isPersonaApiAllowed(["it_manager"], [], "/service-catalog/approvals/approval-1/decision", "POST")).toBe(true);
+    expect(isPersonaApiAllowed(["cab_member"], [], "/service-catalog/approvals", "GET")).toBe(true);
+    expect(isPersonaApiAllowed(["it_agent"], [], "/service-catalog/approvals", "GET")).toBe(false);
+    expect(isPersonaApiAllowed(["it_manager"], [], "/service-catalog/approvals/approval-1/decision", "GET")).toBe(false);
     expect(isPersonaPageAllowed(["cab_member"], [], "/service-catalog?tab=approvals")).toBe(true);
     expect(isPersonaApiAllowed(["cab_member"], [], "/service-catalog/approvals/a/decision", "POST")).toBe(true);
     expect(isPersonaApiAllowed(["end_user"], [], "/service-requests/a/catalog-approval", "GET")).toBe(true);
@@ -138,6 +144,17 @@ describe("catalog HTTP workflow", () => {
     mock.state.selects.push([]);
     expect((await request("/api/service-catalog/items?includeInactive=true")).status).toBe(200);
     expect(new PgDialect().sqlToQuery(mock.state.filters[0]).params).toContain("Active");
+  });
+  it("keeps catalog options limited to browsing data for ordinary users", async () => {
+    mock.state.selects.push([{ value: "Software", label: "Software" }]);
+    const response = await request("/api/service-catalog/options");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      canManage: false,
+      canApprove: false,
+      categories: [{ value: "Software", label: "Software" }],
+      projects: [],
+    });
   });
   it("hides hardware inventory services from accounts not linked to an employee", async () => {
     mock.state.employeeId = null;
@@ -232,6 +249,41 @@ describe("catalog HTTP workflow", () => {
     expect((await request("/api/service-catalog/approvals/approval-1/decision", "POST", { decision: "Approved", comments: "Authorized business need" })).status).toBe(403);
     expect((await request("/api/service-catalog/items", "POST", {})).status).toBe(403);
     expect(mock.state.updates).toHaveLength(0);
+  });
+  it.each([
+    { role: "it_manager", expectedApprovers: ["Manager", "IT Director"] },
+    { role: "cab_member", expectedApprovers: ["Manager"] },
+    { role: "system_admin", expectedApprovers: ["Manager", "IT Director"] },
+  ])("$role receives only its authorized pending-approval queue", async ({ role, expectedApprovers }) => {
+    mock.state.role = role;
+    mock.state.selects.push(expectedApprovers.map((approverRole, index) => ({
+      id: `approval-${index}`,
+      ticketId: `request-${index}`,
+      requestNumber: `SR-${index}`,
+      title: `Pending service ${index}`,
+      requesterName: `Requester ${index}`,
+      catalogTitle: `Catalog service ${index}`,
+      approverRole,
+      status: "Pending",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      customFieldValues: {},
+      description: null,
+    })));
+
+    const response = await request("/api/service-catalog/approvals");
+    expect(response.status).toBe(200);
+    const rows = await response.json();
+    expect(rows).toHaveLength(expectedApprovers.length);
+    expect(rows.map((row: any) => row.approverRole)).toEqual(expectedApprovers);
+    const query = new PgDialect().sqlToQuery(mock.state.filters[0]);
+    expect(query.sql).toContain("approver_role");
+    expect(query.sql).toContain("approval_status");
+    expect(query.sql).toContain("requester_id");
+    expect(query.params).toContain("Pending");
+    expect(query.params).toContain("pending");
+    expect(query.params).toContain("Pending Approval");
+    expect(JSON.stringify(query.params)).toContain("Manager");
+    if (role === "it_manager") expect(JSON.stringify(query.params)).toContain("IT Director");
   });
   it.each(["Approved", "Rejected"])("records %s with actor, note, decision timestamp, ticket transition, activity and audit", async decision => {
     mock.state.role = "it_manager";

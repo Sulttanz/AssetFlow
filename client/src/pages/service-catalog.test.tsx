@@ -1,64 +1,138 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ServiceCatalog from "./service-catalog";
+
+const testState = vi.hoisted(() => ({
+  user: { id: "user-1", roles: [{ name: "end_user" }], permissions: [] as string[] },
+  options: {
+    canManage: false,
+    canApprove: false,
+    categories: [{ value: "Software", label: "Software" }],
+    projects: [] as { id: string; name: string }[],
+  },
+  items: [{
+    id: "catalog-service-1",
+    title: "Install approved software",
+    category: "Software",
+    description: "Request a standard software installation.",
+    icon: null,
+    slaHours: 24,
+    requiresApproval: true,
+    approverRole: "Manager" as const,
+    customFieldsSchema: [],
+    status: "Active" as const,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  }],
+  approvals: [] as any[],
+  apiRequest: vi.fn(),
+  invalidateQueries: vi.fn(),
+  toast: vi.fn(),
+}));
 
 vi.mock("@tanstack/react-query", () => ({
   useQuery: ({ queryKey }: { queryKey: string[] }) => {
-    if (queryKey[0] === "/api/service-catalog/options") {
-      return {
-        data: {
-          canManage: false,
-          canApprove: false,
-          categories: [{ value: "Software", label: "Software" }],
-          projects: [],
-        },
-        isLoading: false,
-        isError: false,
-        refetch: vi.fn(),
-      };
-    }
-    if (queryKey[0] === "/api/service-catalog/items") {
-      return {
-        data: [{
-          id: "catalog-service-1",
-          title: "Install approved software",
-          category: "Software",
-          description: "Request a standard software installation.",
-          icon: null,
-          slaHours: 24,
-          requiresApproval: true,
-          approverRole: "Manager",
-          customFieldsSchema: [],
-          status: "Active",
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        }],
-        isLoading: false,
-        isError: false,
-        refetch: vi.fn(),
-      };
-    }
-    return { data: [], isLoading: false, isError: false, refetch: vi.fn() };
+    if (queryKey[0] === "/api/service-catalog/options") return {
+      data: testState.options, isLoading: false, isError: false, refetch: vi.fn(),
+    };
+    if (queryKey[0] === "/api/service-catalog/items") return {
+      data: testState.items, isLoading: false, isError: false, refetch: vi.fn(),
+    };
+    return { data: testState.approvals, isLoading: false, isError: false, refetch: vi.fn() };
   },
-  useMutation: () => ({ mutate: vi.fn(), isPending: false }),
+  useMutation: (config: any) => ({
+    mutate: (value: any) => {
+      void Promise.resolve()
+        .then(() => config.mutationFn(value))
+        .then((result: any) => config.onSuccess?.(result))
+        .catch((error: Error) => config.onError?.(error));
+    },
+    isPending: false,
+  }),
 }));
 vi.mock("@/hooks/use-auth", () => ({
-  useAuth: () => ({ user: { id: "user-1", roles: [{ name: "end_user" }], permissions: [] } }),
+  useAuth: () => ({ user: testState.user }),
 }));
-vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: testState.toast }) }));
 vi.mock("@/lib/queryClient", () => ({
-  apiRequest: vi.fn(),
-  queryClient: { invalidateQueries: vi.fn() },
+  apiRequest: testState.apiRequest,
+  queryClient: { invalidateQueries: testState.invalidateQueries },
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.history.replaceState({}, "", "/");
+});
 
-describe("service catalog compact list", () => {
-  it("renders available services in a scannable list with request metadata", () => {
+beforeEach(() => {
+  testState.user = { id: "user-1", roles: [{ name: "end_user" }], permissions: [] };
+  testState.options = {
+    canManage: false,
+    canApprove: false,
+    categories: [{ value: "Software", label: "Software" }],
+    projects: [],
+  };
+  testState.approvals = [];
+  testState.apiRequest.mockReset();
+  testState.apiRequest.mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      request: { id: "request-1", requestNumber: "SR-12345", title: "Install approved software", approvalStatus: "pending" },
+      approval: { id: "approval-1", status: "Pending" },
+    }),
+    text: async () => "",
+  });
+});
+
+describe("service catalog", () => {
+  it("lets standard users browse and request without exposing management controls", () => {
     render(<ServiceCatalog />);
     const list = screen.getByTestId("service-catalog-list");
     expect(within(list).getByTestId("service-catalog-row-catalog-service-1").textContent).toContain("Install approved software");
     expect(list.textContent).toContain("24h target");
     expect(list.textContent).toContain("Manager approval");
+    expect(screen.getByRole("button", { name: "Request" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Catalog management" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create service" })).toBeNull();
+  });
+
+  it("shows pending approvals to managers with the appropriate queue tab", async () => {
+    testState.user = { id: "manager-1", roles: [{ name: "it_manager" }], permissions: [] };
+    testState.options = { ...testState.options, canManage: true, canApprove: true };
+    testState.approvals = [{
+      id: "approval-1",
+      ticketId: "request-1",
+      requestNumber: "SR-PENDING-1",
+      title: "Install approved software",
+      requesterName: "A. Requester",
+      catalogTitle: "Software installation",
+      approverRole: "Manager",
+      status: "Pending",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      customFieldValues: {},
+    }];
+
+    window.history.replaceState({}, "", "/service-catalog?tab=approvals");
+    render(<ServiceCatalog />);
+    expect(screen.getByRole("tab", { name: /Pending approvals/ })).toBeTruthy();
+    const approvalPanel = await screen.findByRole("tabpanel");
+    expect(approvalPanel.textContent).toContain("SR-PENDING-1");
+    expect(approvalPanel.textContent).toContain("A. Requester");
+  });
+
+  it("confirms a submission accessibly and keeps the requester on Browse services", async () => {
+    window.history.replaceState({}, "", "/service-catalog");
+    render(<ServiceCatalog />);
+    fireEvent.click(screen.getByRole("button", { name: "Request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit request" }));
+
+    const confirmation = await screen.findByRole("status");
+    expect(confirmation.textContent).toContain("Request received");
+    expect(confirmation.textContent).toContain("SR-12345");
+    expect(window.location.pathname).toBe("/service-catalog");
+
+    fireEvent.click(within(confirmation).getByRole("button", { name: "Return to services" }));
+    await waitFor(() => expect(screen.getByTestId("service-catalog-list")).toBeTruthy());
+    expect(window.location.pathname).toBe("/service-catalog");
   });
 });

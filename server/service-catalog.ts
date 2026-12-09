@@ -257,7 +257,8 @@ export function registerServiceCatalogRoutes(app: Express, requireAuth: RequestH
       .innerJoin(users, eq(users.id, serviceRequests.requesterId))
       .innerJoin(serviceCatalogItems, eq(serviceCatalogItems.id, serviceRequests.serviceCatalogItemId))
       .where(and(eq(serviceRequestsApprovals.status, "Pending"), inArray(serviceRequestsApprovals.approverRole, roles),
-        eq(serviceRequests.fulfillmentStage, "Pending Approval"), ne(serviceRequests.requesterId, user.id)))
+        eq(serviceRequests.approvalStatus, "pending"), eq(serviceRequests.fulfillmentStage, "Pending Approval"),
+        ne(serviceRequests.requesterId, user.id)))
       .orderBy(asc(serviceRequestsApprovals.createdAt));
     res.json(rows);
   }));

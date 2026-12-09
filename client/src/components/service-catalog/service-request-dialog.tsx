@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowRight, CheckCircle2, Clock3, ShieldCheck } from "lucide-react";
-import { Link } from "wouter";
+import { CheckCircle2, Clock3, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -80,7 +79,7 @@ export function ServiceRequestDialog({ item, onClose }: { item: CatalogItem | nu
 
   return <Dialog open={Boolean(item)} onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="max-h-[92dvh] max-w-xl overflow-y-auto">
-      {result ? <div className="py-3">
+      {result ? <div className="py-3" role="status" aria-live="polite">
         <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-800"><CheckCircle2 className="h-6 w-6" /></div>
         <DialogHeader><DialogTitle>Request received</DialogTitle><DialogDescription>Your request has a traceable reference and is now in the service workflow.</DialogDescription></DialogHeader>
         <div className="mt-5 rounded-xl border bg-muted/20 p-4">
@@ -89,8 +88,7 @@ export function ServiceRequestDialog({ item, onClose }: { item: CatalogItem | nu
           <p className="mt-3 flex items-center gap-2 text-sm text-muted-foreground"><ShieldCheck className="h-4 w-4" /> Approval: {result.approval?.status ?? result.request.approvalStatus ?? "Not required"}</p>
         </div>
         <div className="mt-5 flex flex-wrap gap-2">
-          <Button asChild><Link href={user?.permissions?.some(permission => ["ticket_manage", "system_admin"].includes(permission)) ? "/service-requests/tracker" : "/portal"} onClick={onClose}>Continue <ArrowRight className="ml-2 h-4 w-4" /></Link></Button>
-          <Button variant="outline" onClick={onClose}>Close</Button>
+          <Button onClick={onClose}>Return to services</Button>
         </div>
       </div> : <>
         <DialogHeader><DialogTitle>Request {item?.title}</DialogTitle><DialogDescription>{item?.description || "Complete the details below so the fulfillment team can start with what they need."}</DialogDescription></DialogHeader>
