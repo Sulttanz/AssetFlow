@@ -21,7 +21,7 @@ const IT_AGENT_PAGE_PREFIXES = [
   "/access-governance",
   ...ITAM_PAGE_PREFIXES, "/portal", "/incidents", "/service-requests", "/incidents/new",
   "/service-requests/new", "/incidents/tracker", "/service-requests/tracker",
-  "/problems", "/knowledge-base", "/service-catalog", "/incident-catalog",
+  "/problems", "/knowledge-base", "/service-catalog", "/change-catalog", "/incident-catalog",
   "/changes", "/changes/new", "/changes/tracker",
   "/reports", "/reports/tickets", "/reports/problems", "/reports/itsm-mttr", "/reports/itsm-sla",
 ];
@@ -39,11 +39,11 @@ const MANAGER_PAGE_PREFIXES = [
 
 const ASSET_MANAGER_PAGE_PREFIXES = [
   ...ITAM_PAGE_PREFIXES,
-  "/portal", "/incidents/new", "/service-requests/new", "/service-catalog", "/knowledge-base",
+  "/portal", "/incidents/new", "/service-requests/new", "/service-catalog", "/change-catalog", "/knowledge-base",
 ];
 
 const CAB_MEMBER_PAGE_PREFIXES = [
-  "/dashboard", "/portal", "/changes", "/changes/tracker", "/service-catalog",
+  "/dashboard", "/portal", "/changes", "/changes/tracker", "/service-catalog", "/change-catalog",
   "/incidents/new", "/service-requests/new", "/knowledge-base",
 ];
 
@@ -117,7 +117,7 @@ export function isPersonaPageAllowed(
     if (persona === "end_user") {
       if (path === "/my-assets") return Boolean(employeeId);
       if (path === "/changes/new") return assignedProjectIds.length > 0;
-      return ["/portal", "/service-catalog", "/incidents/new", "/service-requests/new"]
+      return ["/portal", "/service-catalog", "/change-catalog", "/incidents/new", "/service-requests/new"]
         .includes(path);
     }
     if (persona === "it_agent") {

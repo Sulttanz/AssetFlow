@@ -34,7 +34,7 @@ const emptyDraft = (): Draft => ({
   defaultRollbackPlan: "", defaultTestPlan: "", isActive: true,
 });
 
-export function ChangeCatalogSection({ canManage }: { canManage: boolean }) {
+export function ChangeCatalogSection({ canManage, standalone = false }: { canManage: boolean; standalone?: boolean }) {
   const { toast } = useToast();
   const [editing, setEditing] = useState<ChangeCatalogItem | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -104,7 +104,9 @@ export function ChangeCatalogSection({ canManage }: { canManage: boolean }) {
   return <section className="space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
       <div>
-        <h2 className="text-lg font-semibold">Changes Catalog</h2>
+        {standalone
+          ? <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Changes Catalog</h1>
+          : <h2 className="text-lg font-semibold">Changes Catalog</h2>}
         <p className="mt-1 text-sm text-muted-foreground">Choose a change template to start a request with reviewed defaults.</p>
       </div>
       {canManage && <Button onClick={openCreate}><Plus className="mr-2 h-4 w-4" />Add change item</Button>}

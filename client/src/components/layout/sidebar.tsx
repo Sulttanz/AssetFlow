@@ -101,7 +101,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
   const isItsmStaff = canAccessItsmWorkbench(user);
   const [reportsExpanded, setReportsExpanded] = useState(location.startsWith('/reports'));
   const [expandedReportCategories, setExpandedReportCategories] = useState<Record<string, boolean>>({});
-  const [catalogsExpanded, setCatalogsExpanded] = useState(location.startsWith("/service-catalog") || location.startsWith("/incident-catalog"));
+  const [catalogsExpanded, setCatalogsExpanded] = useState(location.startsWith("/service-catalog") || location.startsWith("/incident-catalog") || location.startsWith("/change-catalog"));
   const [systemSettingsExpanded, setSystemSettingsExpanded] = useState(location.startsWith("/system-settings/"));
 
   const toggleSection = (title: string) => {
@@ -244,6 +244,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
           catalogGroup: true,
           catalogChildren: [
             { name: "Service Catalog", href: "/service-catalog", icon: ShoppingCart, current: location === "/service-catalog", visible: canSeeServiceCatalog },
+            { name: "Changes Catalog", href: "/change-catalog", icon: GitMerge, current: location === "/change-catalog", visible: canSeeServiceCatalog },
             { name: "Incident Catalog", href: "/incident-catalog", icon: ShieldAlert, current: location === "/incident-catalog", visible: isSystemAdministrator(user) || personaRoles.includes("it_manager") || personaRoles.includes("it_agent") || roleNames.some(name => getStandardRoleKey(name) === "it_manager") },
           ],
         },
@@ -464,7 +465,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
   useEffect(() => {
     const activeSection = navigationSections.find(section => section.items.some((item: any) => item.current));
     if (activeSection) setExpandedSections(previous => previous[activeSection.title] ? previous : { ...previous, [activeSection.title]: true });
-    if (activeHref === "/service-catalog" || activeHref === "/incident-catalog") setCatalogsExpanded(true);
+    if (activeHref === "/service-catalog" || activeHref === "/incident-catalog" || activeHref === "/change-catalog") setCatalogsExpanded(true);
     if (activeHref?.startsWith("/system-settings")) setSystemSettingsExpanded(true);
     if (activeHref?.startsWith("/reports/") && activeHref !== "/reports/hardware-inventory") setReportsExpanded(true);
     const activeReportCategory = reportCategories.find(category => category.items.some(item => item.href === activeHref));

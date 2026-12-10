@@ -16,6 +16,7 @@ describe("persona access policy", () => {
     expect(isPersonaPageAllowed(["end_user"], [], "/my-assets")).toBe(false);
     expect(isPersonaPageAllowed(["end_user"], [], "/my-assets", "employee-1")).toBe(true);
     expect(isPersonaPageAllowed(["end_user"], [], "/service-catalog")).toBe(true);
+    expect(isPersonaPageAllowed(["end_user"], [], "/change-catalog")).toBe(true);
     expect(isPersonaPageAllowed(["end_user"], [], "/incidents/new")).toBe(true);
     expect(isPersonaPageAllowed(["end_user"], [], "/service-requests/new")).toBe(true);
     expect(isPersonaPageAllowed(["end_user"], [], "/incidents/tracker")).toBe(false);
@@ -60,8 +61,10 @@ describe("persona access policy", () => {
 
   it("allows agents to read the incident catalog while limiting catalog edits to managers", () => {
     expect(isPersonaPageAllowed(["it_manager"], [], "/incident-catalog")).toBe(true);
+    expect(isPersonaPageAllowed(["it_manager"], [], "/change-catalog")).toBe(true);
     expect(isPersonaApiAllowed(["it_manager"], [], "/incident-catalog", "GET")).toBe(true);
     expect(isPersonaPageAllowed(["it_agent"], [], "/incident-catalog")).toBe(true);
+    expect(isPersonaPageAllowed(["it_agent"], [], "/change-catalog")).toBe(true);
     expect(isPersonaApiAllowed(["it_agent"], [], "/incident-catalog", "GET")).toBe(true);
     expect(isPersonaApiAllowed(["it_agent"], [], "/incident-catalog", "POST")).toBe(false);
     expect(isPersonaPageAllowed(["end_user"], [], "/incident-catalog")).toBe(false);

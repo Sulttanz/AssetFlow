@@ -25,27 +25,6 @@ const testState = vi.hoisted(() => ({
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
   }],
-  changeCatalog: {
-    canManage: false,
-    items: [{
-      id: "change-catalog-1",
-      code: "server-os-patch-reboot",
-      title: "Server OS Patching & Reboot",
-      category: "Infrastructure",
-      changeType: "standard",
-      risk: "medium",
-      impactSummary: "A planned restart may briefly interrupt services.",
-      description: "Apply approved operating-system patches to named servers.",
-      defaultImplementationPlan: "Apply patches and verify health.",
-      defaultRollbackPlan: "Restore the previous image.",
-      defaultTestPlan: "Check service health.",
-      isBuiltIn: true,
-      isActive: true,
-      displayOrder: 20,
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    }],
-  },
   approvals: [] as any[],
   apiRequest: vi.fn(),
   invalidateQueries: vi.fn(),
@@ -59,9 +38,6 @@ vi.mock("@tanstack/react-query", () => ({
     };
     if (queryKey[0] === "/api/service-catalog/items") return {
       data: testState.items, isLoading: false, isError: false, refetch: vi.fn(),
-    };
-    if (queryKey[0] === "/api/change-catalog/items") return {
-      data: testState.changeCatalog, isLoading: false, isError: false, refetch: vi.fn(),
     };
     return { data: testState.approvals, isLoading: false, isError: false, refetch: vi.fn() };
   },
@@ -121,21 +97,6 @@ describe("service catalog", () => {
     expect(screen.queryByRole("button", { name: "Create service" })).toBeNull();
   });
 
-  it("lets users browse built-in change templates and opens the existing change request form", async () => {
-    const user = userEvent.setup();
-    render(<ServiceCatalog />);
-    await user.click(screen.getByRole("tab", { name: "Changes Catalog" }));
-
-    const card = await screen.findByTestId("change-catalog-item-server-os-patch-reboot");
-    expect(card.textContent).toContain("Standard");
-    expect(card.textContent).toContain("medium risk");
-    expect(card.textContent).toContain("A planned restart may briefly interrupt services.");
-    const requestLink = within(card).getByRole("link", { name: /Request this change/ });
-    expect(requestLink.getAttribute("href")).toBe("/changes/new?catalogItem=change-catalog-1");
-    expect(within(card).queryByRole("button", { name: "Edit item" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add change item" })).toBeNull();
-  });
-
   it("shows Browse services beside the approval queue without catalog management controls", async () => {
     const user = userEvent.setup();
     testState.user = { id: "manager-1", roles: [{ name: "it_manager" }], permissions: [] };
@@ -177,17 +138,7 @@ describe("service catalog", () => {
     testState.options = { ...testState.options, canManage: true, canApprove: true };
     window.history.replaceState({}, "", "/service-catalog");
     render(<ServiceCatalog />);
-    expect(screen.getByRole("tab", { name: "Catalog management" })).toBeTruthy();
-  });
-
-  it("shows change catalog editing controls only to authorized managers", async () => {
-    const user = userEvent.setup();
-    testState.user = { id: "manager-1", roles: [{ name: "it_manager" }], permissions: [] };
-    testState.options = { ...testState.options, canManage: true };
-    render(<ServiceCatalog />);
-    await user.click(screen.getByRole("tab", { name: "Changes Catalog" }));
-    expect(await screen.findByRole("button", { name: "Add change item" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Edit item" })).toBeTruthy();
+    expect(screen.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Browse services", "Catalog management"]);
   });
 
   it("returns users without approval rights to the service catalog instead of an empty view", async () => {

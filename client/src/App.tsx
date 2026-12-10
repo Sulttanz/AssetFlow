@@ -91,6 +91,7 @@ const SlaPolicies = lazy(() => import("@/pages/sla-policies"));
 const KnowledgeBase = lazy(() => import("@/pages/knowledge-base"));
 const Problems = lazy(() => import("@/pages/problems"));
 const ServiceCatalog = lazy(() => import("@/pages/service-catalog"));
+const ChangeCatalogPage = lazy(() => import("@/pages/change-catalog"));
 const IncidentCatalogPage = lazy(() => import("@/pages/incident-catalog"));
 const Changes = lazy(() => import("@/pages/changes"));
 const ChangeTracker = lazy(() => import("@/pages/change-tracker"));
@@ -245,6 +246,7 @@ function Router() {
                   <ProtectedRoute path="/reports/kb-articles" component={KnowledgeBaseReport} />
                   <ProtectedRoute path="/sla-policies" component={SlaPolicies} requiredModule="itsm" requiredPermission="system_admin" />
                   <ProtectedRoute path="/incident-catalog" component={IncidentCatalogPage} requiredModule="itsm" />
+                  <ProtectedRoute path="/change-catalog" component={ChangeCatalogPage} requiredModule="itsm" />
                   <ProtectedRoute path="/knowledge-base" component={KnowledgeBase} />
                   <ProtectedRoute path="/problems" component={Problems} requiredModule="itsm" requiresItsmWorkbench />
                   <ProtectedRoute path="/service-catalog" component={ServiceCatalog} requiredModule="itsm" />

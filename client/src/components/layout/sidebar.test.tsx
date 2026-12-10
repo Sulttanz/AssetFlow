@@ -77,7 +77,7 @@ describe("Enterprise sidebar navigation", () => {
     ]);
     fireEvent.click(button("Catalogs"));
     expect(Array.from(document.querySelectorAll("#catalogs-navigation a")).map(link => link.textContent))
-      .toEqual(["Service Catalog", "Incident Catalog"]);
+      .toEqual(["Service Catalog", "Changes Catalog", "Incident Catalog"]);
 
     fireEvent.click(button("Asset Management"));
     const assetGroup = button("Asset Management").parentElement!;
@@ -188,6 +188,8 @@ describe("Enterprise sidebar navigation", () => {
   it("shows Incident Catalog to managers and My Assets to linked employees", () => {
     expect(isPersonaPageAllowed(["it_manager"], [], "/incident-catalog")).toBe(true);
     expect(isPersonaPageAllowed(["end_user"], [], "/incident-catalog")).toBe(false);
+    expect(isPersonaPageAllowed(["end_user"], [], "/change-catalog")).toBe(true);
+    expect(isPersonaPageAllowed(["auditor"], [], "/change-catalog")).toBe(false);
     expect(isPersonaPageAllowed(["end_user"], [], "/my-assets")).toBe(false);
     expect(isPersonaPageAllowed(["end_user"], [], "/my-assets", "employee-linked")).toBe(true);
     expect(isPersonaPageAllowed(["end_user"], [], "/my-access")).toBe(false);
@@ -205,6 +207,15 @@ describe("Enterprise sidebar navigation", () => {
     fireEvent.click(button("My Assets"));
     expect(screen.getByRole("link", { name: "My Assigned Assets" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "My Access" })).toBeTruthy();
+  });
+
+  it("expands Catalogs and marks the dedicated Changes Catalog route active", () => {
+    path("/change-catalog");
+    render(<Sidebar />);
+    const changesLink = screen.getByRole("link", { name: "Changes Catalog" });
+    expect(changesLink.getAttribute("href")).toBe("/change-catalog");
+    expect(changesLink.getAttribute("aria-current")).toBe("page");
+    expect(button("Catalogs").getAttribute("aria-expanded")).toBe("true");
   });
 
   it("shows persona-specific sidebar workspaces and keeps unlinked End Users out of internal assets", () => {

@@ -12,11 +12,10 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { ApprovalQueue, type ApprovalRow } from "@/components/service-catalog/approval-queue";
 import { CatalogItemEditor } from "@/components/service-catalog/catalog-item-editor";
 import { ServiceRequestDialog } from "@/components/service-catalog/service-request-dialog";
-import { ChangeCatalogSection } from "@/components/service-catalog/change-catalog-section";
 import { CatalogItem, CatalogOptions, checkedResponse } from "@/components/service-catalog/types";
 import { isPersonaApiAllowed } from "@shared/personas";
 
-type TabValue = "services" | "changes" | "manage" | "approvals";
+type TabValue = "services" | "manage" | "approvals";
 
 export default function ServiceCatalog() {
   const { user } = useAuth();
@@ -38,15 +37,11 @@ export default function ServiceCatalog() {
   });
   const options = optionsQuery.data;
   const canManage = Boolean(options?.canManage);
-  const canManageChanges = canManage || Boolean(user?.permissions?.some(permission =>
-    permission === "change_manage" || permission === "system_admin",
-  ));
   const canApprove = Boolean(options?.canApprove);
   const canRequest = isPersonaApiAllowed(user?.roles?.map(role => role.name) ?? [], user?.permissions ?? [], "/service-catalog/items/item/request", "POST");
   const activeTab: TabValue = isApprovalWorkspace
     ? tab === "approvals" && canApprove ? "approvals" : "services"
-    : tab === "changes" ? "changes"
-      : tab === "manage" && canManage ? "manage" : "services";
+    : tab === "manage" && canManage ? "manage" : "services";
   const itemsQuery = useQuery<CatalogItem[]>({
     queryKey: ["/api/service-catalog/items", user?.id, Boolean(options?.canManage)],
     queryFn: async () => checkedResponse<CatalogItem[]>(await apiRequest("GET", `/api/service-catalog/items${options?.canManage ? "?includeInactive=true" : ""}`)),
@@ -111,15 +106,13 @@ export default function ServiceCatalog() {
           <div className="max-w-2xl">
             <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-[.16em] text-primary">
               {activeTab === "approvals" ? <ShieldCheck className="h-4 w-4" /> : <ShoppingBag className="h-4 w-4" />}
-              {activeTab === "approvals" ? "Request review" : activeTab === "changes" ? "Change requests" : "Employee services"}
+              {activeTab === "approvals" ? "Request review" : "Employee services"}
             </div>
-            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{activeTab === "approvals" ? "Approval Queue" : activeTab === "changes" ? "Changes Catalog" : "Service Catalog"}</h1>
+            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{activeTab === "approvals" ? "Approval Queue" : "Service Catalog"}</h1>
             <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground sm:text-base">
               {activeTab === "approvals"
                 ? "Review submitted requests and record a reason before fulfillment begins."
-                : activeTab === "changes"
-                  ? "Browse approved templates and start a change request with useful implementation and recovery defaults."
-                  : "Choose a governed service. The right questions and approval path are built into every request."}
+                : "Choose a governed service. The right questions and approval path are built into every request."}
             </p>
           </div>
           {!isApprovalWorkspace && canManage && activeTab === "manage" && <Button onClick={() => { setEditingItem(null); setEditorOpen(true); }}><Plus className="mr-2 h-4 w-4" />Create service</Button>}
@@ -129,7 +122,6 @@ export default function ServiceCatalog() {
       <Tabs value={activeTab} onValueChange={value => setTab(value as TabValue)}>
         <TabsList className="h-auto flex-wrap justify-start">
           <TabsTrigger value="services">Browse services</TabsTrigger>
-          {!isApprovalWorkspace && <TabsTrigger value="changes">Changes Catalog</TabsTrigger>}
           {isApprovalWorkspace && canApprove && <TabsTrigger value="approvals">Approval Queue</TabsTrigger>}
           {!isApprovalWorkspace && canManage && <TabsTrigger value="manage">Catalog management</TabsTrigger>}
         </TabsList>
@@ -156,9 +148,6 @@ export default function ServiceCatalog() {
               </div>)}</div>
             </section>)}
         </TabsContent>
-        {!isApprovalWorkspace && <TabsContent value="changes" className="mt-5">
-          <ChangeCatalogSection canManage={canManageChanges} />
-        </TabsContent>}
         {isApprovalWorkspace && canApprove && <TabsContent value="approvals" className="mt-5">
           <ApprovalQueue rows={approvalsQuery.data ?? []} loading={approvalsQuery.isLoading} error={approvalsQuery.isError} retry={() => void approvalsQuery.refetch()} />
         </TabsContent>}
