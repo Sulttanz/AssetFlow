@@ -8,6 +8,7 @@ APP_DB_USER="${APP_DB_USER:-}"
 APP_PORT="${BIND_PORT:-${PORT:-}}"
 ENABLE_HTTPS="${ENABLE_HTTPS:-}"
 TLS_SERVER_NAME="${TLS_SERVER_NAME:-}"
+CALLER_TLS_SERVER_NAME="$TLS_SERVER_NAME"
 UPDATE_EXISTING_ENV="${UPDATE_EXISTING_ENV:-false}"
 ALLOW_TLS_REPLACEMENT="${ALLOW_TLS_REPLACEMENT:-false}"
 ALLOW_TLS_CONFIG_UPDATE="${ALLOW_TLS_CONFIG_UPDATE:-false}"
@@ -311,8 +312,56 @@ update_assetflow_checkout() {
   fi
 }
 
+is_ipv4_address() {
+  local address="$1" octet
+  local -a octets
+  [[ "$address" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  IFS=. read -r -a octets <<< "$address"
+  for octet in "${octets[@]}"; do
+    (( 10#$octet <= 255 )) || return 1
+  done
+}
+
+is_non_loopback_ipv4() {
+  is_ipv4_address "$1" && [[ "$1" != 127.* ]]
+}
+
+detect_primary_ipv4() {
+  local candidate
+  candidate="$(ip -4 route get 1.1.1.1 2>/dev/null |
+    awk '{for (i=1; i<=NF; i++) if ($i=="src") {print $(i+1); exit}}' || true)"
+  if is_non_loopback_ipv4 "$candidate"; then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+
+  while IFS= read -r candidate; do
+    if is_non_loopback_ipv4 "$candidate"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(ip -4 -o addr show scope global up 2>/dev/null |
+    awk '{print $4}' | cut -d/ -f1)
+
+  printf '127.0.0.1\n'
+}
+
+list_server_ipv4_addresses() {
+  local primary="$1" result="$1" candidate
+  while IFS= read -r candidate; do
+    if is_non_loopback_ipv4 "$candidate" && [[ ", ${result}, " != *", ${candidate}, "* ]]; then
+      result="${result}, ${candidate}"
+    fi
+  done < <(ip -4 -o addr show scope global up 2>/dev/null |
+    awk '{print $4}' | cut -d/ -f1)
+  printf '%s\n' "$result"
+}
+
+resolve_tls_server_name() {
+  printf '%s\n' "${CALLER_TLS_SERVER_NAME:-$PRIMARY_IPV4}"
+}
+
 print_assetflow_install_summary() {
-  local server_name="${TLS_SERVER_NAME:-$PRIMARY_IPV4}"
   local https_url="Not configured (ENABLE_HTTPS=false)"
   local http_url="http://${PRIMARY_IPV4}"
   local hostname_value="${SERVER_HOSTNAME:-$(hostname -f 2>/dev/null || hostname)}"
@@ -321,7 +370,7 @@ print_assetflow_install_summary() {
     ip_addresses="${ip_addresses}, 127.0.0.1"
   fi
   if [[ "$ENABLE_HTTPS" == "true" ]]; then
-    https_url="https://${server_name}"
+    https_url="https://${PRIMARY_IPV4}"
   fi
   echo
   echo "============================================================"
@@ -333,18 +382,19 @@ print_assetflow_install_summary() {
   echo "Health:   healthy (${HEALTH_URL})"
   if [[ -n "$ADMIN_PASSWORD" ]]; then
     echo "Mode:     Fresh administrator setup"
+    echo "Admin:    Initial administrator account created."
     echo "Application Username: admin"
     echo "Application Password: ${ADMIN_PASSWORD}"
     echo "Save this password now; it is not stored in plaintext."
   else
     echo "Mode:     Existing installation / update"
+    echo "Admin:    Existing user accounts and passwords preserved."
     echo "Application Username & Password: Existing account credentials preserved; the account username remains in the application database."
     echo "Application Password: The database stores only a password hash; use the existing password kept in your approved password manager."
   fi
   echo "Service:  systemctl status assetflow"
   echo "Secrets:  ${ENV_FILE} (root:root, mode 0600)"
   echo "PostgreSQL User: ${APP_DB_USER}"
-  echo "PostgreSQL Password: ${DB_PASSWORD}"
   echo "Database: ${APP_DB_NAME}; host 127.0.0.1; port 5432"
   echo "Backup:   ${UPGRADE_BACKUP_STATUS:-not recorded}"
   if [[ "$GENERATED_DB_PASSWORD" == true ]]; then
@@ -363,7 +413,9 @@ print_assetflow_install_summary() {
   fi
   echo "Git:      ${LOCAL_CHANGES_STATUS}"
   echo "TLS:      ${TLS_INSTALL_STATUS}"
-  echo "Credentials above include secrets. Restrict access to this terminal output."
+  if [[ -n "$ADMIN_PASSWORD" ]]; then
+    echo "The generated application password above is sensitive; restrict access to this terminal output."
+  fi
   echo "Reminder: hard-refresh your browser after updating."
   echo "============================================================"
 }
@@ -629,12 +681,6 @@ if [[ "$EXISTING_INSTALLATION" == true && "$TLS_PROXY_ACTIVE" == true && "$ENABL
   echo "An enabled AssetFlow HTTPS proxy conflicts with ENABLE_HTTPS=false; resolve the TLS configuration explicitly before upgrading." >&2
   exit 1
 fi
-ENV_TLS_SERVER_NAME="$(read_env_value TLS_SERVER_NAME)"
-if [[ "$EXISTING_INSTALLATION" == true && "$UPDATE_EXISTING_ENV" != true ]]; then
-  TLS_SERVER_NAME="${ENV_TLS_SERVER_NAME:-${TLS_SERVER_NAME:-}}"
-else
-  TLS_SERVER_NAME="${TLS_SERVER_NAME:-${ENV_TLS_SERVER_NAME:-}}"
-fi
 if [[ "$ENABLE_HTTPS" == "true" ]]; then
   ENV_BIND_HOST="$(read_env_value BIND_HOST)"
   ENV_HOST="$(read_env_value HOST)"
@@ -669,19 +715,10 @@ fi
 if [[ ! "$APP_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]; then
   echo "HOST must be a valid single hostname/IP binding." >&2; exit 1
 fi
-PRIMARY_IPV4="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{ for (i=1; i<=NF; i++) if ($i == "src") { print $(i+1); exit } }' || true)"
-PRIMARY_IPV4="${PRIMARY_IPV4:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
-PRIMARY_IPV4="${PRIMARY_IPV4:-127.0.0.1}"
+PRIMARY_IPV4="$(detect_primary_ipv4)"
 SERVER_HOSTNAME="$(hostname -f 2>/dev/null || hostname)"
-ALL_IPV4_ADDRESSES="$(ip -4 -o addr show scope global 2>/dev/null |
-  awk '{ sub(/\/.*/, "", $4); if ($4 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) printf "%s%s", separator, $4; separator=", " }')"
-ALL_IPV4_ADDRESSES="${ALL_IPV4_ADDRESSES:-$PRIMARY_IPV4}"
-if [[ "$ENABLE_HTTPS" == "true" && -z "$TLS_SERVER_NAME" && -f /etc/nginx/sites-available/assetflow-https.conf ]]; then
-  if grep -q '^# AssetFlow managed HTTPS proxy$' /etc/nginx/sites-available/assetflow-https.conf; then
-    TLS_SERVER_NAME="$(awk '$1 == "server_name" { gsub(/;/, "", $2); print $2; exit }' /etc/nginx/sites-available/assetflow-https.conf)"
-  fi
-fi
-TLS_SERVER_NAME="${TLS_SERVER_NAME:-$PRIMARY_IPV4}"
+ALL_IPV4_ADDRESSES="$(list_server_ipv4_addresses "$PRIMARY_IPV4")"
+TLS_SERVER_NAME="$(resolve_tls_server_name)"
 if [[ "$ENABLE_HTTPS" == "true" && ! "$TLS_SERVER_NAME" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ ]]; then
   echo "TLS_SERVER_NAME must be a hostname or IPv4 address." >&2
   exit 1

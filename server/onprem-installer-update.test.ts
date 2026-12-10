@@ -219,6 +219,7 @@ describe("on-prem install summary", () => {
         ADMIN_PASSWORD: fresh ? "test-only-generated-password" : "",
         APP_DB_NAME: "assetflow", APP_DB_USER: "assetflow_app", ENV_FILE: "/opt/assetflow/.env",
         GENERATED_DB_PASSWORD: String(fresh), DB_PASSWORD: "test-only-existing-db-secret",
+        EXISTING_INSTALLATION: String(!fresh), UPDATE_EXISTING_ENV: "false",
         LOCAL_CHANGES_STATUS: "Local changes/uploads stashed and restored successfully.",
         TLS_INSTALL_STATUS: "Existing certificate/key reused unchanged.",
       },
@@ -229,31 +230,107 @@ describe("on-prem install summary", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("Username: admin");
     expect(result.stdout).toContain("Application Password: test-only-generated-password");
-    expect(result.stdout).toContain("PostgreSQL Password: test-only-existing-db-secret");
+    expect(result.stdout).not.toContain("test-only-existing-db-secret");
+    expect(result.stdout).not.toContain("PostgreSQL Password:");
+    expect(result.stdout).toContain("Admin:    Initial administrator account created.");
     expect(result.stdout).toContain("Server Name: assetflow-host.example.test");
     expect(result.stdout).toContain("IP Address(es): 192.0.2.10, 10.0.0.8, 127.0.0.1");
-    expect(result.stdout).toContain("HTTPS URL: https://assetflow.example.test");
+    expect(result.stdout).toContain("HTTPS URL: https://192.0.2.10");
     expect(result.stdout).toContain("HTTP URL: http://192.0.2.10");
     expect(result.stdout).toContain("Save this password now");
   });
-  it("shows preserved account and configured database credentials on updates", () => {
+  it("shows preserved account and database connection details on updates", () => {
     const result = summary(false);
     expect(result.status, result.stderr).toBe(0);
     for (const text of [
       "Existing installation / update", "Existing account credentials preserved",
+      "Admin:    Existing user accounts and passwords preserved.",
       "database stores only a password hash", "PostgreSQL User: assetflow_app",
-      "PostgreSQL Password: test-only-existing-db-secret", "health check passed",
-      "assetflow.example.test", "systemctl status assetflow", "root:root, mode 0600",
+      "health check passed",
+      "HTTPS URL: https://192.0.2.10", "systemctl status assetflow", "root:root, mode 0600",
       "host 127.0.0.1; port 5432", "stashed and restored", "certificate/key reused", "hard-refresh",
     ]) expect(result.stdout).toContain(text);
     expect(result.stdout).not.toContain("Application Password: test-only-generated-password");
+    expect(result.stdout).not.toContain("test-only-existing-db-secret");
+    expect(result.stdout).not.toContain("PostgreSQL Password:");
   });
   it("always reports the HTTP URL and clearly marks disabled HTTPS", () => {
     const result = summary(false, false);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("HTTPS URL: Not configured (ENABLE_HTTPS=false)");
     expect(result.stdout).toContain("HTTP URL: http://192.0.2.10");
-    expect(result.stdout).toContain("PostgreSQL Password: test-only-existing-db-secret");
+    expect(result.stdout).not.toContain("test-only-existing-db-secret");
+    expect(result.stdout).not.toContain("PostgreSQL Password:");
+  });
+
+  it("resolves a primary non-loopback IPv4 from the route, then global addresses, then loopback", () => {
+    const resolve = (route: string, addresses: string) => spawnSync("bash", ["-euo", "pipefail", "-c", `
+      ${helpers}
+      ip() {
+        case "$*" in
+          "-4 route get 1.1.1.1") printf '%s\\n' "$TEST_ROUTE" ;;
+          "-4 -o addr show scope global up") printf '%s\\n' "$TEST_ADDRESSES" ;;
+        esac
+      }
+      detect_primary_ipv4
+    `], {
+      encoding: "utf8",
+      env: { ...env, TEST_ROUTE: route, TEST_ADDRESSES: addresses },
+    });
+    expect(resolve("1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.10 uid 0", "")
+      .stdout.trim()).toBe("192.0.2.10");
+    expect(resolve("1.1.1.1 via 192.0.2.1 dev eth0 src 300.2.3.4 uid 0",
+      "2: eth0 inet 10.0.0.8/24 scope global eth0").stdout.trim()).toBe("10.0.0.8");
+    expect(resolve("1.1.1.1 dev lo src 127.0.0.1 uid 0",
+      "1: lo inet 127.0.0.1/8 scope global lo").stdout.trim()).toBe("127.0.0.1");
+  });
+
+  it("lists the primary address first and excludes invalid and loopback interface entries", () => {
+    const result = spawnSync("bash", ["-euo", "pipefail", "-c", `
+      ${helpers}
+      ip() {
+        [[ "$*" == "-4 -o addr show scope global up" ]] || return 1
+        printf '%s\\n' "$TEST_ADDRESSES"
+      }
+      list_server_ipv4_addresses "192.0.2.10"
+    `], {
+      encoding: "utf8",
+      env: {
+        ...env,
+        TEST_ADDRESSES: [
+          "2: eth0 inet 10.0.0.8/24 scope global eth0",
+          "3: eth1 inet 192.0.2.10/24 scope global eth1",
+          "4: lo inet 127.0.0.1/8 scope global lo",
+          "5: fake inet 300.0.0.1/24 scope global fake",
+        ].join("\n"),
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("192.0.2.10, 10.0.0.8");
+  });
+
+  it("uses a caller TLS name only when supplied; otherwise it uses the detected server IP", () => {
+    const installerSource = readFileSync("scripts/onprem-install.sh", "utf8");
+    expect(installerSource).toContain('PRIMARY_IPV4="$(detect_primary_ipv4)"');
+    expect(installerSource).toContain('TLS_SERVER_NAME="$(resolve_tls_server_name)"');
+    const resolve = (callerName: string) => spawnSync("bash", ["-euo", "pipefail", "-c", `
+      ${helpers}
+      resolve_tls_server_name
+    `], {
+      encoding: "utf8",
+      env: { ...env, CALLER_TLS_SERVER_NAME: callerName, PRIMARY_IPV4: "192.0.2.10" },
+    });
+    expect(resolve("").stdout.trim()).toBe("192.0.2.10");
+    expect(resolve("assetflow.example.test").stdout.trim()).toBe("assetflow.example.test");
+  });
+
+  it("prints the completion summary after installer work as its final command", () => {
+    const source = readFileSync("scripts/onprem-install.sh", "utf8");
+    const summaryCall = source.lastIndexOf("print_assetflow_install_summary");
+    expect(source.slice(summaryCall).trim()).toBe("print_assetflow_install_summary");
+    expect(summaryCall).toBeGreaterThan(source.lastIndexOf("systemctl start assetflow.service"));
+    expect(summaryCall).toBeGreaterThan(source.lastIndexOf('"$HEALTH_URL" >/dev/null; then'));
+    expect(summaryCall).toBeGreaterThan(source.lastIndexOf('"http://127.0.0.1:${APP_PORT}/api/system/seed-data"'));
   });
 });
 
