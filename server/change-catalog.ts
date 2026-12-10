@@ -16,7 +16,9 @@ const changeCatalogInput = z.object({
   title: z.string().trim().min(2).max(200),
   category: z.string().trim().min(1).max(100),
   changeType: z.enum(["standard", "normal", "emergency"]),
+  priority: z.enum(["low", "medium", "high", "critical"]).optional(),
   risk: z.enum(["low", "medium", "high", "critical"]),
+  allowClassificationOverride: z.boolean().optional(),
   impactSummary: z.string().trim().min(1).max(1000),
   description: z.string().trim().min(1).max(4000),
   defaultImplementationPlan: z.string().max(10000).nullable().optional(),
@@ -110,6 +112,8 @@ export function registerChangeCatalogRoutes(
     const [item] = await db.insert(changeCatalogItems).values({
       code: `custom-${slug}-${randomUUID().slice(0, 8)}`,
       ...input,
+      priority: input.priority ?? "medium",
+      allowClassificationOverride: input.allowClassificationOverride ?? false,
       isBuiltIn: false,
       isActive: input.isActive ?? true,
       displayOrder: input.displayOrder ?? 1000,
@@ -126,6 +130,8 @@ export function registerChangeCatalogRoutes(
     if (!previous) throw new ChangeCatalogError(404, "Change catalog item not found");
     const [item] = await db.update(changeCatalogItems).set({
       ...input,
+      priority: input.priority ?? previous.priority,
+      allowClassificationOverride: input.allowClassificationOverride ?? previous.allowClassificationOverride,
       isActive: input.isActive ?? previous.isActive,
       displayOrder: input.displayOrder ?? previous.displayOrder,
       updatedAt: new Date(),

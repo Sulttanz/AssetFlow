@@ -49,18 +49,24 @@ describe("new change blackout warnings", () => {
               id: "change-template-1",
               title: "Server OS Patching & Reboot",
               category: "Infrastructure",
+              priority: "high",
+              allowClassificationOverride: false,
               isActive: true,
             },
             {
               id: "change-custom-1",
               title: "Custom network maintenance",
               category: "Network",
+              priority: "low",
+              allowClassificationOverride: true,
               isActive: true,
             },
             {
               id: "change-other",
               title: "Other",
               category: "General",
+              priority: "medium",
+              allowClassificationOverride: true,
               isActive: true,
             },
           ],
@@ -73,7 +79,9 @@ describe("new change blackout warnings", () => {
           title: "Server OS Patching & Reboot",
           description: "Apply approved operating-system patches.",
           changeType: "standard",
+          priority: "high",
           risk: "medium",
+          allowClassificationOverride: false,
           impactSummary: "A planned restart may interrupt services.",
           defaultImplementationPlan: "Apply patches, then verify health.",
           defaultRollbackPlan: "Restore the prior image.",
@@ -88,7 +96,9 @@ describe("new change blackout warnings", () => {
           title: "Other",
           description: "Use this item for an unlisted change.",
           changeType: "normal",
+          priority: "medium",
           risk: "medium",
+          allowClassificationOverride: true,
           impactSummary: "Assess and describe the expected impact.",
           defaultImplementationPlan: null,
           defaultRollbackPlan: null,
@@ -103,7 +113,9 @@ describe("new change blackout warnings", () => {
           title: "Custom network maintenance",
           description: "Update the distribution switch configuration.",
           changeType: "normal",
+          priority: "low",
           risk: "high",
+          allowClassificationOverride: true,
           impactSummary: "Network users may briefly lose connectivity.",
           defaultImplementationPlan: "Apply the approved switch configuration.",
           defaultRollbackPlan: "Restore the saved configuration.",
@@ -141,6 +153,9 @@ describe("new change blackout warnings", () => {
 
   it("updates blackout warnings as managers change either scheduled date", async () => {
     render(<QueryClientProvider client={queryClient}><NewChangePage /></QueryClientProvider>);
+    expect((screen.getByLabelText("Change type") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Priority") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Risk") as HTMLSelectElement).disabled).toBe(true);
     const [startField, endField] = screen.getAllByPlaceholderText("DD-MM-YYYY");
 
     fireEvent.change(startField, { target: { value: "13-11-2026" } });
@@ -278,7 +293,11 @@ describe("new change blackout warnings", () => {
     expect(await screen.findByText("Server OS Patching & Reboot")).toBeTruthy();
     expect((screen.getByLabelText("Change title") as HTMLInputElement).value).toBe("Server OS Patching & Reboot");
     expect((screen.getByLabelText("Change type") as HTMLSelectElement).value).toBe("standard");
+    expect((screen.getByLabelText("Change type") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Priority") as HTMLSelectElement).value).toBe("high");
+    expect((screen.getByLabelText("Priority") as HTMLSelectElement).disabled).toBe(true);
     expect((screen.getByLabelText("Risk") as HTMLSelectElement).value).toBe("medium");
+    expect((screen.getByLabelText("Risk") as HTMLSelectElement).disabled).toBe(true);
     expect((screen.getByLabelText(/Impact analysis/) as HTMLTextAreaElement).value).toBe("A planned restart may interrupt services.");
     expect((screen.getByLabelText(/Implementation plan/) as HTMLTextAreaElement).value).toBe("Apply patches, then verify health.");
 
@@ -308,7 +327,11 @@ describe("new change blackout warnings", () => {
     await waitFor(() => expect((screen.getByLabelText("Change title") as HTMLInputElement).value).toBe("Custom network maintenance"));
     expect((screen.getByLabelText(/Description/) as HTMLTextAreaElement).value).toBe("Update the distribution switch configuration.");
     expect((screen.getByLabelText("Change type") as HTMLSelectElement).value).toBe("normal");
+    expect((screen.getByLabelText("Change type") as HTMLSelectElement).disabled).toBe(false);
+    expect((screen.getByLabelText("Priority") as HTMLSelectElement).value).toBe("low");
+    expect((screen.getByLabelText("Priority") as HTMLSelectElement).disabled).toBe(false);
     expect((screen.getByLabelText("Risk") as HTMLSelectElement).value).toBe("high");
+    expect((screen.getByLabelText("Risk") as HTMLSelectElement).disabled).toBe(false);
     expect((screen.getByLabelText(/Impact analysis/) as HTMLTextAreaElement).value).toBe("Network users may briefly lose connectivity.");
     expect((screen.getByLabelText(/Implementation plan/) as HTMLTextAreaElement).value).toBe("Apply the approved switch configuration.");
     expect((screen.getByLabelText(/Rollback plan/) as HTMLTextAreaElement).value).toBe("Restore the saved configuration.");
@@ -316,8 +339,8 @@ describe("new change blackout warnings", () => {
 
     fireEvent.change(screen.getByLabelText("Change title"), { target: { value: "Edited proposal title" } });
     fireEvent.change(screen.getByLabelText("Change type"), { target: { value: "emergency" } });
+    fireEvent.change(screen.getByLabelText("Priority"), { target: { value: "critical" } });
     fireEvent.change(screen.getByLabelText("Risk"), { target: { value: "critical" } });
-    expect((screen.getByLabelText("Priority") as HTMLSelectElement).value).toBe("medium");
     fireEvent.change(screen.getByLabelText("Scheduled start"), { target: { value: "01-02-2028" } });
     fireEvent.change(screen.getByLabelText("Scheduled end"), { target: { value: "01-02-2028" } });
     fireEvent.click(screen.getByRole("button", { name: "Create change draft" }));
@@ -326,6 +349,7 @@ describe("new change blackout warnings", () => {
     expect(submittedChange?.title).toBe("Edited proposal title");
     expect(submittedChange?.changeCatalogItemId).toBe("change-custom-1");
     expect(submittedChange?.type).toBe("emergency");
+    expect(submittedChange?.priority).toBe("critical");
     expect(submittedChange?.risk).toBe("critical");
   });
 
@@ -382,7 +406,10 @@ describe("new change blackout warnings", () => {
 
     await waitFor(() => expect((screen.getByLabelText("Change title") as HTMLInputElement).value).toBe("Other"));
     expect((screen.getByLabelText("Change type") as HTMLSelectElement).value).toBe("normal");
+    expect((screen.getByLabelText("Change type") as HTMLSelectElement).disabled).toBe(false);
+    expect((screen.getByLabelText("Priority") as HTMLSelectElement).disabled).toBe(false);
     expect((screen.getByLabelText("Risk") as HTMLSelectElement).value).toBe("medium");
+    expect((screen.getByLabelText("Risk") as HTMLSelectElement).disabled).toBe(false);
     expect(screen.getByText("Target Services & Assets")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Change title"), { target: { value: "Replace a legacy reporting tool" } });
     fireEvent.change(screen.getByLabelText(/Description/), { target: { value: "Replace the unsupported reporting tool." } });

@@ -286,6 +286,10 @@ export function assertAdditiveMigration(sql: string, name: string): void {
       /^ALTER\s+TABLE\s+network_devices\s+DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+network_devices_(?:device_)?type_check$/i.test(statement)
     ) continue;
     if (
+      name === "20270123_change_catalog_classification_controls.sql" &&
+      /^UPDATE\s+change_catalog_items\s+SET\s+allow_classification_override\s*=\s*true\s+WHERE\s+code\s*=\s*'other'\s+AND\s+is_built_in\s*=\s*true$/i.test(statement)
+    ) continue;
+    if (
       /^ALTER TABLE employees ALTER COLUMN email DROP NOT NULL$/i.test(statement) ||
       /^UPDATE employees SET email = NULL WHERE email IS NOT NULL AND email ~ '\^\[\[:space:\]\]\*\$'$/i.test(statement)
     ) continue;

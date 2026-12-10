@@ -14565,12 +14565,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (typeof body.changeCatalogItemId !== "string" || body.changeCatalogItemId.length > 200) {
           return res.status(400).json({ message: "Invalid change catalog item" });
         }
-        const [catalogItem] = await db.select({ id: changeCatalogItems.id })
+        const [catalogItem] = await db.select({
+          id: changeCatalogItems.id,
+          changeType: changeCatalogItems.changeType,
+          priority: changeCatalogItems.priority,
+          risk: changeCatalogItems.risk,
+          allowClassificationOverride: changeCatalogItems.allowClassificationOverride,
+        })
           .from(changeCatalogItems).where(and(
             eq(changeCatalogItems.id, body.changeCatalogItemId),
             eq(changeCatalogItems.isActive, true),
           )).limit(1);
         if (!catalogItem) return res.status(400).json({ message: "Choose an active change catalog item" });
+        if (!catalogItem.allowClassificationOverride) {
+          body.type = catalogItem.changeType;
+          body.priority = catalogItem.priority;
+          body.risk = catalogItem.risk;
+        }
       }
       const [permissions, assignedProjects, assignedRoles] = await Promise.all([
         storage.getUserPermissions(user.id),

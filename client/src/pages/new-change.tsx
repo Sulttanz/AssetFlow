@@ -69,7 +69,12 @@ export default function NewChangePage() {
   });
   const prefilledCatalogItemId = useRef("");
   const typeEdited = useRef(false);
+  const priorityEdited = useRef(false);
   const riskEdited = useRef(false);
+  const selectedCatalogItem = catalogItem.data?.id === catalogItemId && catalogItem.data.isActive
+    ? catalogItem.data
+    : undefined;
+  const classificationLocked = !selectedCatalogItem?.allowClassificationOverride;
   useEffect(() => {
     const item = catalogItem.data;
     if (!catalogItemId) {
@@ -80,11 +85,14 @@ export default function NewChangePage() {
     prefilledCatalogItemId.current = item.id;
     setTitle(item.title);
     setDescription(item.description);
-    if (!typeEdited.current && ["standard", "normal", "emergency"].includes(item.changeType)) {
-      setType(item.changeType as ChangeType);
+    if (!typeEdited.current || !item.allowClassificationOverride) {
+      if (["standard", "normal", "emergency"].includes(item.changeType)) setType(item.changeType as ChangeType);
     }
-    if (!riskEdited.current && ["low", "medium", "high", "critical"].includes(item.risk)) {
-      setRisk(item.risk as Rating);
+    if (!priorityEdited.current || !item.allowClassificationOverride) {
+      if (["low", "medium", "high", "critical"].includes(item.priority)) setPriority(item.priority as Rating);
+    }
+    if (!riskEdited.current || !item.allowClassificationOverride) {
+      if (["low", "medium", "high", "critical"].includes(item.risk)) setRisk(item.risk as Rating);
     }
     setImpact(item.impactSummary);
     setImplementationPlan(item.defaultImplementationPlan ?? "");
@@ -157,12 +165,13 @@ export default function NewChangePage() {
       return;
     }
     setValidationError("");
+    const lockedCatalogItem = selectedCatalogItem?.allowClassificationOverride === false ? selectedCatalogItem : undefined;
     createChange.mutate({
       title: cleanTitle,
       description: cleanDescription,
-      type,
-      priority,
-      risk,
+      type: lockedCatalogItem ? lockedCatalogItem.changeType as ChangeType : type,
+      priority: lockedCatalogItem ? lockedCatalogItem.priority as Rating : priority,
+      risk: lockedCatalogItem ? lockedCatalogItem.risk as Rating : risk,
       impact: cleanImpact,
       implementationPlan: cleanImplementation,
       rollbackPlan: cleanRollback,
@@ -227,10 +236,13 @@ export default function NewChangePage() {
                 <Textarea required rows={4} maxLength={8000} value={impact} onChange={event => setImpact(event.target.value)} placeholder="Who or what may be affected, and for how long?" className={textAreaClass} />
               </Field>
               <div className="grid gap-4 sm:grid-cols-3">
-                <Field label="Change type"><select className={selectClass} value={type} onChange={event => { typeEdited.current = true; setType(event.target.value as ChangeType); }}><option value="standard">Standard</option><option value="normal">Normal</option><option value="emergency">Emergency</option></select></Field>
-                <Field label="Priority"><select className={selectClass} value={priority} onChange={event => setPriority(event.target.value as Rating)}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></Field>
-                <Field label="Risk"><select className={selectClass} value={risk} onChange={event => { riskEdited.current = true; setRisk(event.target.value as Rating); }}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></Field>
+                <Field label="Change type"><select disabled={classificationLocked} className={selectClass} value={type} onChange={event => { typeEdited.current = true; setType(event.target.value as ChangeType); }}><option value="standard">Standard</option><option value="normal">Normal</option><option value="emergency">Emergency</option></select></Field>
+                <Field label="Priority"><select disabled={classificationLocked} className={selectClass} value={priority} onChange={event => { priorityEdited.current = true; setPriority(event.target.value as Rating); }}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></Field>
+                <Field label="Risk"><select disabled={classificationLocked} className={selectClass} value={risk} onChange={event => { riskEdited.current = true; setRisk(event.target.value as Rating); }}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></Field>
               </div>
+              {selectedCatalogItem?.allowClassificationOverride
+                ? <p className="-mt-2 text-xs text-[#788d8e]">This catalog item allows you to edit classification.</p>
+                : <p className="-mt-2 text-xs text-[#788d8e]">{catalogItemId ? "Change type, priority, and risk are set by the selected catalog item." : "Select a catalog item to set and enable classification."}</p>}
             </CardContent>
           </Card>
 

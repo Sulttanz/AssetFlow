@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import express from "express";
 import type { Server } from "node:http";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { changeBlackouts, changes, systemNotifications } from "@shared/schema";
+import { changeBlackouts, changeCatalogItems, changes, systemNotifications } from "@shared/schema";
 
 const state = vi.hoisted(() => ({
   permissions: new Map<string, string[]>(),
@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   blackouts: [] as Record<string, any>[],
   managerRecipients: [] as string[],
   notifications: [] as Record<string, unknown>[],
+  catalogItems: [] as Record<string, unknown>[],
   selectReads: [] as { table: unknown; sql?: string; params?: unknown[] }[],
   db: {
     select: vi.fn(),
@@ -111,6 +112,7 @@ describe("change calendar routes", () => {
     state.permissions = new Map([["manager", ["change_manage"]], ["member", []]]);
     state.managerRecipients = ["manager"];
     state.notifications = [];
+    state.catalogItems = [];
     state.storage.getUserPermissions.mockImplementation(async (id: string) => state.permissions.get(id) ?? []);
     state.storage.getUserRoles.mockResolvedValue([]);
     state.storage.getChange.mockResolvedValue(undefined);
@@ -156,6 +158,8 @@ describe("change calendar routes", () => {
               ? state.blackouts
               : source === systemNotifications
                 ? state.notifications
+              : source === changeCatalogItems
+                ? state.catalogItems
                 : [];
           return query;
         },
@@ -167,6 +171,9 @@ describe("change calendar routes", () => {
           }
           if (table === changes && compiled.params.includes("approved") && compiled.params.includes("in_progress") && !compiled.params.includes("submitted")) {
             rows = rows.filter(row => row.status === "approved" || row.status === "in_progress");
+          }
+          if (table === changeCatalogItems) {
+            rows = rows.filter(row => row.isActive === true && compiled.params.includes(row.id));
           }
           if (table === systemNotifications) {
             const types = ["service_contract", "incident_sla", "account_security", "change_blackout"];
@@ -180,6 +187,7 @@ describe("change calendar routes", () => {
           }
           return query;
         },
+        innerJoin() { return query; },
         orderBy() { return query; },
         limit() { return query; },
         then(resolve: (value: Record<string, unknown>[]) => unknown, reject?: (reason: unknown) => unknown) {
@@ -315,6 +323,76 @@ describe("change calendar routes", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ blackoutConflicts: [] });
+  });
+
+  it("enforces locked catalog classifications when creating a change", async () => {
+    state.catalogItems = [{
+      id: "catalog-standard",
+      isActive: true,
+      changeType: "standard",
+      priority: "high",
+      risk: "medium",
+      allowClassificationOverride: false,
+    }];
+
+    const response = await request("POST", "/api/changes", {
+      title: "Catalog-governed maintenance",
+      description: "Apply reviewed maintenance.",
+      impact: "Brief service interruption.",
+      implementationPlan: "Apply the update.",
+      rollbackPlan: "Restore the previous release.",
+      testPlan: "Verify service health.",
+      type: "emergency",
+      priority: "critical",
+      risk: "critical",
+      changeCatalogItemId: "catalog-standard",
+    });
+
+    expect(response.status).toBe(201);
+    expect(state.storage.createChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "standard",
+        priority: "high",
+        risk: "medium",
+        changeCatalogItemId: "catalog-standard",
+      }),
+      expect.any(Object),
+    );
+  });
+
+  it("accepts manual classifications for catalog items with overrides enabled", async () => {
+    state.catalogItems = [{
+      id: "catalog-other",
+      isActive: true,
+      changeType: "normal",
+      priority: "medium",
+      risk: "medium",
+      allowClassificationOverride: true,
+    }];
+
+    const response = await request("POST", "/api/changes", {
+      title: "Unlisted change",
+      description: "Describe the custom change.",
+      impact: "Impact provided by requester.",
+      implementationPlan: "Apply the custom change.",
+      rollbackPlan: "Restore the prior configuration.",
+      testPlan: "Validate the outcome.",
+      type: "emergency",
+      priority: "critical",
+      risk: "high",
+      changeCatalogItemId: "catalog-other",
+    });
+
+    expect(response.status).toBe(201);
+    expect(state.storage.createChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "emergency",
+        priority: "critical",
+        risk: "high",
+        changeCatalogItemId: "catalog-other",
+      }),
+      expect.any(Object),
+    );
   });
 
   it("requires managers to acknowledge current blackout conflicts when creating a change", async () => {

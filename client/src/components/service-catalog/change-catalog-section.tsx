@@ -19,7 +19,9 @@ type Draft = {
   title: string;
   category: string;
   changeType: ChangeCatalogItem["changeType"];
+  priority: ChangeCatalogItem["priority"];
   risk: ChangeCatalogItem["risk"];
+  allowClassificationOverride: boolean;
   impactSummary: string;
   description: string;
   defaultImplementationPlan: string;
@@ -29,7 +31,8 @@ type Draft = {
 };
 
 const emptyDraft = (): Draft => ({
-  title: "", category: "Infrastructure", changeType: "normal", risk: "medium",
+  title: "", category: "Infrastructure", changeType: "normal", priority: "medium", risk: "medium",
+  allowClassificationOverride: false,
   impactSummary: "", description: "", defaultImplementationPlan: "",
   defaultRollbackPlan: "", defaultTestPlan: "", isActive: true,
 });
@@ -79,7 +82,9 @@ export function ChangeCatalogSection({ canManage, standalone = false }: { canMan
       title: editing.title,
       category: editing.category,
       changeType: editing.changeType,
+      priority: editing.priority,
       risk: editing.risk,
+      allowClassificationOverride: editing.allowClassificationOverride,
       impactSummary: editing.impactSummary,
       description: editing.description,
       defaultImplementationPlan: editing.defaultImplementationPlan ?? "",
@@ -124,7 +129,9 @@ export function ChangeCatalogSection({ canManage, standalone = false }: { canMan
                 <div className="min-w-0"><p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{item.category}</p><h3 className="mt-1 text-base font-semibold">{item.title}</h3></div>
                 <div className="flex flex-wrap gap-1.5">
                   <Badge variant="outline">{CHANGE_TYPE_LABELS[item.changeType as keyof typeof CHANGE_TYPE_LABELS] ?? item.changeType}</Badge>
+                  <Badge variant="outline">{item.priority} priority</Badge>
                   <Badge variant={item.risk === "high" || item.risk === "critical" ? "destructive" : "secondary"}>{item.risk} risk</Badge>
+                  <Badge variant={item.allowClassificationOverride ? "secondary" : "outline"}>{item.allowClassificationOverride ? "Requester editable" : "Classification locked"}</Badge>
                   {!item.isActive && <Badge variant="outline">Inactive</Badge>}
                 </div>
               </div>
@@ -152,7 +159,12 @@ export function ChangeCatalogSection({ canManage, standalone = false }: { canMan
           <label className="grid gap-1.5 text-sm font-medium">Title<Input required maxLength={200} value={draft.title} onChange={event => field("title", event.target.value)} /></label>
           <label className="grid gap-1.5 text-sm font-medium">Category<Input required maxLength={100} value={draft.category} onChange={event => field("category", event.target.value)} /></label>
           <label className="grid gap-1.5 text-sm font-medium">Change type<select className="h-10 rounded-md border bg-background px-3" value={draft.changeType} onChange={event => field("changeType", event.target.value as Draft["changeType"])}><option value="standard">Standard</option><option value="normal">Normal</option><option value="emergency">Emergency</option></select></label>
+          <label className="grid gap-1.5 text-sm font-medium">Priority<select className="h-10 rounded-md border bg-background px-3" value={draft.priority} onChange={event => field("priority", event.target.value as Draft["priority"])}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></label>
           <label className="grid gap-1.5 text-sm font-medium">Risk<select className="h-10 rounded-md border bg-background px-3" value={draft.risk} onChange={event => field("risk", event.target.value as Draft["risk"])}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></label>
+          <label className="flex items-start gap-2 text-sm font-medium sm:col-span-2">
+            <input type="checkbox" checked={draft.allowClassificationOverride} onChange={event => field("allowClassificationOverride", event.target.checked)} />
+            <span>Allow requester to edit Change type, Priority, and Risk</span>
+          </label>
           <label className="grid gap-1.5 text-sm font-medium sm:col-span-2">Risk / impact summary<Input required maxLength={1000} value={draft.impactSummary} onChange={event => field("impactSummary", event.target.value)} /></label>
           <label className="grid gap-1.5 text-sm font-medium sm:col-span-2">Description<Textarea required rows={3} maxLength={4000} value={draft.description} onChange={event => field("description", event.target.value)} /></label>
           <label className="grid gap-1.5 text-sm font-medium sm:col-span-2">Default implementation plan<Textarea rows={3} maxLength={10000} value={draft.defaultImplementationPlan} onChange={event => field("defaultImplementationPlan", event.target.value)} /></label>

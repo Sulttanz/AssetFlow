@@ -117,7 +117,10 @@ describe("built-in change catalog seed", () => {
       title: "Other",
       isBuiltIn: true,
       isActive: true,
+      allowClassificationOverride: true,
     }));
+    expect(DEFAULT_CHANGE_CATALOG.filter(item => item.code !== "other").every(item => !item.allowClassificationOverride)).toBe(true);
+    expect(DEFAULT_CHANGE_CATALOG.every(item => ["low", "medium", "high", "critical"].includes(item.priority))).toBe(true);
     expect(new Set(DEFAULT_CHANGE_CATALOG.map(item => item.changeType))).toEqual(
       new Set(["standard", "normal", "emergency"]),
     );
@@ -150,11 +153,17 @@ describe("built-in change catalog seed", () => {
     expect(() => assertAdditiveMigration(migration, "20270122_change_catalog.sql")).not.toThrow();
     expect(migration).toContain("ADD COLUMN IF NOT EXISTS change_catalog_item_id");
     expect(migration).toContain("ON DELETE SET NULL");
+
+    const classificationMigration = await readFile("migrations/onprem/20270123_change_catalog_classification_controls.sql", "utf8");
+    expect(() => assertAdditiveMigration(classificationMigration, "20270123_change_catalog_classification_controls.sql")).not.toThrow();
+    expect(classificationMigration).toContain("ADD COLUMN IF NOT EXISTS priority");
+    expect(classificationMigration).toContain("ADD COLUMN IF NOT EXISTS allow_classification_override");
+    expect(classificationMigration).toMatch(/WHERE code = 'other' AND is_built_in = true/i);
   });
 });
 
 describe("change catalog access and management routes", () => {
-  const active = { id: "item-active", code: "active", title: "Active item", isActive: true, isBuiltIn: true };
+  const active = { id: "item-active", code: "active", title: "Active item", isActive: true, isBuiltIn: true, priority: "high", allowClassificationOverride: true };
   const inactive = { id: "item-inactive", code: "inactive", title: "Inactive item", isActive: false, isBuiltIn: true };
 
   it("allows authenticated requesters to browse active templates but not manage them", async () => {
@@ -182,6 +191,8 @@ describe("change catalog access and management routes", () => {
     expect(state.inserts[0].table).toBe("change_catalog_items");
     expect(state.inserts[0].values.code).toMatch(/^custom-custom-maintenance-/);
     expect(state.inserts[0].values.isBuiltIn).toBe(false);
+    expect(state.inserts[0].values.priority).toBe("medium");
+    expect(state.inserts[0].values.allowClassificationOverride).toBe(false);
     expect(state.inserts[1].table).toBe("audit_logs");
 
     state.selectRows.push([{ ...active, title: "Original built-in" }]);
@@ -192,6 +203,8 @@ describe("change catalog access and management routes", () => {
     expect(updated.status).toBe(200);
     expect(state.updates[0].values).not.toHaveProperty("code");
     expect(state.updates[0].values).not.toHaveProperty("isBuiltIn");
+    expect(state.updates[0].values.priority).toBe("high");
+    expect(state.updates[0].values.allowClassificationOverride).toBe(true);
     expect(state.inserts.at(-1).table).toBe("audit_logs");
   });
 
