@@ -20,6 +20,7 @@ import { useAuth, useHasPermission } from "@/hooks/use-auth";
 import type { ChangeCatalogItem } from "@shared/schema";
 
 type ChangeOptions = { projects: { id: string; name: string }[] };
+type ChangeCatalogResult = { items: ChangeCatalogItem[]; canManage: boolean };
 type ChangeType = "standard" | "normal" | "emergency";
 type Rating = "low" | "medium" | "high" | "critical";
 
@@ -56,7 +57,11 @@ export default function NewChangePage() {
   const [validationError, setValidationError] = useState("");
   const [saveBlackoutConflicts, setSaveBlackoutConflicts] = useState<ChangeBlackoutConflict[]>([]);
   const [blackoutAcknowledged, setBlackoutAcknowledged] = useState(false);
-  const catalogItemId = new URLSearchParams(window.location.search).get("catalogItem") ?? "";
+  const [catalogItemId, setCatalogItemId] = useState(() => new URLSearchParams(window.location.search).get("catalogItem") ?? "");
+  const catalogItems = useQuery<ChangeCatalogResult>({
+    queryKey: ["/api/change-catalog/items"],
+    queryFn: getQueryFn({ on401: "throw" }),
+  });
   const catalogItem = useQuery<ChangeCatalogItem>({
     queryKey: [`/api/change-catalog/items/${encodeURIComponent(catalogItemId)}`],
     queryFn: getQueryFn({ on401: "throw" }),
@@ -65,7 +70,11 @@ export default function NewChangePage() {
   const prefilledCatalogItemId = useRef("");
   useEffect(() => {
     const item = catalogItem.data;
-    if (!item?.isActive || prefilledCatalogItemId.current === item.id) return;
+    if (!catalogItemId) {
+      prefilledCatalogItemId.current = "";
+      return;
+    }
+    if (!item?.isActive || item.id !== catalogItemId || prefilledCatalogItemId.current === item.id) return;
     prefilledCatalogItemId.current = item.id;
     setTitle(item.title);
     setDescription(item.description);
@@ -75,7 +84,7 @@ export default function NewChangePage() {
     setImplementationPlan(item.defaultImplementationPlan ?? "");
     setRollbackPlan(item.defaultRollbackPlan ?? "");
     setTestPlan(item.defaultTestPlan ?? "");
-  }, [catalogItem.data]);
+  }, [catalogItem.data, catalogItemId]);
   const options = useQuery<ChangeOptions>({
     queryKey: [isEndUser ? "/api/portal/incidents/options" : "/api/incidents/options"],
     queryFn: getQueryFn({ on401: "throw" }),
@@ -177,7 +186,7 @@ export default function NewChangePage() {
       {catalogItem.data && <div className="mb-5 rounded-xl border border-[#d8e5df] bg-[#edf4ef] px-4 py-3 text-sm">
         Starting from <span className="font-semibold">{catalogItem.data.title}</span>. Review and update the suggested details before submitting.
       </div>}
-      {catalogItemId && (catalogItem.isError || catalogItem.data?.isActive === false) && <p role="alert" className="mb-5 text-sm text-destructive">The selected change catalog item is unavailable. Return to the catalog and choose an active item.</p>}
+      {catalogItemId && (catalogItem.isError || catalogItem.data?.isActive === false) && <p role="alert" className="mb-5 text-sm text-destructive">The selected change catalog item is unavailable. Choose an active item or clear the selection.</p>}
 
       <form onSubmit={submit} className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_310px]">
         <div className="grid gap-5">
@@ -187,6 +196,21 @@ export default function NewChangePage() {
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#e8f2ed] text-[#39736d]"><ClipboardList className="h-5 w-5" /></span>
                 <div><h2 className="font-semibold tracking-[-.02em]">Proposal overview</h2><p className="mt-1 text-sm text-[#768987]">State what will change, why it is needed, and what could be affected.</p></div>
               </div>
+              <Field label="Change catalog item" hint="Select a reviewed template to fill suggested proposal details. You can edit them afterward.">
+                <SearchableSelect
+                  aria-label="Change catalog item"
+                  className={selectClass}
+                  value={catalogItemId}
+                  disabled={catalogItems.isLoading || catalogItems.isError}
+                  onChange={event => setCatalogItemId(event.target.value)}
+                >
+                  <option value="">No catalog item</option>
+                  {(catalogItems.data?.items ?? []).filter(item => item.isActive).map(item =>
+                    <option key={item.id} value={item.id}>{item.title} · {item.category}</option>,
+                  )}
+                </SearchableSelect>
+                {catalogItems.isError && <span role="alert" className="text-xs font-normal text-[#9b604a]">Change catalog items could not load. <button type="button" className="font-semibold underline" onClick={() => void catalogItems.refetch()}>Retry</button></span>}
+              </Field>
               <Field label="Change title">
                 <Input required maxLength={180} value={title} onChange={event => setTitle(event.target.value)} placeholder="For example, rotate authentication certificates" className={inputClass} />
               </Field>

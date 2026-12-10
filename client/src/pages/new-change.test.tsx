@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
 import NewChangePage from "./new-change";
@@ -32,10 +33,31 @@ describe("new change blackout warnings", () => {
     requestedRanges.length = 0;
     currentConflicts = [blackoutConflict];
     submittedChange = null;
+    window.history.replaceState({}, "", "/changes/new");
     auth.canManage = true;
     auth.role = "system_admin";
     HTMLElement.prototype.scrollIntoView = () => {};
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/change-catalog/items") return {
+        ok: true,
+        json: async () => ({
+          canManage: true,
+          items: [
+            {
+              id: "change-template-1",
+              title: "Server OS Patching & Reboot",
+              category: "Infrastructure",
+              isActive: true,
+            },
+            {
+              id: "change-custom-1",
+              title: "Custom network maintenance",
+              category: "Network",
+              isActive: true,
+            },
+          ],
+        }),
+      };
       if (url === "/api/change-catalog/items/change-template-1") return {
         ok: true,
         json: async () => ({
@@ -48,6 +70,21 @@ describe("new change blackout warnings", () => {
           defaultImplementationPlan: "Apply patches, then verify health.",
           defaultRollbackPlan: "Restore the prior image.",
           defaultTestPlan: "Check application health.",
+          isActive: true,
+        }),
+      };
+      if (url === "/api/change-catalog/items/change-custom-1") return {
+        ok: true,
+        json: async () => ({
+          id: "change-custom-1",
+          title: "Custom network maintenance",
+          description: "Update the distribution switch configuration.",
+          changeType: "normal",
+          risk: "high",
+          impactSummary: "Network users may briefly lose connectivity.",
+          defaultImplementationPlan: "Apply the approved switch configuration.",
+          defaultRollbackPlan: "Restore the saved configuration.",
+          defaultTestPlan: "Verify link state and user connectivity.",
           isActive: true,
         }),
       };
@@ -228,5 +265,40 @@ describe("new change blackout warnings", () => {
     await waitFor(() => expect(submittedChange).not.toBeNull());
     expect(submittedChange?.changeCatalogItemId).toBe("change-template-1");
     expect(submittedChange?.implementationPlan).toBe("Apply patches, then verify health.");
+  });
+
+  it("selects an active catalog item on the form and keeps manual edits", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    render(<QueryClientProvider client={queryClient}><NewChangePage /></QueryClientProvider>);
+
+    await user.click(await screen.findByRole("combobox", { name: "Change catalog item" }));
+    const customItemLabel = (await screen.findAllByText("Custom network maintenance · Network"))
+      .find(element => element.tagName === "SPAN");
+    expect(customItemLabel).toBeTruthy();
+    await user.click(customItemLabel!);
+
+    await waitFor(() => expect((screen.getByLabelText("Change title") as HTMLInputElement).value).toBe("Custom network maintenance"));
+    expect((screen.getByLabelText(/Description/) as HTMLTextAreaElement).value).toBe("Update the distribution switch configuration.");
+    expect((screen.getByLabelText("Change type") as HTMLSelectElement).value).toBe("normal");
+    expect((screen.getByLabelText("Risk") as HTMLSelectElement).value).toBe("high");
+    expect((screen.getByLabelText(/Impact analysis/) as HTMLTextAreaElement).value).toBe("Network users may briefly lose connectivity.");
+    expect((screen.getByLabelText(/Implementation plan/) as HTMLTextAreaElement).value).toBe("Apply the approved switch configuration.");
+    expect((screen.getByLabelText(/Rollback plan/) as HTMLTextAreaElement).value).toBe("Restore the saved configuration.");
+    expect((screen.getByLabelText(/Test and validation plan/) as HTMLTextAreaElement).value).toBe("Verify link state and user connectivity.");
+
+    fireEvent.change(screen.getByLabelText("Change title"), { target: { value: "Edited proposal title" } });
+    expect((screen.getByLabelText("Priority") as HTMLSelectElement).value).toBe("medium");
+    fireEvent.change(screen.getByLabelText("Scheduled start"), { target: { value: "01-02-2028" } });
+    fireEvent.change(screen.getByLabelText("Scheduled end"), { target: { value: "01-02-2028" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create change draft" }));
+
+    await waitFor(() => expect(submittedChange).not.toBeNull());
+    expect(submittedChange?.title).toBe("Edited proposal title");
+    expect(submittedChange?.changeCatalogItemId).toBe("change-custom-1");
   });
 });
