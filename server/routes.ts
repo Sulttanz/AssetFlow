@@ -31,7 +31,7 @@ import {
   insertTicketSchema, insertTicketCommentSchema, insertTicketAttachmentSchema,
   assetAttachments, ticketAttachments, changes, changeBlackouts, changeApprovals, changeReportLayouts, sharedChangeReportLayouts, users, employees, employeeAccessRights, employeeAccessGovernanceEvents, employeeAccessSodRules, employeeOffboardingClearances, employeeOffboardingCases, employeeOffboardingChecklistItems, assetHandovers, auditLogs, assets, assignments, contracts, softwareLicenseAllocations, dropdownOptions,
   incidents, incidentActivities, incidentCatalogItems, insertIncidentCatalogItemSchema, serviceRequestActivities, insertSlaPolicySchema,
-  projects, projectManagers, projectTeamMembers, projectTasks, insertProjectSchema, slaPolicies, serviceRequests, insertIncidentSchema, updateIncidentSchema, insertServiceRequestSchema, catalogItems, serviceCatalogItems, roles, userRoles, vendors,
+  projects, projectManagers, projectTeamMembers, projectTasks, insertProjectSchema, slaPolicies, serviceRequests, insertIncidentSchema, updateIncidentSchema, insertServiceRequestSchema, catalogItems, serviceCatalogItems, changeCatalogItems, roles, userRoles, vendors,
   assignmentGroups, assignmentGroupMembers, insertAssignmentGroupSchema, insertGroupMemberSchema,
   permissions, rolePermissions,
   warehouseLocations, consumables, consumableStockMovements, consumableDispatchLog, purchaseOrderItemReceipts, purchaseOrders,
@@ -98,6 +98,7 @@ import {
 } from "./change-report-export";
 import { registerKnowledgeRoutes } from "./knowledge-governance";
 import { catalogMutationError, catalogRequestHandler, isStructuredCatalogItem, loadCatalogViewer, registerServiceCatalogRoutes, syncLegacyCatalogItem } from "./service-catalog";
+import { registerChangeCatalogRoutes } from "./change-catalog";
 import { isGovernedVendorContract, normalizeVendorContacts, registerVendorContractRoutes } from "./vendor-contracts";
 import { vendorContracts, vendorContractAssets, type InsertVendor } from "@shared/schema";
 import { serviceApprovalRoles } from "@shared/service-catalog";
@@ -13546,6 +13547,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerBackupGovernanceRoutes(app, requireAuth, requireModule("cmdb"));
   registerDataMigrationRoutes(app, requireAuth);
   registerServiceCatalogRoutes(app, requireAuth);
+  registerChangeCatalogRoutes(app, requireAuth, requireModule("itsm"));
   app.use(["/api/vendor-management", "/api/vendor-contracts"], requireAuth, requireModule("asset_management"));
   registerVendorContractRoutes(app, requireAuth);
   registerAssetHandoverRoutes(app);
@@ -14558,6 +14560,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (body.projectId && !(await db.select({ id: projects.id }).from(projects).where(eq(projects.id, body.projectId))).length) {
         return res.status(400).json({ message: "Project not found" });
       }
+      if (body.changeCatalogItemId === "") body.changeCatalogItemId = null;
+      if (body.changeCatalogItemId != null) {
+        if (typeof body.changeCatalogItemId !== "string" || body.changeCatalogItemId.length > 200) {
+          return res.status(400).json({ message: "Invalid change catalog item" });
+        }
+        const [catalogItem] = await db.select({ id: changeCatalogItems.id })
+          .from(changeCatalogItems).where(and(
+            eq(changeCatalogItems.id, body.changeCatalogItemId),
+            eq(changeCatalogItems.isActive, true),
+          )).limit(1);
+        if (!catalogItem) return res.status(400).json({ message: "Choose an active change catalog item" });
+      }
       const [permissions, assignedProjects, assignedRoles] = await Promise.all([
         storage.getUserPermissions(user.id),
         body.projectId && await isFeatureEnabled("project_management") ? getProjectsAssignedToUser(user.id) : Promise.resolve([]),
@@ -14637,6 +14651,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const oldChange = await storage.getChange(req.params.id);
       const body = { ...req.body };
       delete body.cabReviewVersion;
+      delete body.changeCatalogItemId;
       // Finish times are recorded by lifecycle actions, not normal change edits.
       delete body.actualEnd;
       // Cancellation explanations are immutable lifecycle data and are only

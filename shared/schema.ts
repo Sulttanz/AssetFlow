@@ -281,6 +281,47 @@ export type ChangeEscalationHistoryEntry = {
   reviewVersion: number;
 };
 
+export const changeCatalogItems = pgTable("change_catalog_items", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  code: varchar("code", { length: 100 }).notNull().unique(),
+  title: text("title").notNull(),
+  category: text("category").notNull(),
+  changeType: text("change_type").notNull().default("normal"),
+  risk: text("risk").notNull().default("medium"),
+  impactSummary: text("impact_summary").notNull(),
+  description: text("description").notNull(),
+  defaultImplementationPlan: text("default_implementation_plan"),
+  defaultRollbackPlan: text("default_rollback_plan"),
+  defaultTestPlan: text("default_test_plan"),
+  isBuiltIn: boolean("is_built_in").notNull().default(false),
+  isActive: boolean("is_active").notNull().default(true),
+  displayOrder: integer("display_order").notNull().default(0),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, table => [
+  index("change_catalog_items_active_order_idx").on(table.isActive, table.displayOrder),
+  check("change_catalog_items_type_check", sql`${table.changeType} IN ('standard', 'normal', 'emergency')`),
+  check("change_catalog_items_risk_check", sql`${table.risk} IN ('low', 'medium', 'high', 'critical')`),
+]);
+export const insertChangeCatalogItemSchema = createInsertSchema(changeCatalogItems).omit({
+  id: true, createdAt: true, updatedAt: true, isBuiltIn: true,
+}).extend({
+  code: z.string().trim().min(2).max(100).regex(/^[a-z0-9][a-z0-9_-]*$/),
+  title: z.string().trim().min(2).max(200),
+  category: z.string().trim().min(1).max(100),
+  changeType: z.enum(["standard", "normal", "emergency"]),
+  risk: z.enum(["low", "medium", "high", "critical"]),
+  impactSummary: z.string().trim().min(1).max(1000),
+  description: z.string().trim().min(1).max(4000),
+  defaultImplementationPlan: z.string().max(10000).nullable().optional(),
+  defaultRollbackPlan: z.string().max(10000).nullable().optional(),
+  defaultTestPlan: z.string().max(10000).nullable().optional(),
+  isActive: z.boolean(),
+  displayOrder: z.number().int().min(0).max(100000),
+});
+export type ChangeCatalogItem = typeof changeCatalogItems.$inferSelect;
+export type InsertChangeCatalogItem = z.infer<typeof insertChangeCatalogItemSchema>;
+
 export const changeNumberSequence = pgSequence("change_number_seq", { startWith: 1 });
 export const changes = pgTable("changes", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -310,6 +351,7 @@ export const changes = pgTable("changes", {
   cabEscalationHistory: jsonb("cab_escalation_history").$type<ChangeEscalationHistoryEntry[]>().notNull().default(sql`'[]'::jsonb`),
   cabScheduledFor: timestamp("cab_scheduled_for"),
   requestedById: varchar("requested_by_id").references(() => users.id, { onDelete: "set null" }),
+  changeCatalogItemId: varchar("change_catalog_item_id").references(() => changeCatalogItems.id, { onDelete: "set null" }),
   assignedToId: varchar("assigned_to_id").references(() => users.id, { onDelete: "set null" }),
   departmentId: varchar("department_id").references(() => departments.id, { onDelete: "set null" }),
   projectId: varchar("project_id").references(() => projects.id, { onDelete: "set null" }),

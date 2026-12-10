@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
-import { assignmentGroups, catalogItems, incidentCatalogItems, serviceCatalogItems } from "@shared/schema";
+import { assignmentGroups, catalogItems, changeCatalogItems, incidentCatalogItems, serviceCatalogItems } from "@shared/schema";
+import { DEFAULT_CHANGE_CATALOG } from "@shared/change-catalog";
 import type { db as database } from "./db";
 
 type Transaction = Parameters<Parameters<typeof database.transaction>[0]>[0];
@@ -59,6 +60,9 @@ export async function seedDefaultCatalogsInTransaction(tx: Transaction) {
       ...item, id: `00000000-0000-4000-8000-${String(2001 + index).padStart(12, "0")}`,
       projectId: null,
     }).onConflictDoNothing();
+  }
+  for (const item of DEFAULT_CHANGE_CATALOG) {
+    await tx.insert(changeCatalogItems).values(item).onConflictDoNothing();
   }
 }
 

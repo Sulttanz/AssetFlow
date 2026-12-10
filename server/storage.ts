@@ -3048,6 +3048,7 @@ export class MemStorage implements IStorage {
       risk: change.risk === undefined ? "low" : change.risk,
       cabRequired: change.cabRequired === undefined ? false : change.cabRequired,
       cabReviewVersion: change.cabReviewVersion ?? 1,
+      changeCatalogItemId: change.changeCatalogItemId ?? null,
       cabEscalationHistory: [],
       description: change.description ?? null,
       rollbackPlan: change.rollbackPlan ?? null,

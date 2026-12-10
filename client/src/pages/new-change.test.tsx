@@ -25,17 +25,38 @@ const blackoutConflict = {
 describe("new change blackout warnings", () => {
   const requestedRanges: string[] = [];
   let currentConflicts = [blackoutConflict];
+  let submittedChange: Record<string, unknown> | null = null;
 
   beforeEach(() => {
     queryClient.clear();
     requestedRanges.length = 0;
     currentConflicts = [blackoutConflict];
+    submittedChange = null;
     auth.canManage = true;
     auth.role = "system_admin";
     HTMLElement.prototype.scrollIntoView = () => {};
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/change-catalog/items/change-template-1") return {
+        ok: true,
+        json: async () => ({
+          id: "change-template-1",
+          title: "Server OS Patching & Reboot",
+          description: "Apply approved operating-system patches.",
+          changeType: "standard",
+          risk: "medium",
+          impactSummary: "A planned restart may interrupt services.",
+          defaultImplementationPlan: "Apply patches, then verify health.",
+          defaultRollbackPlan: "Restore the prior image.",
+          defaultTestPlan: "Check application health.",
+          isActive: true,
+        }),
+      };
       if (url === "/api/incidents/options") return { ok: true, json: async () => ({ projects: [] }) };
       if (url === "/api/module-settings") return { ok: true, json: async () => [] };
+      if (url === "/api/changes" && init?.method === "POST") {
+        submittedChange = JSON.parse(String(init.body));
+        return { ok: true, json: async () => ({ id: "created-change" }) };
+      }
       if (url === "/api/cmdb/change-options") {
         return { ok: true, json: async () => ({ applications: [], servers: [], assets: [] }) };
       }
@@ -188,5 +209,24 @@ describe("new change blackout warnings", () => {
 
     await waitFor(() => expect(screen.queryByText("Quarter-end freeze")).toBeNull());
     expect(requestedRanges).toHaveLength(0);
+  });
+
+  it("prefills and retains the selected change catalog template on the request form", async () => {
+    window.history.replaceState({}, "", "/changes/new?catalogItem=change-template-1");
+    render(<QueryClientProvider client={queryClient}><NewChangePage /></QueryClientProvider>);
+
+    expect(await screen.findByText("Server OS Patching & Reboot")).toBeTruthy();
+    expect((screen.getByLabelText("Change title") as HTMLInputElement).value).toBe("Server OS Patching & Reboot");
+    expect((screen.getByLabelText("Change type") as HTMLSelectElement).value).toBe("standard");
+    expect((screen.getByLabelText("Risk") as HTMLSelectElement).value).toBe("medium");
+    expect((screen.getByLabelText(/Impact analysis/) as HTMLTextAreaElement).value).toBe("A planned restart may interrupt services.");
+    expect((screen.getByLabelText(/Implementation plan/) as HTMLTextAreaElement).value).toBe("Apply patches, then verify health.");
+
+    fireEvent.change(screen.getByLabelText("Scheduled start"), { target: { value: "01-02-2028" } });
+    fireEvent.change(screen.getByLabelText("Scheduled end"), { target: { value: "01-02-2028" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create change draft" }));
+    await waitFor(() => expect(submittedChange).not.toBeNull());
+    expect(submittedChange?.changeCatalogItemId).toBe("change-template-1");
+    expect(submittedChange?.implementationPlan).toBe("Apply patches, then verify health.");
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
@@ -17,6 +17,7 @@ import {
 import { apiRequest, getQueryFn, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth, useHasPermission } from "@/hooks/use-auth";
+import type { ChangeCatalogItem } from "@shared/schema";
 
 type ChangeOptions = { projects: { id: string; name: string }[] };
 type ChangeType = "standard" | "normal" | "emergency";
@@ -55,6 +56,26 @@ export default function NewChangePage() {
   const [validationError, setValidationError] = useState("");
   const [saveBlackoutConflicts, setSaveBlackoutConflicts] = useState<ChangeBlackoutConflict[]>([]);
   const [blackoutAcknowledged, setBlackoutAcknowledged] = useState(false);
+  const catalogItemId = new URLSearchParams(window.location.search).get("catalogItem") ?? "";
+  const catalogItem = useQuery<ChangeCatalogItem>({
+    queryKey: [`/api/change-catalog/items/${encodeURIComponent(catalogItemId)}`],
+    queryFn: getQueryFn({ on401: "throw" }),
+    enabled: Boolean(catalogItemId),
+  });
+  const prefilledCatalogItemId = useRef("");
+  useEffect(() => {
+    const item = catalogItem.data;
+    if (!item?.isActive || prefilledCatalogItemId.current === item.id) return;
+    prefilledCatalogItemId.current = item.id;
+    setTitle(item.title);
+    setDescription(item.description);
+    setType(item.changeType as ChangeType);
+    setRisk(item.risk as Rating);
+    setImpact(item.impactSummary);
+    setImplementationPlan(item.defaultImplementationPlan ?? "");
+    setRollbackPlan(item.defaultRollbackPlan ?? "");
+    setTestPlan(item.defaultTestPlan ?? "");
+  }, [catalogItem.data]);
   const options = useQuery<ChangeOptions>({
     queryKey: [isEndUser ? "/api/portal/incidents/options" : "/api/incidents/options"],
     queryFn: getQueryFn({ on401: "throw" }),
@@ -67,6 +88,7 @@ export default function NewChangePage() {
     mutationFn: async (payload: {
       title: string; description: string; type: ChangeType; priority: Rating; risk: Rating; impact: string;
       implementationPlan: string; rollbackPlan: string; testPlan: string; scheduledStart: string; scheduledEnd: string; projectId: string | null;
+      changeCatalogItemId: string | null;
       targetApplicationIds: string[]; targetServerIds: string[]; targetAssetIds: string[];
       acknowledgedBlackoutConflicts: Pick<ChangeBlackoutConflict, "id" | "overlapStartDate" | "overlapEndDate">[];
     }) => (await apiRequest("POST", "/api/changes", payload)).json(),
@@ -134,6 +156,7 @@ export default function NewChangePage() {
       scheduledStart,
       scheduledEnd,
       projectId: projectId || null,
+      changeCatalogItemId: catalogItemId || null,
       targetApplicationIds,
       targetServerIds,
       targetAssetIds,
@@ -151,6 +174,10 @@ export default function NewChangePage() {
         <h1 className="font-display text-3xl font-semibold tracking-[-.045em] text-[#183c3d] sm:text-4xl">{isEndUser ? "Submit a project change request" : "Propose a change"}</h1>
         <p className="mt-2 max-w-2xl text-sm leading-6 text-[#647c79] sm:text-base">{isEndUser ? "Describe the requested project change. An IT Manager or CAB member must review it before work begins." : "Document the impact, implementation, and recovery approach. This creates a draft; it does not schedule or authorize the change."}</p>
       </header>
+      {catalogItem.data && <div className="mb-5 rounded-xl border border-[#d8e5df] bg-[#edf4ef] px-4 py-3 text-sm">
+        Starting from <span className="font-semibold">{catalogItem.data.title}</span>. Review and update the suggested details before submitting.
+      </div>}
+      {catalogItemId && (catalogItem.isError || catalogItem.data?.isActive === false) && <p role="alert" className="mb-5 text-sm text-destructive">The selected change catalog item is unavailable. Return to the catalog and choose an active item.</p>}
 
       <form onSubmit={submit} className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_310px]">
         <div className="grid gap-5">
@@ -209,10 +236,10 @@ export default function NewChangePage() {
             <CardContent className="grid gap-5 p-5">
               <div><p className="text-xs font-semibold uppercase tracking-[.13em] text-[#6f8982]">Change window</p><h2 className="mt-1 font-semibold text-[#244847]">Timing and ownership</h2></div>
               <Field label="Scheduled start" hint="Date only. Coordinate the exact time with the change team.">
-                <CalendarDateField required value={scheduledStart} onChange={event => updateScheduledDate(setScheduledStart, event.target.value)} className={inputClass} />
+                <CalendarDateField aria-label="Scheduled start" required value={scheduledStart} onChange={event => updateScheduledDate(setScheduledStart, event.target.value)} className={inputClass} />
               </Field>
               <Field label="Scheduled end" hint="Must be on or after the start date.">
-                <CalendarDateField required min={scheduledStart || undefined} value={scheduledEnd} onChange={event => updateScheduledDate(setScheduledEnd, event.target.value)} className={inputClass} />
+                <CalendarDateField aria-label="Scheduled end" required min={scheduledStart || undefined} value={scheduledEnd} onChange={event => updateScheduledDate(setScheduledEnd, event.target.value)} className={inputClass} />
               </Field>
               <ChangeBlackoutScheduleWarning
                 scheduledStart={scheduledStart}
@@ -243,7 +270,7 @@ export default function NewChangePage() {
           {scheduledStart && scheduledEnd && scheduledEnd < scheduledStart && <p role="alert" className="text-sm text-destructive">The end date must be on or after the start date.</p>}
           {validationError && <p role="alert" className="text-sm text-destructive">{validationError}</p>}
           {createChange.isError && saveBlackoutConflicts.length === 0 && <p role="alert" className="text-sm text-destructive">The proposal could not be saved. Your details are still here; review the error and try again.</p>}
-          <Button type="submit" className="h-11 rounded-xl bg-[#285f5d] text-white hover:bg-[#1f514f]" disabled={createChange.isPending || options.isLoading || (isEndUser && (!projectId || !assignedProjects.some(project => project.id === projectId))) || Boolean(scheduledStart && scheduledEnd && scheduledEnd < scheduledStart) || (saveBlackoutConflicts.length > 0 && !blackoutAcknowledged)}>
+          <Button type="submit" className="h-11 rounded-xl bg-[#285f5d] text-white hover:bg-[#1f514f]" disabled={createChange.isPending || options.isLoading || Boolean(catalogItemId && (catalogItem.isLoading || catalogItem.isError || catalogItem.data?.isActive === false)) || (isEndUser && (!projectId || !assignedProjects.some(project => project.id === projectId))) || Boolean(scheduledStart && scheduledEnd && scheduledEnd < scheduledStart) || (saveBlackoutConflicts.length > 0 && !blackoutAcknowledged)}>
             {createChange.isPending ? "Submitting…" : isEndUser ? "Submit for review" : "Create change draft"}
           </Button>
           <Button asChild type="button" variant="outline" className="h-11 rounded-xl border-[#d5e1dc] bg-white"><Link href={isEndUser ? "/portal" : "/changes"}>Cancel</Link></Button>

@@ -228,7 +228,7 @@ app.use((req, res, next) => {
     }
     const { ensureDefaultCatalogs } = await import("./default-catalogs");
     await ensureDefaultCatalogs();
-    console.log("Default service and incident catalogs are ready.");
+    console.log("Default service, incident, and change catalogs are ready.");
     const { syncSystemManualArticles } = await import("./knowledge-manual-sync");
     const manualSync = await syncSystemManualArticles();
     console.log(
