@@ -82,7 +82,7 @@ rm -f \
   /usr/share/keyrings/nodesource*.gpg
 apt-get update
 apt-get install -y --no-install-recommends \
-  ca-certificates curl gnupg git build-essential openssl sudo iproute2
+  ca-certificates curl gnupg git build-essential openssl sudo iproute2 nginx
 
 # Fresh installs use the newest PostgreSQL major in the supported 16–18 range.
 # On an upgrade, leave all installed PostgreSQL packages and clusters untouched.
@@ -312,24 +312,37 @@ update_assetflow_checkout() {
 }
 
 print_assetflow_install_summary() {
+  local server_name="${TLS_SERVER_NAME:-$PRIMARY_IPV4}"
+  local https_url="Not configured (ENABLE_HTTPS=false)"
+  local http_url="http://${PRIMARY_IPV4}"
+  local hostname_value="${SERVER_HOSTNAME:-$(hostname -f 2>/dev/null || hostname)}"
+  local ip_addresses="${ALL_IPV4_ADDRESSES:-$PRIMARY_IPV4}"
+  if [[ "$ENABLE_HTTPS" == "true" ]]; then
+    https_url="https://${server_name}"
+  fi
   echo
   echo "============================================================"
   echo "AssetFlow installation/update completed — health check passed."
-  echo "Target:   ${TLS_SERVER_NAME:-$PRIMARY_IPV4}"
-  echo "Open:     ${OPEN_URL}"
+  echo "Server Name: ${hostname_value}"
+  echo "IP Address(es): ${ip_addresses}, 127.0.0.1"
+  echo "HTTPS URL: ${https_url}"
+  echo "HTTP URL: ${http_url}"
   echo "Health:   healthy (${HEALTH_URL})"
   if [[ -n "$ADMIN_PASSWORD" ]]; then
     echo "Mode:     Fresh administrator setup"
-    echo "Username: admin"
-    echo "Password: ${ADMIN_PASSWORD}"
+    echo "Application Username: admin"
+    echo "Application Password: ${ADMIN_PASSWORD}"
     echo "Save this password now; it is not stored in plaintext."
   else
     echo "Mode:     Existing installation / update"
-    echo "Admin:    Existing admin password kept unchanged; no password generated or overwritten."
+    echo "Application Username & Password: Existing account credentials preserved; the account username remains in the application database."
+    echo "Application Password: The database stores only a password hash; use the existing password kept in your approved password manager."
   fi
   echo "Service:  systemctl status assetflow"
   echo "Secrets:  ${ENV_FILE} (root:root, mode 0600)"
-  echo "Database: ${APP_DB_NAME}; user ${APP_DB_USER}; host 127.0.0.1; port 5432"
+  echo "PostgreSQL User: ${APP_DB_USER}"
+  echo "PostgreSQL Password: ${DB_PASSWORD}"
+  echo "Database: ${APP_DB_NAME}; host 127.0.0.1; port 5432"
   echo "Backup:   ${UPGRADE_BACKUP_STATUS:-not recorded}"
   if [[ "$GENERATED_DB_PASSWORD" == true ]]; then
     echo "DB credentials: newly generated and saved only in the protected .env."
@@ -347,16 +360,19 @@ print_assetflow_install_summary() {
   fi
   echo "Git:      ${LOCAL_CHANGES_STATUS}"
   echo "TLS:      ${TLS_INSTALL_STATUS}"
+  echo "Credentials above include secrets. Restrict access to this terminal output."
   echo "Reminder: hard-refresh your browser after updating."
   echo "============================================================"
 }
 
 backup_assetflow_installation() {
-  local timestamp database_exists backup_root assetflow_config_dir nginx_site_config nginx_site_link
+  local timestamp database_exists backup_root assetflow_config_dir nginx_site_config nginx_site_link nginx_http_config nginx_http_link
   APP_DATABASE_EXISTS=false
   assetflow_config_dir="${ASSETFLOW_CONFIG_DIR:-/etc/assetflow}"
   nginx_site_config="${NGINX_SITE_CONFIG:-/etc/nginx/sites-available/assetflow-https.conf}"
   nginx_site_link="${NGINX_SITE_LINK:-/etc/nginx/sites-enabled/assetflow-https.conf}"
+  nginx_http_config="${NGINX_HTTP_SITE_CONFIG:-/etc/nginx/sites-available/assetflow-http.conf}"
+  nginx_http_link="${NGINX_HTTP_SITE_LINK:-/etc/nginx/sites-enabled/assetflow-http.conf}"
   backup_root="${BACKUP_DIR:-/var/backups/assetflow}"
   if [[ "$backup_root" != /* ]]; then
     echo "BACKUP_DIR must be an absolute path." >&2
@@ -403,6 +419,12 @@ backup_assetflow_installation() {
   fi
   if [[ -e "$nginx_site_link" || -L "$nginx_site_link" ]]; then
     cp -a -- "$nginx_site_link" "${UPGRADE_BACKUP_DIR}/config/assetflow-https-enabled.conf"
+  fi
+  if [[ -e "$nginx_http_config" || -L "$nginx_http_config" ]]; then
+    cp -a -- "$nginx_http_config" "${UPGRADE_BACKUP_DIR}/config/assetflow-http.conf"
+  fi
+  if [[ -e "$nginx_http_link" || -L "$nginx_http_link" ]]; then
+    cp -a -- "$nginx_http_link" "${UPGRADE_BACKUP_DIR}/config/assetflow-http-enabled.conf"
   fi
 
   database_exists="$(sudo -u postgres psql --no-psqlrc --tuples-only --no-align \
@@ -647,6 +669,10 @@ fi
 PRIMARY_IPV4="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{ for (i=1; i<=NF; i++) if ($i == "src") { print $(i+1); exit } }' || true)"
 PRIMARY_IPV4="${PRIMARY_IPV4:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
 PRIMARY_IPV4="${PRIMARY_IPV4:-127.0.0.1}"
+SERVER_HOSTNAME="$(hostname -f 2>/dev/null || hostname)"
+ALL_IPV4_ADDRESSES="$(ip -4 -o addr show scope global 2>/dev/null |
+  awk '{ sub(/\/.*/, "", $4); if ($4 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) printf "%s%s", separator, $4; separator=", " }')"
+ALL_IPV4_ADDRESSES="${ALL_IPV4_ADDRESSES:-$PRIMARY_IPV4}"
 if [[ "$ENABLE_HTTPS" == "true" && -z "$TLS_SERVER_NAME" && -f /etc/nginx/sites-available/assetflow-https.conf ]]; then
   if grep -q '^# AssetFlow managed HTTPS proxy$' /etc/nginx/sites-available/assetflow-https.conf; then
     TLS_SERVER_NAME="$(awk '$1 == "server_name" { gsub(/;/, "", $2); print $2; exit }' /etc/nginx/sites-available/assetflow-https.conf)"
@@ -907,6 +933,9 @@ if [[ "$ENABLE_HTTPS" == "true" ]]; then
     ALLOW_TLS_CONFIG_UPDATE="$ALLOW_TLS_CONFIG_UPDATE" \
     bash "$APP_DIR/scripts/onprem-https.sh"
   OPEN_URL="https://${TLS_SERVER_NAME}"
+else
+  APP_PORT="$APP_PORT" bash "$APP_DIR/scripts/onprem-http.sh"
+  OPEN_URL="http://${PRIMARY_IPV4}"
 fi
 
 SYSTEM_STATUS="$(curl --fail --silent --show-error --connect-timeout 2 --max-time 10 "http://127.0.0.1:${APP_PORT}/api/system/status")"

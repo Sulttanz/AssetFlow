@@ -85,6 +85,10 @@ prepare_assetflow_tls
 
 CONFIG="/etc/nginx/sites-available/assetflow-https.conf"
 LINK="/etc/nginx/sites-enabled/assetflow-https.conf"
+HTTP_CONFIG="/etc/nginx/sites-available/assetflow-http.conf"
+HTTP_LINK="/etc/nginx/sites-enabled/assetflow-http.conf"
+DEFAULT_CONFIG="/etc/nginx/sites-available/default"
+DEFAULT_LINK="/etc/nginx/sites-enabled/default"
 if [[ -L "$CONFIG" ]]; then
   echo "Refusing to replace a symlinked managed Nginx configuration: $CONFIG" >&2
   exit 1
@@ -99,13 +103,51 @@ if [[ -e "$LINK" || -L "$LINK" ]]; then
 fi
 HAD_LINK=false
 [[ ! -L "$LINK" ]] || HAD_LINK=true
+HTTP_PROXY_ACTIVE=false
+if [[ -L "$HTTP_LINK" ]] &&
+  [[ "$(readlink -f -- "$HTTP_LINK")" == "$HTTP_CONFIG" ]]; then
+  if ! grep -q '^# AssetFlow managed HTTP proxy$' "$HTTP_CONFIG"; then
+    echo "Refusing to disable an unrecognized HTTP proxy site: $HTTP_CONFIG" >&2
+    exit 1
+  fi
+  HTTP_PROXY_ACTIVE=true
+elif [[ -e "$HTTP_LINK" || -L "$HTTP_LINK" ]]; then
+  echo "Refusing to replace an unrelated Nginx HTTP site link." >&2
+  exit 1
+fi
+
+STOCK_DEFAULT_ACTIVE=false
+if [[ -L "$DEFAULT_LINK" ]] &&
+  [[ "$(readlink -f -- "$DEFAULT_LINK")" == "$DEFAULT_CONFIG" ]]; then
+  if grep -qE '^[[:space:]]*root[[:space:]]+/var/www/html;' "$DEFAULT_CONFIG" &&
+     grep -q 'index.nginx-debian.html' "$DEFAULT_CONFIG"; then
+    STOCK_DEFAULT_ACTIVE=true
+  else
+    echo "The enabled Nginx default site is customized; refusing to replace its port-80 behavior automatically." >&2
+    exit 1
+  fi
+fi
 
 cat > "$WORK_DIR/site.conf" <<EOF
 # AssetFlow managed HTTPS proxy
 server {
-    listen 80;
+    listen 80 default_server;
+    listen [::]:80 default_server;
     server_name ${TLS_SERVER_NAME};
-    return 308 https://${TLS_SERVER_NAME}\$request_uri;
+    server_tokens off;
+    client_max_body_size 30m;
+    location / {
+        proxy_pass http://127.0.0.1:${APP_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
 }
 server {
     listen 443 ssl;
@@ -136,10 +178,48 @@ CONFIG_UPDATE_NEEDED=false
 if [[ -e "$CONFIG" ]] && ! cmp -s -- "$WORK_DIR/site.conf" "$CONFIG"; then
   CONFIG_UPDATE_NEEDED=true
 fi
+LEGACY_REDIRECT_CONFIG=false
+if [[ "$CONFIG_UPDATE_NEEDED" == true && -e "$CONFIG" ]]; then
+  cat > "$WORK_DIR/legacy-redirect.conf" <<EOF
+# AssetFlow managed HTTPS proxy
+server {
+    listen 80;
+    server_name ${TLS_SERVER_NAME};
+    return 308 https://${TLS_SERVER_NAME}\$request_uri;
+}
+server {
+    listen 443 ssl;
+    server_name ${TLS_SERVER_NAME};
+    server_tokens off;
+    ssl_certificate ${CERT};
+    ssl_certificate_key ${KEY};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_tickets off;
+    client_max_body_size 30m;
+    location / {
+        proxy_pass http://127.0.0.1:${APP_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        # Replace, never append, client-supplied forwarding chains.
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+}
+EOF
+  if cmp -s -- "$WORK_DIR/legacy-redirect.conf" "$CONFIG"; then
+    LEGACY_REDIRECT_CONFIG=true
+  fi
+fi
 if [[ -e "$CONFIG" && "$HAD_LINK" != true ]]; then
   CONFIG_UPDATE_NEEDED=true
 fi
-if [[ "$CONFIG_UPDATE_NEEDED" == true && "$ALLOW_TLS_CONFIG_UPDATE" != true ]]; then
+if [[ "$CONFIG_UPDATE_NEEDED" == true && "$ALLOW_TLS_CONFIG_UPDATE" != true &&
+      "$LEGACY_REDIRECT_CONFIG" != true ]]; then
   echo "Existing AssetFlow TLS configuration differs; set ALLOW_TLS_CONFIG_UPDATE=true to replace/enable it." >&2
   exit 1
 fi
@@ -193,6 +273,18 @@ fi
 if [[ "$HAD_LINK" != true ]]; then
   ln -s -- "$CONFIG" "$LINK"
 fi
+DISABLED_HTTP_PROXY=false
+if [[ "$HTTP_PROXY_ACTIVE" == true ]]; then
+  cp -- "$HTTP_CONFIG" "$WORK_DIR/previous-http.conf"
+  rm -- "$HTTP_LINK"
+  DISABLED_HTTP_PROXY=true
+fi
+DISABLED_DEFAULT=false
+if [[ "$STOCK_DEFAULT_ACTIVE" == true ]]; then
+  rm -- "$DEFAULT_LINK"
+  DISABLED_DEFAULT=true
+  echo "Disabled the stock Nginx welcome-page site; its configuration remains available at $DEFAULT_CONFIG."
+fi
 if ! nginx -t; then
   restore_entries=()
   if [[ "$CONFIG_FILE_CHANGED" == true ]]; then
@@ -207,6 +299,13 @@ if ! nginx -t; then
     if [[ -f "$WORK_DIR/$previous" ]]; then cp -- "$WORK_DIR/$previous" "$target"; else rm -f -- "$target"; fi
   done
   [[ "$HAD_LINK" == true ]] || rm -f -- "$LINK"
+  if [[ "$DISABLED_HTTP_PROXY" == true ]]; then
+    cp -- "$WORK_DIR/previous-http.conf" "$HTTP_CONFIG"
+    ln -s -- "$HTTP_CONFIG" "$HTTP_LINK"
+  fi
+  if [[ "$DISABLED_DEFAULT" == true ]]; then
+    ln -s -- "$DEFAULT_CONFIG" "$DEFAULT_LINK"
+  fi
   echo "Nginx validation failed; prior AssetFlow TLS configuration restored." >&2
   exit 1
 fi

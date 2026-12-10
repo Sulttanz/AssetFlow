@@ -149,12 +149,15 @@ discarding commits or pretending that an update succeeded. Any automatically
 created stash remains available at the printed reference.
 
 After successful health checks and administrator setup, every run prints the
-target URL/host, health status, service-status command, protected `.env` path,
-database name/user/host/port (never the database password), local-change restore
-status, TLS reuse/generation status, backup location, and a browser hard-refresh reminder.
-Fresh administrator setup prints the new one-time password and a save-now reminder.
-Existing installations explicitly report that the administrator password and
-existing database credentials were reused unchanged. Existing `.env` files remain
+server hostname and IPv4 addresses, HTTP and HTTPS URLs, health status, service-status
+command, protected `.env` path, database name/user/host/port and PostgreSQL password,
+local-change restore status, TLS reuse/generation status, backup location, and a browser
+hard-refresh reminder. The summary prints the PostgreSQL password in the root terminal;
+restrict access to terminal logs and scrollback. Fresh administrator setup prints the
+new one-time password and a save-now reminder. Existing installations report that user
+accounts were preserved. An existing application password cannot be recovered from its
+database hash; use the existing password manager. Existing database credentials are read
+from `.env` and displayed in the summary. Existing `.env` files remain
 byte-for-byte unchanged by default. `UPDATE_EXISTING_ENV=true` is the explicit opt-in
 for updating installer-managed values after a backup.
 
@@ -182,10 +185,12 @@ cleanup operations. Symlinked path components are rejected unless the operator d
 sets `ALLOW_SYMLINK_APP_DIR=1`, in which case the canonical destination must still satisfy
 these restrictions. A symlinked `.env` is always rejected.
 
-The default HTTP-only installation listens on port `5000` and binds to all IPv4 interfaces.
-With `ENABLE_HTTPS=true`, the default binding is instead `127.0.0.1`, behind the optional
-host-native Nginx proxy described below. The final summary prints the appropriate HTTP or
-HTTPS URL. Configure the host firewall before exposing the service publicly.
+The installer configures host-native Nginx to proxy HTTP on port `80` to AssetFlow on
+port `5000`. With `ENABLE_HTTPS=true`, Nginx also serves HTTPS on port `443`, and the
+application binds to `127.0.0.1` by default. Without TLS, HTTP remains available and the
+application binds to `0.0.0.0` by default. The summary prints both URLs and marks HTTPS
+as not configured when TLS is disabled. Configure the host firewall before exposing the
+service publicly.
 
 Useful service commands:
 
@@ -196,8 +201,9 @@ sudo systemctl restart assetflow
 ```
 
 The installer script is `scripts/onprem-install.sh`; inspect it before piping it to a root
-shell. It is intended for a fresh Ubuntu/Debian host. Nginx/TLS configuration is opt-in;
-it does not automatically change firewall rules or configure scheduled backups.
+shell. It is intended for a fresh Ubuntu/Debian host. Nginx HTTP proxying is configured
+automatically; TLS configuration is opt-in. The installer does not automatically change
+firewall rules or configure scheduled backups.
 Use the upgrade procedure below for subsequent staged releases.
 
 PostgreSQL connection acquisition is bounded to 10 seconds for the native `pg` pool.
@@ -261,11 +267,17 @@ The TLS directory is root-only (`0700`), the private key is `root:root` mode `06
 and existing valid certificates are reused on reruns. Supplied certificates are checked
 for expiry, SAN/name match, and key match before activation. It refuses to overwrite an
 unmanaged site with the same filename. `nginx -t` runs before reload/start; validation
-failure restores the previous AssetFlow site and certificate/key files. On reruns,
+failure restores the previous AssetFlow site and certificate/key files. HTTP-only
+installations use `scripts/onprem-http.sh`, which proxies port 80 to the application.
+Both helpers disable only the stock Debian/Ubuntu Nginx welcome site; customized defaults
+are left untouched and require operator review. In HTTPS mode both ports 80 and 443 proxy
+to the application, so plain HTTP remains usable without redirecting to HTTPS. On reruns,
 existing certificate bytes/metadata and an unchanged managed site are left alone.
 Replacing an existing certificate pair requires `ALLOW_TLS_REPLACEMENT=true`;
-changing/re-enabling the managed site requires `ALLOW_TLS_CONFIG_UPDATE=true`. Both
-paths create private timestamped backups before modifying existing files.
+changing/re-enabling a customized managed site requires `ALLOW_TLS_CONFIG_UPDATE=true`.
+The previous installer-generated HTTP-to-HTTPS redirect configuration migrates
+automatically to the HTTP proxy. Both paths create private timestamped backups before
+modifying existing files.
 
 The final certificate is `/etc/assetflow/tls/server.crt` (`root:root`, `0644`) and the
 private key is `/etc/assetflow/tls/server.key` (`root:root`, `0600`). A normal rerun
@@ -286,8 +298,8 @@ regeneration with custom certificate paths. Regeneration changes the key and cer
 fingerprint, so clients that trust/pin the old self-signed certificate must trust the new
 one through the approved process. Nginx validation runs before enabling/start/reload.
 
-The proxy listens on **443** with TLS 1.2/1.3 and redirects matching port-80 requests
-to HTTPS. It forwards to `127.0.0.1:5000` (or the configured application port), preserves
+The proxy listens on **80** and **443**; the HTTPS listener uses TLS 1.2/1.3. Both listeners
+forward to `127.0.0.1:5000` (or the configured application port), preserve
 the Host header, replaces client-supplied forwarded headers, and disables response
 buffering for event streams. This host-native helper is **not** a ModSecurity/OWASP CRS
 installation; the separate `deployment/onprem/` WAF deployment remains available.
@@ -343,14 +355,14 @@ Only trusted proxies should be able to assert `X-Forwarded-Proto: https`.
 
 ### Firewall and plain HTTP compatibility
 
-For HTTPS-only deployments, keep SSH/management access allowed before changing UFW.
-Review existing rules and permit TCP **443**; TCP **80** is optional for HTTP redirects.
+For HTTPS deployments, keep SSH/management access allowed before changing UFW.
+Review existing rules and permit TCP **443** and **80** when both protocols should be reachable.
 Keep TCP **5000** blocked externally, or leave AssetFlow bound to loopback:
 
 ```sh
 sudo ufw allow OpenSSH
 sudo ufw allow 443/tcp
-sudo ufw allow 80/tcp   # Optional redirect; not required for HTTPS itself.
+sudo ufw allow 80/tcp   # AssetFlow HTTP proxy.
 sudo ufw status numbered
 # Remove any existing public allow rule for port 5000; do not blindly enable UFW
 # or remove management rules on a remote server.

@@ -17,7 +17,7 @@ Traffic is `client → TLS Nginx/ModSecurity/CRS → app:5000 → existing compa
 | --- | --- |
 | `Dockerfile` | Multi-stage application build, existing dependency-audit gate, non-root runtime, health check. |
 | `compose.json` | Private app service and official CRS ingress; persistent uploads/logs and read-only TLS mounts. |
-| `nginx/default.conf.template` | HTTP redirect, HTTPS proxy, trusted forwarding headers, SSE-friendly buffering/timeouts, 30 MB ingress ceiling. |
+| `nginx/default.conf.template` | HTTP and HTTPS proxies, trusted forwarding headers, SSE-friendly buffering/timeouts, 30 MB ingress ceiling. |
 | `nginx/logging.conf.template` | JSON access logs without query strings, Referer, cookies or authorization headers. |
 | `deployment.env.example` | Non-secret deployment settings and host paths; copy outside the repository. |
 | `app.env.example` | Empty secret/configuration placeholders, not actual credentials. |
@@ -88,7 +88,7 @@ Start in an isolated staging environment. Temporarily set `WAF_RULE_ENGINE=Detec
 
 ## 5. Release acceptance checks
 
-- `docker compose ... exec waf nginx -t` succeeds after startup, both services are healthy, TLS validates without `curl -k`, and HTTP redirects to the approved HTTPS hostname.
+- `docker compose ... exec waf nginx -t` succeeds after startup, both services are healthy, TLS validates without `curl -k`, and both HTTP and HTTPS reach the application.
 - Public clients can reach only ingress ports; app port 5000 is not published.
 - A normal sign-in/logout cycle, role restrictions, API writes, file upload/download, migration preview/import in staging, spreadsheet export, and CAB event streaming work through the WAF.
 - Verify CSP, framing protection, `nosniff`, referrer policy and HSTS on the public HTTPS response. Inspect cookie **attributes only**: production should deliver HttpOnly/Secure/Strict. The Replit preview path was observed to change cookie attributes, so source configuration is not proof of the final public response.

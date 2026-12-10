@@ -209,10 +209,12 @@ describe("on-prem installer automatic preservation", { timeout: 20000 }, () => {
 });
 
 describe("on-prem install summary", () => {
-  function summary(fresh: boolean) {
+  function summary(fresh: boolean, https = true) {
     return spawnSync("bash", ["-euo", "pipefail", "-c", `${helpers}\nprint_assetflow_install_summary`], {
       encoding: "utf8", env: {
         ...env, PRIMARY_IPV4: "192.0.2.10", TLS_SERVER_NAME: "assetflow.example.test",
+        SERVER_HOSTNAME: "assetflow-host.example.test", ALL_IPV4_ADDRESSES: "192.0.2.10, 10.0.0.8",
+        ENABLE_HTTPS: String(https),
         OPEN_URL: "https://assetflow.example.test", HEALTH_URL: "http://127.0.0.1:5000/api/health",
         ADMIN_PASSWORD: fresh ? "test-only-generated-password" : "",
         APP_DB_NAME: "assetflow", APP_DB_USER: "assetflow_app", ENV_FILE: "/opt/assetflow/.env",
@@ -226,20 +228,55 @@ describe("on-prem install summary", () => {
     const result = summary(true);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("Username: admin");
-    expect(result.stdout).toContain("Password: test-only-generated-password");
+    expect(result.stdout).toContain("Application Password: test-only-generated-password");
+    expect(result.stdout).toContain("PostgreSQL Password: test-only-existing-db-secret");
+    expect(result.stdout).toContain("Server Name: assetflow-host.example.test");
+    expect(result.stdout).toContain("IP Address(es): 192.0.2.10, 10.0.0.8, 127.0.0.1");
+    expect(result.stdout).toContain("HTTPS URL: https://assetflow.example.test");
+    expect(result.stdout).toContain("HTTP URL: http://192.0.2.10");
     expect(result.stdout).toContain("Save this password now");
-    expect(result.stdout).not.toContain("test-only-existing-db-secret");
   });
-  it("explains reused credentials, health, TLS and local-change status on updates", () => {
+  it("shows preserved account and configured database credentials on updates", () => {
     const result = summary(false);
     expect(result.status, result.stderr).toBe(0);
     for (const text of [
-      "Existing installation / update", "Existing admin password kept unchanged",
-      "existing .env / database credentials kept unchanged", "health check passed",
+      "Existing installation / update", "Existing account credentials preserved",
+      "database stores only a password hash", "PostgreSQL User: assetflow_app",
+      "PostgreSQL Password: test-only-existing-db-secret", "health check passed",
       "assetflow.example.test", "systemctl status assetflow", "root:root, mode 0600",
       "host 127.0.0.1; port 5432", "stashed and restored", "certificate/key reused", "hard-refresh",
     ]) expect(result.stdout).toContain(text);
-    expect(result.stdout).not.toContain("test-only-existing-db-secret");
-    expect(result.stdout).not.toContain("Password:");
+    expect(result.stdout).not.toContain("Application Password: test-only-generated-password");
+  });
+  it("always reports the HTTP URL and clearly marks disabled HTTPS", () => {
+    const result = summary(false, false);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("HTTPS URL: Not configured (ENABLE_HTTPS=false)");
+    expect(result.stdout).toContain("HTTP URL: http://192.0.2.10");
+    expect(result.stdout).toContain("PostgreSQL Password: test-only-existing-db-secret");
+  });
+});
+
+describe("host Nginx proxy configuration", () => {
+  const httpHelper = readFileSync("scripts/onprem-http.sh", "utf8");
+  const httpsHelper = readFileSync("scripts/onprem-https.sh", "utf8");
+  const installerSource = readFileSync("scripts/onprem-install.sh", "utf8");
+  const dockerTemplate = readFileSync("deployment/onprem/nginx/default.conf.template", "utf8");
+
+  it("proxies port 80 directly to AssetFlow in both host TLS modes", () => {
+    expect(httpHelper).toContain("listen 80 default_server;");
+    expect(httpHelper).toContain("proxy_pass http://127.0.0.1:${APP_PORT};");
+    expect(httpHelper).toContain("sites-enabled/default");
+    expect(httpsHelper).toContain("listen 80 default_server;");
+    expect(httpsHelper).toContain("proxy_pass http://127.0.0.1:${APP_PORT};");
+    expect(httpsHelper).not.toContain("return 308 https://");
+    expect(httpsHelper).toContain("listen 443 ssl;");
+  });
+
+  it("installs the HTTP proxy on every installer run and keeps the container template proxied", () => {
+    expect(installerSource).toContain("build-essential openssl sudo iproute2 nginx");
+    expect(installerSource).toContain('APP_PORT="$APP_PORT" bash "$APP_DIR/scripts/onprem-http.sh"');
+    expect(dockerTemplate).toContain("proxy_pass http://app:5000;");
+    expect(dockerTemplate).not.toContain("return 308 https://");
   });
 });
