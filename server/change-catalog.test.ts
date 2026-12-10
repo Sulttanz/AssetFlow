@@ -112,6 +112,12 @@ describe("built-in change catalog seed", () => {
       "Software / Application Release Deployment",
       "Backup / DR Policy or Restore Test",
     ]) expect(DEFAULT_CHANGE_CATALOG.some(item => item.title === title)).toBe(true);
+    expect(DEFAULT_CHANGE_CATALOG).toContainEqual(expect.objectContaining({
+      code: "other",
+      title: "Other",
+      isBuiltIn: true,
+      isActive: true,
+    }));
     expect(new Set(DEFAULT_CHANGE_CATALOG.map(item => item.changeType))).toEqual(
       new Set(["standard", "normal", "emergency"]),
     );

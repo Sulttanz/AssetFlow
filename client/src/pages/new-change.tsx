@@ -68,6 +68,8 @@ export default function NewChangePage() {
     enabled: Boolean(catalogItemId),
   });
   const prefilledCatalogItemId = useRef("");
+  const typeEdited = useRef(false);
+  const riskEdited = useRef(false);
   useEffect(() => {
     const item = catalogItem.data;
     if (!catalogItemId) {
@@ -78,8 +80,12 @@ export default function NewChangePage() {
     prefilledCatalogItemId.current = item.id;
     setTitle(item.title);
     setDescription(item.description);
-    setType(item.changeType as ChangeType);
-    setRisk(item.risk as Rating);
+    if (!typeEdited.current && ["standard", "normal", "emergency"].includes(item.changeType)) {
+      setType(item.changeType as ChangeType);
+    }
+    if (!riskEdited.current && ["low", "medium", "high", "critical"].includes(item.risk)) {
+      setRisk(item.risk as Rating);
+    }
     setImpact(item.impactSummary);
     setImplementationPlan(item.defaultImplementationPlan ?? "");
     setRollbackPlan(item.defaultRollbackPlan ?? "");
@@ -221,9 +227,9 @@ export default function NewChangePage() {
                 <Textarea required rows={4} maxLength={8000} value={impact} onChange={event => setImpact(event.target.value)} placeholder="Who or what may be affected, and for how long?" className={textAreaClass} />
               </Field>
               <div className="grid gap-4 sm:grid-cols-3">
-                <Field label="Change type"><select className={selectClass} value={type} onChange={event => setType(event.target.value as ChangeType)}><option value="standard">Standard</option><option value="normal">Normal</option><option value="emergency">Emergency</option></select></Field>
+                <Field label="Change type"><select className={selectClass} value={type} onChange={event => { typeEdited.current = true; setType(event.target.value as ChangeType); }}><option value="standard">Standard</option><option value="normal">Normal</option><option value="emergency">Emergency</option></select></Field>
                 <Field label="Priority"><select className={selectClass} value={priority} onChange={event => setPriority(event.target.value as Rating)}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></Field>
-                <Field label="Risk"><select className={selectClass} value={risk} onChange={event => setRisk(event.target.value as Rating)}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></Field>
+                <Field label="Risk"><select className={selectClass} value={risk} onChange={event => { riskEdited.current = true; setRisk(event.target.value as Rating); }}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></Field>
               </div>
             </CardContent>
           </Card>

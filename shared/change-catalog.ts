@@ -138,6 +138,21 @@ export const DEFAULT_CHANGE_CATALOG: readonly BuiltInChangeCatalogItem[] = [
     isActive: true,
     displayOrder: 90,
   },
+  {
+    code: "other",
+    title: "Other",
+    category: "General",
+    changeType: "normal",
+    risk: "medium",
+    impactSummary: "Assess and describe the expected impact for this unlisted change.",
+    description: "Use this item for a change that does not fit another catalog template. Describe the requested work and its business reason.",
+    defaultImplementationPlan: null,
+    defaultRollbackPlan: null,
+    defaultTestPlan: null,
+    isBuiltIn: true,
+    isActive: true,
+    displayOrder: 1000,
+  },
 ];
 
 export const CHANGE_TYPE_LABELS = {

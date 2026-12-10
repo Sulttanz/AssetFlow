@@ -27,12 +27,14 @@ describe("new change blackout warnings", () => {
   const requestedRanges: string[] = [];
   let currentConflicts = [blackoutConflict];
   let submittedChange: Record<string, unknown> | null = null;
+  let changeTargetOptions = { applications: [] as unknown[], servers: [] as unknown[], assets: [] as unknown[] };
 
   beforeEach(() => {
     queryClient.clear();
     requestedRanges.length = 0;
     currentConflicts = [blackoutConflict];
     submittedChange = null;
+    changeTargetOptions = { applications: [], servers: [], assets: [] };
     window.history.replaceState({}, "", "/changes/new");
     auth.canManage = true;
     auth.role = "system_admin";
@@ -55,6 +57,12 @@ describe("new change blackout warnings", () => {
               category: "Network",
               isActive: true,
             },
+            {
+              id: "change-other",
+              title: "Other",
+              category: "General",
+              isActive: true,
+            },
           ],
         }),
       };
@@ -70,6 +78,21 @@ describe("new change blackout warnings", () => {
           defaultImplementationPlan: "Apply patches, then verify health.",
           defaultRollbackPlan: "Restore the prior image.",
           defaultTestPlan: "Check application health.",
+          isActive: true,
+        }),
+      };
+      if (url === "/api/change-catalog/items/change-other") return {
+        ok: true,
+        json: async () => ({
+          id: "change-other",
+          title: "Other",
+          description: "Use this item for an unlisted change.",
+          changeType: "normal",
+          risk: "medium",
+          impactSummary: "Assess and describe the expected impact.",
+          defaultImplementationPlan: null,
+          defaultRollbackPlan: null,
+          defaultTestPlan: null,
           isActive: true,
         }),
       };
@@ -95,7 +118,7 @@ describe("new change blackout warnings", () => {
         return { ok: true, json: async () => ({ id: "created-change" }) };
       }
       if (url === "/api/cmdb/change-options") {
-        return { ok: true, json: async () => ({ applications: [], servers: [], assets: [] }) };
+        return { ok: true, json: async () => changeTargetOptions };
       }
       if (url.startsWith("/api/changes/blackout-conflicts?")) {
         requestedRanges.push(url);
@@ -292,6 +315,8 @@ describe("new change blackout warnings", () => {
     expect((screen.getByLabelText(/Test and validation plan/) as HTMLTextAreaElement).value).toBe("Verify link state and user connectivity.");
 
     fireEvent.change(screen.getByLabelText("Change title"), { target: { value: "Edited proposal title" } });
+    fireEvent.change(screen.getByLabelText("Change type"), { target: { value: "emergency" } });
+    fireEvent.change(screen.getByLabelText("Risk"), { target: { value: "critical" } });
     expect((screen.getByLabelText("Priority") as HTMLSelectElement).value).toBe("medium");
     fireEvent.change(screen.getByLabelText("Scheduled start"), { target: { value: "01-02-2028" } });
     fireEvent.change(screen.getByLabelText("Scheduled end"), { target: { value: "01-02-2028" } });
@@ -300,5 +325,94 @@ describe("new change blackout warnings", () => {
     await waitFor(() => expect(submittedChange).not.toBeNull());
     expect(submittedChange?.title).toBe("Edited proposal title");
     expect(submittedChange?.changeCatalogItemId).toBe("change-custom-1");
+    expect(submittedChange?.type).toBe("emergency");
+    expect(submittedChange?.risk).toBe("critical");
+  });
+
+  it("does not overwrite manually edited type or risk when another template is selected", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    render(<QueryClientProvider client={queryClient}><NewChangePage /></QueryClientProvider>);
+
+    const choose = async (label: string) => {
+      await user.click(await screen.findByRole("combobox", { name: "Change catalog item" }));
+      const option = (await screen.findAllByText(label)).find(element => element.tagName === "SPAN");
+      expect(option).toBeTruthy();
+      await user.click(option!);
+    };
+    await choose("Custom network maintenance · Network");
+    await waitFor(() => expect((screen.getByLabelText("Risk") as HTMLSelectElement).value).toBe("high"));
+    fireEvent.change(screen.getByLabelText("Change type"), { target: { value: "emergency" } });
+    fireEvent.change(screen.getByLabelText("Risk"), { target: { value: "critical" } });
+
+    await choose("Other · General");
+    await waitFor(() => expect((screen.getByLabelText("Change title") as HTMLInputElement).value).toBe("Other"));
+    expect((screen.getByLabelText("Change type") as HTMLSelectElement).value).toBe("emergency");
+    expect((screen.getByLabelText("Risk") as HTMLSelectElement).value).toBe("critical");
+  });
+
+  it("submits an editable Other catalog request with selected targets", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    changeTargetOptions = {
+      applications: [{
+        id: "app-1", name: "Finance App", category: "Business", criticalityRating: "high",
+        businessOwnerName: null, technicalOwnerName: null,
+      }],
+      servers: [],
+      assets: [{
+        id: "asset-1", name: "Finance Laptop", assetTag: "LAP-1", type: "Laptop",
+        category: "Computer", criticalityRating: "medium", lifecycleStatus: "In Use",
+      }],
+    };
+    render(<QueryClientProvider client={queryClient}><NewChangePage /></QueryClientProvider>);
+
+    await user.click(await screen.findByRole("combobox", { name: "Change catalog item" }));
+    const otherOption = (await screen.findAllByText("Other · General")).find(element => element.tagName === "SPAN");
+    expect(otherOption).toBeTruthy();
+    await user.click(otherOption!);
+
+    await waitFor(() => expect((screen.getByLabelText("Change title") as HTMLInputElement).value).toBe("Other"));
+    expect((screen.getByLabelText("Change type") as HTMLSelectElement).value).toBe("normal");
+    expect((screen.getByLabelText("Risk") as HTMLSelectElement).value).toBe("medium");
+    expect(screen.getByText("Target Services & Assets")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Change title"), { target: { value: "Replace a legacy reporting tool" } });
+    fireEvent.change(screen.getByLabelText(/Description/), { target: { value: "Replace the unsupported reporting tool." } });
+    fireEvent.change(screen.getByLabelText(/Impact analysis/), { target: { value: "Finance users may lose access during cutover." } });
+    fireEvent.change(screen.getByLabelText("Change type"), { target: { value: "standard" } });
+    fireEvent.change(screen.getByLabelText("Priority"), { target: { value: "high" } });
+    fireEvent.change(screen.getByLabelText("Risk"), { target: { value: "critical" } });
+    fireEvent.change(screen.getByLabelText(/Implementation plan/), { target: { value: "Deploy the replacement tool." } });
+    fireEvent.change(screen.getByLabelText(/Rollback plan/), { target: { value: "Restore the legacy tool." } });
+    fireEvent.change(screen.getByLabelText(/Test and validation plan/), { target: { value: "Validate report output with Finance." } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /Finance App/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Finance Laptop/ }));
+    fireEvent.change(screen.getByLabelText("Scheduled start"), { target: { value: "01-02-2028" } });
+    fireEvent.change(screen.getByLabelText("Scheduled end"), { target: { value: "01-02-2028" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create change draft" }));
+
+    await waitFor(() => expect(submittedChange).not.toBeNull());
+    expect(submittedChange).toMatchObject({
+      title: "Replace a legacy reporting tool",
+      description: "Replace the unsupported reporting tool.",
+      impact: "Finance users may lose access during cutover.",
+      type: "standard",
+      priority: "high",
+      risk: "critical",
+      implementationPlan: "Deploy the replacement tool.",
+      rollbackPlan: "Restore the legacy tool.",
+      testPlan: "Validate report output with Finance.",
+      changeCatalogItemId: "change-other",
+      targetApplicationIds: ["app-1"],
+      targetAssetIds: ["asset-1"],
+    });
   });
 });
