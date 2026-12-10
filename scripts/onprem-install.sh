@@ -317,6 +317,9 @@ print_assetflow_install_summary() {
   local http_url="http://${PRIMARY_IPV4}"
   local hostname_value="${SERVER_HOSTNAME:-$(hostname -f 2>/dev/null || hostname)}"
   local ip_addresses="${ALL_IPV4_ADDRESSES:-$PRIMARY_IPV4}"
+  if [[ ", ${ip_addresses}, " != *", 127.0.0.1, "* ]]; then
+    ip_addresses="${ip_addresses}, 127.0.0.1"
+  fi
   if [[ "$ENABLE_HTTPS" == "true" ]]; then
     https_url="https://${server_name}"
   fi
@@ -324,7 +327,7 @@ print_assetflow_install_summary() {
   echo "============================================================"
   echo "AssetFlow installation/update completed — health check passed."
   echo "Server Name: ${hostname_value}"
-  echo "IP Address(es): ${ip_addresses}, 127.0.0.1"
+  echo "IP Address(es): ${ip_addresses}"
   echo "HTTPS URL: ${https_url}"
   echo "HTTP URL: ${http_url}"
   echo "Health:   healthy (${HEALTH_URL})"

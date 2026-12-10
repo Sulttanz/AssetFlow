@@ -266,11 +266,12 @@ describe("host Nginx proxy configuration", () => {
   it("proxies port 80 directly to AssetFlow in both host TLS modes", () => {
     expect(httpHelper).toContain("listen 80 default_server;");
     expect(httpHelper).toContain("proxy_pass http://127.0.0.1:${APP_PORT};");
-    expect(httpHelper).toContain("sites-enabled/default");
-    expect(httpsHelper).toContain("listen 80 default_server;");
-    expect(httpsHelper).toContain("proxy_pass http://127.0.0.1:${APP_PORT};");
-    expect(httpsHelper).not.toContain("return 308 https://");
-    expect(httpsHelper).toContain("listen 443 ssl;");
+    expect(httpHelper).toContain('DEFAULT_LINK="${NGINX_DEFAULT_LINK:-${SITES_ENABLED}/default}"');
+    const activeHttpsSiteConfig = httpsHelper.split('cat > "$WORK_DIR/site.conf" <<EOF')[1]?.split("\nEOF\n")[0] ?? "";
+    expect(activeHttpsSiteConfig).toContain("listen 80 default_server;");
+    expect(activeHttpsSiteConfig).toContain("proxy_pass http://127.0.0.1:${APP_PORT};");
+    expect(activeHttpsSiteConfig).not.toContain("return 308 https://");
+    expect(activeHttpsSiteConfig).toContain("listen 443 ssl;");
   });
 
   it("installs the HTTP proxy on every installer run and keeps the container template proxied", () => {

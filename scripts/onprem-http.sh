@@ -67,7 +67,6 @@ cat > "$WORK_DIR/site.conf" <<EOF
 # AssetFlow managed HTTP proxy
 server {
     listen 80 default_server;
-    listen [::]:80 default_server;
     server_name _;
     server_tokens off;
     client_max_body_size 30m;
